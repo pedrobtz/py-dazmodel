@@ -11,6 +11,7 @@ from dazmodel._errors import (
     ValidationError,
 )
 from dazmodel._ids import canonical, identity
+from dazmodel._transforms import Chain, Operation
 
 try:  # one source: the version in pyproject.toml, read from the installed metadata
     __version__ = version("dazmodel")
@@ -19,10 +20,12 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
 
 __all__ = [
     "AmbiguousModelError",
+    "Chain",
     "DazmodelError",
     "InputError",
     "Model",
     "ModelSet",
+    "Operation",
     "UnsupportedError",
     "ValidationError",
     "__version__",
