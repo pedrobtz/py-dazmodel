@@ -233,6 +233,40 @@ def test_the_repr_names_the_model():
     )
 
 
+def test_numpy_booleans_are_booleans_and_a_surrogate_key_is_refused():
+    entry = _entry("churn")
+    entry["fit"]["params"] = {"fit_intercept": np.bool_(True)}
+
+    assert Model.from_dict(entry).fit["params"]["fit_intercept"] is True
+
+    entry["fit"]["params"] = {"\ud800": 1}
+    ((pointer, message),) = _problems(Model.from_dict, entry)
+    assert pointer == "/fit/params/\ud800"
+    assert "surrogate" in message
+
+
+def test_names_of_the_wrong_type_are_schema_problems_only():
+    entry = _entry("churn")
+    entry["name"] = 7
+    entry["spec"]["terms"][1]["name"] = None
+
+    assert [p for p, _ in _problems(Model.from_dict, entry)] == ["/name", "/spec/terms/1/name"]
+
+    doc = example("design-example")
+    doc["models"][0]["name"] = ["default_rate"]
+    assert [p for p, _ in _problems(ModelSet.from_dict, doc)] == ["/models/0/name"]
+
+
+def test_attributes_cannot_be_deleted():
+    m = Model.from_dict(_entry("churn"))
+    ms = ModelSet([m])
+
+    with pytest.raises(AttributeError):
+        del m.name
+    with pytest.raises(AttributeError):
+        del ms.set
+
+
 # --- ModelSet ---------------------------------------------------------------------------------
 
 
@@ -250,6 +284,8 @@ def test_a_model_set_is_a_read_only_sequence_of_models():
     assert ms[0] is models[0]
     assert ms[-1] is models[1]
     assert models[1] in ms
+    assert ms[0:1] == (models[0],)
+    assert ms != models
     assert ms.set == {"kind": "collection", "selected": None}
     with pytest.raises(IndexError):
         ms[2]
@@ -328,6 +364,7 @@ def test_a_model_set_survives_pickle_and_copy():
 
     assert pickle.loads(pickle.dumps(ms)) == ms
     assert copy.deepcopy(ms) is ms
+    assert copy.copy(ms) is ms
 
 
 def test_the_repr_names_the_models():

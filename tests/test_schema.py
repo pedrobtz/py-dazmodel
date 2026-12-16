@@ -37,8 +37,7 @@ DESIGN = Path(__file__).resolve().parents[1] / ".agents" / "design.md"
 APPLICATORS = {"$ref", "allOf", "if", "then", "else", "properties", "additionalProperties",
                "propertyNames", "items", "prefixItems"}  # fmt: skip
 ASSERTIONS = {"type", "enum", "const", "required", "minItems", "maxItems", "minLength", "pattern",
-              "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minProperties",
-              "maxProperties"}  # fmt: skip
+              "minimum", "maximum", "exclusiveMinimum", "minProperties", "maxProperties"}  # fmt: skip
 ANNOTATIONS = {"$schema", "$id", "$defs", "$comment", "title", "description"}
 
 
@@ -144,6 +143,98 @@ def _jsonschema_valid(doc) -> bool:
 
 def _verdict(doc) -> bool:
     return not _schema.problems(doc)
+
+
+# Each keyword the validator implements, on its own, with instances on both sides of it.
+KEYWORD_CASES = [
+    (True, [None, 1, "x", [], {}]),
+    (False, [None, 1, "x", [], {}]),
+    ({"type": "integer"}, [1, 1.0, 1.5, True, "1", None, -(2**60)]),
+    ({"type": ["object", "null"]}, [{}, None, [], 0, False]),
+    (
+        {"enum": [[1, 2], {"a": 1}, 1, "x", None]},
+        [
+            [1, 2],
+            [1.0, 2.0],
+            [True, 2],
+            [2, 1],
+            {"a": 1},
+            {"a": True},
+            {"a": 1, "b": 1},
+            1.0,
+            True,
+            "x",
+            "X",
+            None,
+            [1],
+            {},
+        ],
+    ),
+    ({"const": {"a": [1]}}, [{"a": [1]}, {"a": [1.0]}, {"a": [True]}, {"a": [1], "b": 2}, [1]]),
+    ({"const": False}, [False, 0, None, True]),
+    ({"minimum": 0, "maximum": 1}, [0, 0.5, 1, 1.5, -1, -0.0, "x", True, None]),
+    ({"exclusiveMinimum": 0}, [0, 1e-300, -1, "x", False]),
+    ({"minLength": 2, "pattern": "^a"}, ["ab", "a", "ba", "", "éa", 3]),
+    ({"pattern": "^[0-9]{4}$"}, ["2025", "2025\n", "20255", "x2025", 2025]),
+    (
+        {
+            "minItems": 1,
+            "maxItems": 2,
+            "prefixItems": [{"type": "string"}],
+            "items": {"type": "integer"},
+        },
+        [[], ["a"], ["a", 1], ["a", 1, 2], [1], ["a", "b"], "x", {}],
+    ),
+    (
+        {
+            "required": ["a"],
+            "properties": {"a": {"type": "integer"}, "b": False},
+            "additionalProperties": False,
+        },
+        [{"a": 1}, {}, {"a": 1, "b": 1}, {"a": 1, "c": 1}, {"a": "x"}, [], "a"],
+    ),
+    (
+        {
+            "additionalProperties": {"type": "number"},
+            "propertyNames": {"pattern": "^x"},
+            "minProperties": 1,
+            "maxProperties": 2,
+        },
+        [{}, {"x": 1}, {"x": 1, "xy": 2, "xz": 3}, {"y": 1}, {"x": "a"}, [1]],
+    ),
+    ({"allOf": [{"type": "number"}, {"minimum": 2}]}, [2, 1, "3", None]),
+    (
+        {
+            "if": {"properties": {"k": {"const": 1}}, "required": ["k"]},
+            "then": {"required": ["a"]},
+            "else": {"required": ["b"]},
+        },
+        [{"k": 1, "a": 1}, {"k": 1}, {"b": 1}, {}, {"k": 2, "b": 0}, {"k": 1.0, "a": 0}, 5],
+    ),
+    ({"if": {"type": "string"}, "then": {"minLength": 2}}, ["a", "ab", 1, None]),
+    ({"if": {"type": "string"}, "else": False}, ["a", 1]),
+]
+
+
+@pytest.mark.oracle("jsonschema")
+@pytest.mark.parametrize(("schema", "instances"), KEYWORD_CASES, ids=lambda v: json.dumps(v)[:40])
+def test_each_keyword_alone_agrees_with_jsonschema(schema, instances):
+    validator = jsonschema.Draft202012Validator(schema)
+    for instance in instances:
+        out: list = []
+        _schema._check(instance, schema, "", out)
+
+        assert (not out) == validator.is_valid(instance), instance
+
+
+@pytest.mark.core
+def test_a_false_schema_and_a_failed_branch_say_where():
+    out: list = []
+    _schema._check(
+        {"a": 1}, {"properties": {"a": {"if": {"type": "integer"}, "then": False}}}, "", out
+    )
+
+    assert out == [("/a", "not allowed here")]
 
 
 @pytest.mark.oracle("jsonschema")

@@ -49,8 +49,6 @@ def _escape(key: str) -> str:
 
 def _resolve(ref: str) -> Any:
     """The schema at a local reference: ``#`` or ``#/$defs/<name>``."""
-    if not ref.startswith("#"):
-        raise ValueError(f"only local references are supported, not {ref!r}")
     node: Any = SCHEMA
     for token in filter(None, ref[1:].split("/")):
         node = node[token.replace("~1", "/").replace("~0", "~")]
@@ -75,9 +73,7 @@ def _json_type(x: Any) -> str:
         return "string"
     if isinstance(x, list | tuple):
         return "array"
-    if isinstance(x, Mapping):
-        return "object"
-    return type(x).__name__
+    return "object"  # `plain` lets no other value through
 
 
 def _is_number(x: Any) -> bool:
@@ -134,7 +130,7 @@ def _check(x: Any, schema: Any, pointer: str, out: list[Problem]) -> None:
         types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
         if not any(_is_type(x, t) for t in types):
             wanted = " or ".join(_ARTICLES[t] for t in types)
-            add(pointer, f"expected {wanted}, found {_ARTICLES.get(_json_type(x), _json_type(x))}")
+            add(pointer, f"expected {wanted}, found {_ARTICLES[_json_type(x)]}")
     if "enum" in schema and not any(_equal(x, v) for v in schema["enum"]):
         add(pointer, f"{_show(x)} is not one of {', '.join(_show(v) for v in schema['enum'])}")
     if "const" in schema and not _equal(x, schema["const"]):
@@ -147,8 +143,6 @@ def _check(x: Any, schema: Any, pointer: str, out: list[Problem]) -> None:
             add(pointer, f"{_show(x)} is above the maximum, {_show(schema['maximum'])}")
         if "exclusiveMinimum" in schema and x <= schema["exclusiveMinimum"]:
             add(pointer, f"{_show(x)} is not above {_show(schema['exclusiveMinimum'])}")
-        if "exclusiveMaximum" in schema and x >= schema["exclusiveMaximum"]:
-            add(pointer, f"{_show(x)} is not below {_show(schema['exclusiveMaximum'])}")
 
     if isinstance(x, str):
         if "minLength" in schema and len(x) < schema["minLength"]:
