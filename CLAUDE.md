@@ -41,9 +41,11 @@ imported.
 
 ## Current state
 
-Empty repository as of 2026-12-16: the design, the roadmap, this file
-and an unexecuted Get started page. No `pyproject.toml`, source, tests or CI
-yet. The roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+As of 2026-12-16 (Stage 0): an installable, empty package. `pyproject.toml`
+(hatchling, `numpy` the only dependency, a `pandas` extra, the oracles in
+the dev group), `src/dazmodel/__init__.py` with `__version__`, the test
+markers in `tests/conftest.py`, CI and `.agents/assurance.md`. No model
+code yet; the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -57,11 +59,44 @@ forecast step calls `dazmodel` is open (D2).
 
 ## Commands
 
-None yet. The layout follows `py-dazflow`: `src/dazmodel/`, hatchling,
-uv, ruff and pytest, so once `pyproject.toml` exists the loop is
-`uv sync`, `uv run pytest`, `uv run ruff check .` and
-`uv run ruff format .`. The design also plans a `dazmodel` command
-(`show`, `validate`, `predict`).
+```sh
+uv sync --all-extras          # install, with the dev group and the pandas extra
+uv run pytest                 # tests, in random order (seed in the header)
+uv run pytest -n auto         # the same in parallel, as the quick job runs them
+uv run pytest -p no:randomly  # tests in file order
+uv run pytest --randomly-seed=<seed>   # replay a CI order
+uv run pytest -m core         # only the tests that need neither pandas nor an oracle
+uv run pytest -n auto --cov=dazmodel   # as the quick job runs them
+uv run ruff check .           # lint
+uv run ruff format .          # format (CI runs `ruff format --check .`)
+uv build                      # sdist and wheel into dist/
+uv run twine check --strict dist/*
+uv add '<pkg>>=<lowest>'      # a core dependency; then commit uv.lock
+uv add --optional <extra> '<pkg>>=<lowest>'   # a package in an extra
+uv add --dev '<pkg>>=<lowest>'                # a dev-group tool
+uv run --resolution lowest-direct --isolated --all-extras --python 3.12 pytest
+HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
+```
+
+Test markers (`tests/conftest.py`, `--strict-markers` is on): `core` marks
+a test that needs neither pandas nor an oracle (the NumPy-only job runs
+`pytest -m core`); `oracle("<distribution>", ...)` skips a test unless
+those distributions are installed. Put `pytestmark = pytest.mark.core` on a
+module that qualifies. `conftest.py` imports hypothesis only if present,
+because the NumPy-only job installs pytest and pytest-randomly alone.
+
+A new dependency's lower bound is the oldest release that installs on
+Python 3.12 and passes the lowest-direct run above.
+`uv.lock` is committed and CI runs with `--frozen`, so relock (`uv lock`)
+whenever `pyproject.toml` changes. The design also plans a `dazmodel`
+command (`show`, `validate`, `predict`), from Stage 9.
+
+CI (`.github/workflows/ci.yml`): pull requests run `quick` (lint, then
+pytest with every extra and coverage on Ubuntu / 3.13); pushes to `main`,
+manual runs and pull requests labelled `full-ci` run `full` (the matrix,
+lowest direct dependencies, NumPy only, package). Its `changes` job skips
+every other job when a pull request touches only `*.md` files or
+`.agents/`. Labels: `full-ci`, `ci:docs`, `stage`.
 
 ## Architecture
 
