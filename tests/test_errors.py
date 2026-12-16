@@ -68,3 +68,25 @@ def test_the_errors_are_exported():
     for name in ["DazmodelError", *(k.__name__ for k in KINDS)]:
         assert getattr(dm, name).__name__ == name
         assert name in dm.__all__
+
+
+def test_input_error_names_the_series_and_the_period():
+    err = InputError("log is not defined for -1.0", series="gdp", period="2020Q3")
+
+    assert (err.series, err.period) == ("gdp", "2020Q3")
+    assert str(err) == "log is not defined for -1.0"
+
+
+def test_input_error_without_a_series_or_a_period_has_none():
+    err = InputError("a missing input")
+
+    assert (err.series, err.period) == (None, None)
+    assert str(err) == "a missing input"
+
+
+def test_input_error_keeps_its_series_and_period_through_pickle():
+    import pickle
+
+    err = pickle.loads(pickle.dumps(InputError("bad", series="gdp", period="2020Q3")))
+
+    assert (str(err), err.series, err.period) == ("bad", "gdp", "2020Q3")
