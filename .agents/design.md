@@ -225,6 +225,21 @@ Settled 2026-12-16 (Stage 2), as the schema states the table:
   validate. **`reversion`** is not in `dazmodel/1`'s schema: until a
   producer exports it, a file with it is refused as newer (§7.2).
 
+Settled 2026-12-17 (Stage 4), by the coordinator on an expert's
+recommendation: **without `time`, a `series` term's chain holds only the
+stateless operations `log`, `logit` and `boxcox`, its `lag` is 0 or
+absent, and the `target` has no chain** (an empty one is allowed); the
+schema refuses the rest at load, in the `else` branch of its
+`{"if": {"required": ["time"]}}` rule, next to the trend refusal, each
+with a `$comment` the reader's message ends with. Rows are independent
+and have no anchor, so a difference or a lag would read the row above
+and make a prediction depend on row order, and a one-row `check` could
+never be rescored (§8.1); the stateless operations cover an adapter's
+`np.log(x)`. A target chain is a time-series feature whose
+back-transformation (§8.4) needs a correction that lives in `time`;
+refusing it now is the reversible choice, and a cross-sectional log
+target is a GLM log link.
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -441,6 +456,11 @@ a shortest-round-trip printer. `dazmodel.canonical()` and
 `dazmodel.identity()` are public, so any producer computes the same id
 without writing through `dazmodel`.
 
+Settled 2026-12-17 (Stage 4): a default written out and the same default
+left out are different specs, so `"lag": 0` or `"chain": []` and no
+`lag` or `chain` give different ids; both are legal. A producer should
+always omit defaults or always write them; the adapters omit them.
+
 The data fingerprint is not in the id (D5): an identical equation is the
 same model whatever data produced it, and `provenance.data` records the
 data.
@@ -515,6 +535,13 @@ or from `history` when the caller passes it, which must agree with the
 anchor where they overlap. A missing input, a non-finite value or a
 period gap is an `InputError` naming the series and period. Values
 outside `inputs.range` are scored and listed in `Prediction.notes`.
+
+Settled 2026-12-17 (Stage 4): without a time layer each row is scored on
+its own, so a term's chain is stateless (`log`, `logit`, `boxcox`), its
+lag is 0 and the target has no chain; the reader refuses anything else
+(§5.3). A difference or a lag would read the row above, so the
+prediction would depend on how the rows are ordered and a one-row
+`check` could never be rescored.
 
 ### 8.2 The linear predictor and the link
 
