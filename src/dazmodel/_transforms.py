@@ -229,13 +229,13 @@ class Operation(Mapping):
     def _domain(self, x: np.ndarray) -> tuple[np.ndarray, str] | None:
         return None
 
-    def _forward(self, x: np.ndarray) -> np.ndarray:
+    def _forward(self, x: np.ndarray) -> np.ndarray:  # pragma: no cover - each operation has one
         raise NotImplementedError
 
     def _inverse_domain(self, y: np.ndarray) -> tuple[np.ndarray, str] | None:
         return None
 
-    def _inverse(self, y: np.ndarray, base: np.ndarray) -> np.ndarray:
+    def _inverse(self, y: np.ndarray, base: np.ndarray) -> np.ndarray:  # pragma: no cover
         raise NotImplementedError
 
     def forward(self, x: Any, *, series: str | None = None, periods: Any = None) -> np.ndarray:
@@ -287,10 +287,6 @@ class _Lagged(Operation):
         super().__init__(lag)
 
     @property
-    def lag(self) -> int:
-        return self._values[0]
-
-    @property
     def consumed(self) -> int:
         return self._values[0]
 
@@ -312,10 +308,6 @@ class _SeasonalDiff(_Diff):
     __slots__ = ()
     op = "seasonal_diff"
     _params = ("period",)
-
-    @property
-    def period(self) -> int:
-        return self._values[0]
 
 
 class _Log(Operation):

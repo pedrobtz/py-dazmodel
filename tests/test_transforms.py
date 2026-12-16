@@ -381,8 +381,12 @@ def test_an_operation_is_a_read_only_mapping_equal_to_its_object_in_the_file():
     assert op(op="boxcox", lmbda=0.5)["lmbda"] == 0.5
     with pytest.raises(TypeError):
         o["lag"] = 3
+    with pytest.raises(KeyError):
+        o["period"]
     with pytest.raises(AttributeError):
         o.lag = 3
+    with pytest.raises(AttributeError):
+        del o.op
 
 
 @pytest.mark.core
@@ -460,6 +464,13 @@ def test_an_invalid_operation_is_refused_at_its_pointer(obj, pointer):
 def test_an_operation_is_a_mapping(value):
     with pytest.raises(ValidationError):
         Chain([value])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("value", ["log", b"log", {"op": "log"}])
+def test_a_chain_is_an_array_not_a_string_or_one_operation(value):
+    with pytest.raises(ValidationError, match="array of operations"):
+        Chain(value)
 
 
 @pytest.mark.core
