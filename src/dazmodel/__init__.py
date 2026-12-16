@@ -11,6 +11,7 @@ from dazmodel._errors import (
     ValidationError,
 )
 from dazmodel._ids import canonical, identity
+from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain, Operation, parse_chain
 
 try:  # one source: the version in pyproject.toml, read from the installed metadata
@@ -26,6 +27,7 @@ __all__ = [
     "Model",
     "ModelSet",
     "Operation",
+    "Prediction",
     "UnsupportedError",
     "ValidationError",
     "__version__",
