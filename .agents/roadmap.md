@@ -52,7 +52,7 @@ checks something the stage introduces and later stages build on.
 | --- | --- | --- | --- | --- | --- |
 | 0 | [Package identity](#stage-0--package-identity) | quick | [#2](https://github.com/pedrobtz/py-dazmodel/issues/2) | [#18](https://github.com/pedrobtz/py-dazmodel/pull/18) | 2026-12-16 |
 | 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | [#19](https://github.com/pedrobtz/py-dazmodel/pull/19) | 2026-12-16 |
-| 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | | |
+| 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | [#20](https://github.com/pedrobtz/py-dazmodel/pull/20) | 2026-12-16 |
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | | |
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | | |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | | |
@@ -222,6 +222,18 @@ with every problem by JSON pointer, and saves deterministically.
 
 **Design.** [§5](design.md#5-the-file), [§7.2](design.md#72-versions),
 [§7.3](design.md#73-strict-parsing), [§9](design.md#9-api).
+
+**Recorded at implementation (2026-12-16).** The limits (64 MiB, 64
+levels, 1,000,000 `draws`, 1,000 models) and their reasons are in design
+§7.3; the schema's reading of §5's tables in §5.1 to §5.6. A file of a
+later major version is an `UnsupportedError`, a newer key inside `spec`
+or `state` a `ValidationError` problem (§7.2). Besides the three test
+files named above, `tests/test_container.py` covers `Model` and
+`ModelSet` built in Python, and `tests/_documents.py` holds the example
+files of `tests/files/`, their mutations and the hypothesis strategy.
+`m.save` writes a file of one model with the same id; citing the set id
+in `provenance.set` on extraction stays with Stage 6. The package job of
+the full profile also checks that the wheel ships the schema.
 
 ## Stage 3 — Transformations
 

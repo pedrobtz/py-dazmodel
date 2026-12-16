@@ -1,0 +1,386 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/pedrobtz/py-dazmodel/main/src/dazmodel/schema/dazmodel-1.json",
+  "title": "dazmodel/1",
+  "description": "A file of one or more fitted linear models (dazmodel design §5). Unknown keys are refused inside spec and state and ignored elsewhere (§7.2). What a schema cannot state is checked by every reader as well: each id is the hash of its spec (§7.1); model names, and term names within a spec, are unique; the covariance matrix is square with one row per term; periods are of the model's frequency; set entries and the selected id name models of the file (§7.3).",
+  "type": "object",
+  "required": ["schema", "models"],
+  "properties": {
+    "schema": {"const": "dazmodel/1"},
+    "models": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {"$ref": "#/$defs/model"}
+    },
+    "set": {"$ref": "#/$defs/set"}
+  },
+  "$defs": {
+    "id": {
+      "description": "sha256: and the lowercase hex SHA-256 of the canonical spec document (§7.1).",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "period": {
+      "description": "A period as pandas prints it: 2025 (Y), 2025Q4 (Q), 2025-03 (M).",
+      "type": "string",
+      "pattern": "^[0-9]{4}(Q[1-4]|-(0[1-9]|1[0-2]))?$"
+    },
+    "model": {
+      "description": "One model: identity (name, id), spec, state and annotations (§5.2). Keys other than these are annotations too, ignored by readers.",
+      "type": "object",
+      "required": ["name", "id", "spec"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "id": {"$ref": "#/$defs/id"},
+        "spec": {"$ref": "#/$defs/spec"},
+        "state": {"$ref": "#/$defs/state"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "fit": {"$ref": "#/$defs/fit"},
+        "provenance": {"$ref": "#/$defs/provenance"},
+        "card": {"description": "Purpose, owner, limitations, approval (0.2).", "type": "object"},
+        "checks": {"$ref": "#/$defs/checks"}
+      },
+      "if": {"required": ["spec"], "properties": {"spec": {"type": "object", "required": ["time"]}}},
+      "then": {"$comment": "a model with spec.time has a state (§5.4)", "required": ["state"]},
+      "else": {"$comment": "only a model with spec.time has a state (§5.4)", "properties": {"state": false}}
+    },
+    "spec": {
+      "description": "Everything that changes a prediction; hashed into the id (§5.3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "target", "terms"],
+      "properties": {
+        "kind": {"const": "linear"},
+        "target": {"$ref": "#/$defs/target"},
+        "terms": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/term"}},
+        "link": {"enum": ["identity", "logit", "log"]},
+        "errors": {"$ref": "#/$defs/errors"},
+        "uncertainty": {"$ref": "#/$defs/uncertainty"},
+        "time": {"$ref": "#/$defs/time"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["link"], "properties": {"link": {"enum": ["logit", "log"]}}},
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "chain": {"$comment": "a logit or log link is the target's transformation, so the target has no chain (§4)", "maxItems": 0}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {"required": ["time"]},
+          "else": {
+            "properties": {
+              "terms": {
+                "items": {
+                  "properties": {
+                    "type": {"$comment": "a trend term needs spec.time", "enum": ["const", "series"]}
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["series"],
+      "properties": {
+        "series": {"type": "string", "minLength": 1},
+        "chain": {"$ref": "#/$defs/chain"}
+      }
+    },
+    "chain": {
+      "description": "Operations applied in order (§6).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/operation"}
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": {"enum": ["diff", "seasonal_diff", "log", "logdiff", "growth", "logit", "boxcox"]},
+        "lag": {"type": "integer", "minimum": 1},
+        "period": {"type": "integer", "minimum": 1},
+        "lmbda": {"type": "number"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["op"], "properties": {"op": {"enum": ["diff", "logdiff", "growth"]}}},
+          "then": {"$comment": "diff, logdiff and growth take a lag", "required": ["lag"], "properties": {"period": false, "lmbda": false}}
+        },
+        {
+          "if": {"required": ["op"], "properties": {"op": {"const": "seasonal_diff"}}},
+          "then": {"$comment": "seasonal_diff takes a period", "required": ["period"], "properties": {"lag": false, "lmbda": false}}
+        },
+        {
+          "if": {"required": ["op"], "properties": {"op": {"enum": ["log", "logit"]}}},
+          "then": {"$comment": "log and logit take no parameter", "properties": {"lag": false, "period": false, "lmbda": false}}
+        },
+        {
+          "if": {"required": ["op"], "properties": {"op": {"const": "boxcox"}}},
+          "then": {"$comment": "boxcox takes lmbda", "required": ["lmbda"], "properties": {"lag": false, "period": false}}
+        }
+      ]
+    },
+    "term": {
+      "description": "One coefficient, in coefficient order (§5.3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "estimate"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "type": {"enum": ["const", "trend", "series"]},
+        "series": {"type": "string", "minLength": 1},
+        "chain": {"$ref": "#/$defs/chain"},
+        "lag": {"type": "integer", "minimum": 0},
+        "start": {"$ref": "#/$defs/period"},
+        "estimate": {"type": "number"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "const"}}},
+          "then": {"$comment": "a const term has a name, a type and an estimate only", "properties": {"series": false, "chain": false, "lag": false, "start": false}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "trend"}}},
+          "then": {"$comment": "a trend term has a start period and no series", "required": ["start"], "properties": {"series": false, "chain": false, "lag": false}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "series"}}},
+          "then": {"$comment": "a series term names its series and has no start", "required": ["series"], "properties": {"start": false}}
+        }
+      ]
+    },
+    "errors": {
+      "description": "The AR(p) error process (0.2).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ar"],
+      "properties": {
+        "ar": {"type": "array", "minItems": 1, "items": {"type": "number"}}
+      }
+    },
+    "uncertainty": {
+      "description": "null, or what intervals need (§5.3, §8.5).",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["covariance", "dist"],
+      "properties": {
+        "covariance": {"$ref": "#/$defs/covariance"},
+        "residual_sd": {"type": "number", "minimum": 0},
+        "df": {"type": "number", "exclusiveMinimum": 0},
+        "dist": {"enum": ["t", "normal"]},
+        "family": {"enum": ["gaussian", "binomial", "poisson"]}
+      },
+      "if": {"required": ["dist"], "properties": {"dist": {"const": "t"}}},
+      "then": {"$comment": "a t distribution needs its df", "required": ["df"]}
+    },
+    "covariance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "matrix"],
+      "properties": {
+        "type": {"enum": ["nonrobust", "HC0", "HC1", "HC2", "HC3", "HAC"]},
+        "maxlags": {"type": "integer", "minimum": 0},
+        "matrix": {
+          "description": "Rows and columns in terms order.",
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "number"}}
+        }
+      },
+      "if": {"required": ["type"], "properties": {"type": {"const": "HAC"}}},
+      "then": {"$comment": "HAC covariance records its maxlags", "required": ["maxlags"]},
+      "else": {"$comment": "only HAC covariance has maxlags", "properties": {"maxlags": false}}
+    },
+    "time": {
+      "description": "The time-series layer (§5.3, §8).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frequency", "anchoring", "correction"],
+      "properties": {
+        "frequency": {"enum": ["M", "Q", "Y"]},
+        "anchoring": {"$ref": "#/$defs/anchoring"},
+        "correction": {"enum": ["none", "smearing", "closed_form", "quadrature", "simulation"]},
+        "smearing": {"$ref": "#/$defs/smearing"},
+        "draws": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["correction"], "properties": {"correction": {"const": "simulation"}}},
+          "then": {"$comment": "simulation needs its draws and seed (§8.4)", "required": ["draws", "seed"]},
+          "else": {"$comment": "draws and seed are for simulation only (§8.4)", "properties": {"draws": false, "seed": false}}
+        },
+        {
+          "if": {"required": ["correction"], "properties": {"correction": {"const": "smearing"}}},
+          "then": {"$comment": "smearing needs its factor or residuals (§8.4)", "required": ["smearing"]},
+          "else": {"$comment": "smearing values are for the smearing correction only (§8.4)", "properties": {"smearing": false}}
+        }
+      ]
+    },
+    "anchoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule"],
+      "properties": {
+        "rule": {"enum": ["carry", "decay", "none"]},
+        "decay": {"type": "number", "minimum": 0, "maximum": 1}
+      },
+      "if": {"required": ["rule"], "properties": {"rule": {"const": "decay"}}},
+      "then": {"$comment": "the decay rule needs its decay", "required": ["decay"]},
+      "else": {"$comment": "only the decay rule has a decay", "properties": {"decay": false}}
+    },
+    "smearing": {
+      "description": "One of: the smearing factor (log targets) or the residuals (boxcox targets).",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "factor": {"type": "number", "exclusiveMinimum": 0},
+        "residuals": {"type": "array", "minItems": 1, "items": {"type": "number"}}
+      }
+    },
+    "state": {
+      "description": "The jump-off of a time-series model; not hashed into the id (§5.4).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "gap", "anchor"],
+      "properties": {
+        "origin": {"$ref": "#/$defs/period"},
+        "gap": {"type": "number"},
+        "anchor": {
+          "description": "Per series, the levels up to the origin, oldest first.",
+          "type": "object",
+          "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "number"}}
+        }
+      }
+    },
+    "inputs": {
+      "description": "Per input series, and the target (§5.5).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "unit": {"type": "string"},
+          "range": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"type": "number"}, {"type": "number"}]},
+          "expected_sign": {"type": "integer", "enum": [-1, 0, 1]}
+        }
+      }
+    },
+    "fit": {
+      "description": "How the model was fitted (§5.5); optional values may be null.",
+      "type": "object",
+      "properties": {
+        "estimator": {"type": ["string", "null"]},
+        "library": {"type": ["string", "null"]},
+        "params": {"type": ["object", "null"]},
+        "sample": {
+          "type": ["object", "null"],
+          "properties": {
+            "start": {"type": ["string", "null"]},
+            "end": {"type": ["string", "null"]},
+            "n": {"type": ["integer", "null"], "minimum": 0}
+          }
+        }
+      }
+    },
+    "provenance": {
+      "description": "Where the model came from (§5.5, §5.6).",
+      "type": "object",
+      "properties": {
+        "producer": {"type": ["string", "null"]},
+        "data": {"type": ["string", "null"]},
+        "run": {"type": ["string", "null"]},
+        "search": {"type": ["string", "null"]},
+        "set": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+        "commit": {"type": ["string", "null"]},
+        "supersedes": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+        "inference": {"type": ["string", "null"]}
+      }
+    },
+    "checks": {
+      "description": "Input and expected output pairs, rescored on load (§8.6).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["input", "mean"],
+        "properties": {
+          "origin": {"$ref": "#/$defs/period"},
+          "input": {"type": "object"},
+          "mean": {"type": ["number", "array"], "items": {"type": "number"}}
+        }
+      }
+    },
+    "set": {
+      "description": "Selection context (§5.6).",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["search", "challenge", "collection"]},
+        "entries": {
+          "description": "Per model id.",
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/id"},
+          "additionalProperties": {"$ref": "#/$defs/entry"}
+        },
+        "search": {"description": "Producer-owned and open.", "type": "object"},
+        "incumbent": {"description": "The production model a challenge set reviews (§5.7).", "type": "object"},
+        "selected": {"$ref": "#/$defs/selected"},
+        "full_results": {"type": "string"}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "rank": {"type": "integer", "minimum": 1},
+        "tie_group": {"type": "integer", "minimum": 1},
+        "changes": {"type": "array", "items": {"$ref": "#/$defs/change"}}
+      }
+    },
+    "change": {
+      "description": "A term change from the incumbent, terms by name (§5.7).",
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": {"enum": ["add", "drop", "swap"]},
+        "out": {"type": "string"},
+        "in": {"type": "string"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["op"], "properties": {"op": {"const": "add"}}},
+          "then": {"$comment": "add names the term in", "required": ["in"]}
+        },
+        {
+          "if": {"required": ["op"], "properties": {"op": {"const": "drop"}}},
+          "then": {"$comment": "drop names the term out", "required": ["out"]}
+        },
+        {
+          "if": {"required": ["op"], "properties": {"op": {"const": "swap"}}},
+          "then": {"$comment": "swap names the terms out and in", "required": ["out", "in"]}
+        }
+      ]
+    },
+    "selected": {
+      "description": "null, or the chosen model; not in the set id (§5.6).",
+      "type": ["object", "null"],
+      "required": ["id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "reviewer": {"type": "string"},
+        "date": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    }
+  }
+}

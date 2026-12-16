@@ -41,11 +41,12 @@ imported.
 
 ## Current state
 
-As of 2026-12-16 (Stage 1): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-16 (Stage 2): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
-`canonical()`, `identity()` and the error classes. No container or
-scoring yet; the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+`canonical()`, `identity()` and the error classes; the JSON Schema, the
+strict reader, `Model`, `ModelSet`, `load` and `save`. No scoring yet;
+the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -104,6 +105,16 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
 
 - `src/dazmodel/_errors.py`: `DazmodelError` and its subclasses (§9).
 - `src/dazmodel/_ids.py`: `canonical()` and `identity()` (§7.1).
+- `src/dazmodel/schema/dazmodel-1.json`: the published JSON Schema (§5),
+  shipped in the wheel. `src/dazmodel/_schema.py` interprets the subset
+  of 2020-12 it uses (`problems`) and lays a document out as `save`
+  writes it (`shaped`); a new keyword in the schema needs code there, and
+  `tests/test_schema.py` fails until it has it.
+- `src/dazmodel/_json.py`: strict parsing (`read`, `parse`), `plain`
+  (the same rules for Python objects) and `dumps`.
+  `src/dazmodel/_limits.py`: the four limits of §7.3.
+- `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
+  checks a schema cannot state (`_model_problems`, `_set_problems`).
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -140,7 +151,14 @@ All are fixed by the design; each breaks a promise the package makes.
 
 `tests/test_canonical.py` compares `canonical()` with the bytes
 `dazflow`'s `Dataset.fingerprint()` hashes, on generated datasets;
-`tests/test_identity.py` stores the ids of design §11. A module with
+`tests/test_identity.py` stores the ids of design §11.
+`tests/test_schema.py` compares the validator's verdicts with
+`jsonschema`'s on the example files in `tests/files/` (§11's, and three
+that use every field), on mutations of them and on generated files;
+`tests/_documents.py` holds the examples, the mutations and the
+hypothesis strategy for valid files. `tests/test_parse.py` asserts each
+refusal's pointer, and each limit at limit − 1, limit and limit + 1;
+`tests/test_roundtrip.py` checks `save` and `load`. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract

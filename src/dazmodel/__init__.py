@@ -2,6 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from dazmodel._container import Model, ModelSet, load
 from dazmodel._errors import (
     AmbiguousModelError,
     DazmodelError,
@@ -20,9 +21,12 @@ __all__ = [
     "AmbiguousModelError",
     "DazmodelError",
     "InputError",
+    "Model",
+    "ModelSet",
     "UnsupportedError",
     "ValidationError",
     "__version__",
     "canonical",
     "identity",
+    "load",
 ]

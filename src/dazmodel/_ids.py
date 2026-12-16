@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from dazmodel._errors import ValidationError
+from dazmodel._limits import MAX_DEPTH
 
 __all__ = ["canonical", "identity"]
 
@@ -30,8 +31,12 @@ def _number(x: float) -> str:
     return struct.pack(">d", 0.0 if x == 0.0 else x).hex()
 
 
-def _encode(value: Any, pointer: str, problems: list[tuple[str, str]]) -> Any:
-    """`value` with every number replaced by its hex string; problems appended, not raised."""
+def _encode(value: Any, pointer: str, problems: list[tuple[str, str]], depth: int = 1) -> Any:
+    """`value` with every number replaced by its hex string; problems appended, not raised.
+
+    `depth` is that of `value` if it is a container, the outermost being 1; past
+    `MAX_DEPTH` the container is refused and not entered, so the recursion is bounded.
+    """
     if value is None or isinstance(value, bool | str):
         return value
     if isinstance(value, np.bool_):
@@ -57,16 +62,21 @@ def _encode(value: Any, pointer: str, problems: list[tuple[str, str]]) -> Any:
             problems.append((pointer, f"{'-' if x < 0 else ''}infinity is not a finite number"))
             return None
         return _number(x)
+    if isinstance(value, Mapping | list | tuple) and depth > MAX_DEPTH:
+        problems.append((pointer, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"))
+        return None
     if isinstance(value, Mapping):
         out = {}
         for key, item in value.items():
             if not isinstance(key, str):
                 problems.append((pointer, f"the key {key!r} is not a string"))
                 continue
-            out[key] = _encode(item, f"{pointer}/{_escape(key)}", problems)
+            out[key] = _encode(item, f"{pointer}/{_escape(key)}", problems, depth + 1)
         return out
     if isinstance(value, list | tuple):
-        return [_encode(item, f"{pointer}/{i}", problems) for i, item in enumerate(value)]
+        return [
+            _encode(item, f"{pointer}/{i}", problems, depth + 1) for i, item in enumerate(value)
+        ]
     problems.append((pointer, f"a {type(value).__name__} is not a JSON value"))
     return None
 
@@ -113,8 +123,9 @@ def canonical(obj: Any) -> bytes:
     ValidationError
         Listing every problem by JSON pointer into `obj`: NaN or an
         infinity, an integer at or beyond 2^53 in magnitude, a key that is
-        not a string, or a value that is not JSON (a set, bytes, a
-        ``Decimal``).
+        not a string, a value that is not JSON (a set, bytes, a
+        ``Decimal``), or nesting deeper than 64 arrays and objects (the
+        reader's limit, design §7.3).
 
     Examples
     --------
