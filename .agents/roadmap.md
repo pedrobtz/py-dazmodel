@@ -53,7 +53,7 @@ checks something the stage introduces and later stages build on.
 | 0 | [Package identity](#stage-0--package-identity) | quick | [#2](https://github.com/pedrobtz/py-dazmodel/issues/2) | [#18](https://github.com/pedrobtz/py-dazmodel/pull/18) | 2026-12-16 |
 | 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | [#19](https://github.com/pedrobtz/py-dazmodel/pull/19) | 2026-12-16 |
 | 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | [#20](https://github.com/pedrobtz/py-dazmodel/pull/20) | 2026-12-16 |
-| 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | | |
+| 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | | 2026-12-16 |
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | | |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | | |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | | |
@@ -272,6 +272,20 @@ with the text form for display.
 - The quick profile is green.
 
 **Design.** [§6](design.md#6-transformations).
+
+**Recorded at implementation (2026-12-16).** The operations are
+`Operation`s, read-only mappings equal to their objects in the file, and
+a chain is a `Chain`, a tuple of them, which `parse_chain` returns (design
+§6, §9). How series names and periods reach the transforms, what
+`forward` returns, what `inverse` reads from the anchor, and each
+deliberate difference from `dazflow` are in design §6. `InputError`
+gained `series` and `period` attributes (§9), tested in
+`tests/test_errors.py`. Beyond the four tests named above, the suite
+compares the term lags, `consumed` and the first period outside a domain
+with `dazflow`, and the operation objects' verdicts with `jsonschema`.
+`dazflow`'s `inverse` raises on an empty chain (a `zip(strict=True)` in
+its `transforms/_base.py`), so the oracle helper treats the empty chain
+as the identity there.
 
 ## Stage 4 — Linear predictions, links and intervals
 
