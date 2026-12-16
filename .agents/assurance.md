@@ -14,7 +14,8 @@ file; `py-dazflow`'s file is the worked example).
   that compares against it. A test that only runs the code is not one.
 - Written at Stage 0, when the package has no behaviour: every row below
   is a `gap` that Stage 11 (#13) fills as the stage that builds the
-  boundary adds its oracle (design §12.1).
+  boundary adds its oracle (design §12.1). Stage 1 (#3) filled the
+  canonical form and its 2^53 limit.
 
 ## Kinds
 
@@ -48,7 +49,7 @@ One row per boundary the package crosses, in each direction it crosses it.
 | Boundary | Oracle | Carried by |
 | --- | --- | --- |
 | `load`: strict parsing of a file | `jsonschema` on the published schema, differential with the package's own validator; hypothesis-generated files (design §12.1) | gap #13 |
-| `spec`: canonical form and ids | `dazflow`'s canonical serialiser on the same objects; ids stored in the suite | gap #13 |
+| `spec`: canonical form and ids | `dazflow`'s canonical serialiser (`Dataset.fingerprint()`'s bytes) on generated datasets; Python's `json` reading the bytes back on generated objects; `hashlib` over §7.1's bytes for the ids of design §11, computed apart from the package and stored in the suite | `tests/test_canonical.py`: `test_canonical_bytes_equal_dazflows_canonical_serialiser`, `test_canonical_parses_back_to_the_object_with_sorted_keys`, `test_integers_differ_from_dazflow_on_purpose`; `tests/test_identity.py`: `test_the_ids_of_the_design_example_are_reproduced`, `test_a_changed_digit_in_any_number_of_the_spec_changes_the_id`, `test_editing_anything_outside_spec_keeps_the_id` |
 | `spec`: the published JSON Schema and conformance cases | every example and conformance file validates; another implementation reproduces the expected outputs to 1e-12 | gap #13 |
 | `save`: a `ModelSet` written to a file | round trip through `load` to equal values and ids | gap #13 |
 | the command line: output and exit codes | the library's own results and the files it writes | gap #13 |
@@ -76,5 +77,5 @@ and just above it.
 | Limit | Unit | Straddled by |
 | --- | --- | --- |
 | over-limit files refused by `load` (design §7.3) | bytes, nesting depth, entries | gap #13 |
-| a number above 2^53 refused by the canonical form | integer value: 2^53 - 1, 2^53 | gap #13 |
+| an integer of magnitude 2^53 or more refused by the canonical form | integer value: ±(2^53 - 1) accepted, ±2^53, 2^53 + 1 refused (`ValidationError` at the pointer) | `tests/test_canonical.py`: `test_integers_just_below_2_to_the_53_are_accepted`, `test_integers_at_or_beyond_2_to_the_53_are_refused_with_their_path` |
 <!-- markdownlint-enable MD013 -->

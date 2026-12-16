@@ -51,7 +51,7 @@ checks something the stage introduces and later stages build on.
 | Stage | Title | CI | Issue | Pull request | Done |
 | --- | --- | --- | --- | --- | --- |
 | 0 | [Package identity](#stage-0--package-identity) | quick | [#2](https://github.com/pedrobtz/py-dazmodel/issues/2) | [#18](https://github.com/pedrobtz/py-dazmodel/pull/18) | 2026-12-16 |
-| 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | | |
+| 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | | 2026-12-16 |
 | 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | | |
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | | |
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | | |
@@ -164,6 +164,18 @@ before anything is stored under one.
 - The quick profile is green.
 
 **Design.** [§7.1](design.md#71-ids).
+
+**Recorded at implementation (2026-12-16).** `dazflow` has no generic
+canonical serialiser: its §5.1.1 form is `Dataset.fingerprint()`. The
+differential test generates datasets, records the bytes `fingerprint()`
+hashes, and compares them with `canonical()` of the same document; where
+the two forms differ on purpose (integers, NaN) is written in design §7.1.
+Generic nesting and key order are checked against Python's `json` reading
+the bytes back. The hypothesis tests are defined only where hypothesis is
+installed, so the NumPy-only job still collects `tests/test_canonical.py`.
+The error classes have their own `tests/test_errors.py`. Design §11's ids
+are filled, and §9's id-prefix example follows them; §5.7's incumbent and
+refit ids stay illustrative.
 
 ## Stage 2 — Container, strict parsing and schema
 
