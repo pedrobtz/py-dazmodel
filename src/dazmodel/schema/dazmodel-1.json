@@ -41,7 +41,7 @@
         "card": {"description": "Purpose, owner, limitations, approval (0.2).", "type": "object"},
         "checks": {"$ref": "#/$defs/checks"}
       },
-      "if": {"required": ["spec"], "properties": {"spec": {"required": ["time"]}}},
+      "if": {"required": ["spec"], "properties": {"spec": {"type": "object", "required": ["time"]}}},
       "then": {"$comment": "a model with spec.time has a state (§5.4)", "required": ["state"]},
       "else": {"$comment": "only a model with spec.time has a state (§5.4)", "properties": {"state": false}}
     },

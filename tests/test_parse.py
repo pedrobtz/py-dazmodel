@@ -1,0 +1,645 @@
+"""Strict parsing: what `load` refuses, and where it says the problem is (design §7.3).
+
+Every refusal is one `ValidationError` whose `problems` name each problem by
+JSON pointer into the file; the expected pointers are written out here by
+hand from design §5 and §7. Each limit of `dazmodel._limits` is tried just
+below, at and just above its value.
+"""
+
+import io
+import json
+import re
+
+import pytest
+from _documents import FILES, example
+
+import dazmodel as dm
+from dazmodel import ModelSet, UnsupportedError, ValidationError
+from dazmodel._limits import MAX_BYTES, MAX_DEPTH, MAX_DRAWS, MAX_MODELS
+
+pytestmark = pytest.mark.core
+
+
+def _load_text(text: str) -> ModelSet:
+    return dm.load(io.BytesIO(text.encode("utf-8")))
+
+
+def _problems(source) -> list[tuple[str, str]]:
+    """The problems `load` (text or bytes) or `ModelSet.from_dict` (a document) reports."""
+    with pytest.raises(ValidationError) as caught:
+        if isinstance(source, bytes):
+            dm.load(io.BytesIO(source))
+        elif isinstance(source, str):
+            _load_text(source)
+        else:
+            ModelSet.from_dict(source)
+    assert caught.value.problems, "a ValidationError lists at least one problem"
+    return list(caught.value.problems)
+
+
+def _pointers(source) -> list[str]:
+    return [pointer for pointer, _ in _problems(source)]
+
+
+def _text(name: str) -> str:
+    return json.dumps(example(name))
+
+
+def _refit(doc: dict) -> dict:
+    """`doc` with every model's id recomputed, so that only the edit under test is a problem."""
+    for model in doc["models"]:
+        model["id"] = dm.identity(model["spec"])
+    return doc
+
+
+# --- what loads -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["design-example", "time-series", "cross-section", "search"])
+def test_every_example_file_loads(name):
+    path = FILES / f"{name}.json"
+
+    ms = dm.load(path)
+
+    assert isinstance(ms, ModelSet)
+    assert [m.name for m in ms] == [m["name"] for m in example(name)["models"]]
+    assert [m.id for m in ms] == [m["id"] for m in example(name)["models"]]
+
+
+def test_load_takes_a_path_string_a_binary_file_and_a_text_file(tmp_path):
+    path = tmp_path / "models.json"
+    path.write_text(_text("design-example"), encoding="utf-8")
+
+    by_str = dm.load(str(path))
+    with path.open("rb") as binary:
+        by_binary = dm.load(binary)
+    with path.open(encoding="utf-8") as text:
+        by_text = dm.load(text)
+
+    assert by_str == by_binary == by_text == dm.load(path)
+
+
+def test_load_refuses_bytes_and_other_objects():
+    with pytest.raises(TypeError, match="BytesIO"):
+        dm.load(_text("design-example").encode())
+    with pytest.raises(TypeError):
+        dm.load(42)
+
+
+def test_a_missing_file_is_the_os_error():
+    with pytest.raises(FileNotFoundError):
+        dm.load("/nonexistent/models.json")
+
+
+# --- duplicate keys ---------------------------------------------------------------------------
+
+
+def test_duplicate_keys_are_refused_at_their_pointer():
+    text = _text("design-example")
+    text = text.replace('"estimate": 0.231', '"estimate": 0.231, "estimate": 0.5', 1)
+    text = text.replace('"r2": 0.62', '"r2": 0.62, "r2": 0.7', 1)
+    text = text.replace(
+        '"schema": "dazmodel/1"', '"schema": "dazmodel/1", "schema": "dazmodel/1"', 1
+    )
+
+    problems = _problems(text)
+
+    assert [p for p, _ in problems] == [
+        "/schema",
+        "/models/0/spec/terms/1/estimate",
+        "/models/0/fit/r2",
+    ]
+    assert all("duplicate key" in message for _, message in problems)
+
+
+def test_a_duplicate_key_that_escapes_is_pointed_to_escaped():
+    doc = example("design-example")
+    text = json.dumps(doc).replace('"inputs": {', '"inputs": {"a/b": {}, "a/b": {}, ', 1)
+
+    assert _pointers(text) == ["/models/0/inputs/a~1b"]
+
+
+# --- numbers ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("literal", "words"),
+    [("NaN", "NaN"), ("Infinity", "Infinity"), ("-Infinity", "-Infinity")],
+)
+def test_non_finite_literals_are_refused_in_spec_and_annotations(literal, words):
+    text = _text("design-example")
+    text = text.replace('"estimate": 0.0021', f'"estimate": {literal}', 1)
+    text = text.replace('"r2": 0.62', f'"r2": {literal}', 1)
+
+    problems = _problems(text)
+
+    assert [p for p, _ in problems] == ["/models/0/spec/terms/0/estimate", "/models/0/fit/r2"]
+    assert all(words in message and "not a number" in message for _, message in problems)
+
+
+def test_a_number_that_overflows_binary64_is_refused():
+    text = _text("design-example").replace('"gap": 0.004', '"gap": -1e400', 1)
+
+    (problem,) = _problems(text)
+
+    assert problem[0] == "/models/0/state/gap"
+    assert "overflows" in problem[1]
+
+
+@pytest.mark.parametrize("digits", [str(2**53), str(-(2**53)), "9" * 5000])
+def test_integers_at_or_beyond_2_to_the_53_are_refused_anywhere(digits):
+    text = _text("design-example").replace('"n": 84', f'"n": {digits}', 1)
+
+    (problem,) = _problems(text)
+
+    assert problem[0] == "/models/0/fit/sample/n"
+    assert "2^53" in problem[1]
+
+
+def test_an_integer_just_below_2_to_the_53_loads():
+    text = _text("design-example").replace('"n": 84', f'"n": {2**53 - 1}', 1)
+
+    assert _load_text(text)[0].fit["sample"]["n"] == 2**53 - 1
+
+
+# --- text -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["", "{", '{"schema": "dazmodel/1",}', "[1] [2]", "nul"])
+def test_text_that_is_not_json_is_refused_at_the_root(text):
+    (problem,) = _problems(text)
+
+    assert problem[0] == ""
+    assert problem[1].startswith("not JSON")
+
+
+def test_a_byte_order_mark_is_refused():
+    (problem,) = _problems(b"\xef\xbb\xbf" + _text("design-example").encode())
+
+    assert problem[0] == ""
+    assert "byte order mark" in problem[1]
+
+
+def test_bytes_that_are_not_utf8_are_refused():
+    (problem,) = _problems(_text("design-example").encode().replace(b"churn", b"ch\xffrn"))
+
+    assert problem[0] == ""
+    assert "not UTF-8" in problem[1]
+
+
+def test_an_unpaired_surrogate_is_refused_at_its_pointer():
+    text = _text("design-example").replace('"unit": "rate"', '"unit": "\\ud800"', 1)
+
+    (problem,) = _problems(text)
+
+    assert problem[0] == "/models/0/inputs/default_rate/unit"
+    assert "surrogate" in problem[1]
+
+
+def test_non_ascii_text_loads():
+    text = _text("design-example").replace('"unit": "rate"', '"unit": "taux, \\u00e9t\\u00e9 …"', 1)
+
+    assert _load_text(text)[0].inputs["default_rate"]["unit"] == "taux, été …"
+
+
+# --- the root and the version ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["[]", "null", '"dazmodel/1"', "1"])
+def test_a_root_that_is_not_an_object_is_refused(text):
+    (problem,) = _problems(text)
+
+    assert problem == ("", problem[1])
+    assert "expected an object" in problem[1]
+
+
+def test_a_newer_major_version_is_unsupported():
+    doc = example("design-example")
+    doc["schema"] = "dazmodel/2"
+
+    with pytest.raises(UnsupportedError, match=r"dazmodel/2.*newer dazmodel"):
+        _load_text(json.dumps(doc))
+    with pytest.raises(UnsupportedError):
+        ModelSet.from_dict(doc)
+
+
+@pytest.mark.parametrize("value", ["dazmodel/0", "dazmodel/1.1", "dazmodel", None])
+def test_any_other_schema_value_is_refused_at_its_pointer(value):
+    doc = example("design-example")
+    doc["schema"] = value
+
+    assert _pointers(doc) == ["/schema"]
+
+
+def test_a_file_without_models_is_refused():
+    assert _pointers({"schema": "dazmodel/1"}) == ["/models"]
+    assert _pointers({"schema": "dazmodel/1", "models": []}) == ["/models"]
+
+
+# --- unknown keys: refused in spec and state, ignored elsewhere -------------------------------
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        ("spec",),
+        ("spec", "target"),
+        ("spec", "terms", 1),
+        ("spec", "terms", 1, "chain", 0),
+        ("spec", "uncertainty"),
+        ("spec", "uncertainty", "covariance"),
+        ("spec", "time"),
+        ("spec", "time", "anchoring"),
+        ("state",),
+    ],
+)
+def test_an_unknown_key_in_spec_or_state_is_refused_as_newer(where):
+    doc = example("design-example")
+    node = doc["models"][0]
+    for step in where:
+        node = node[step]
+    node["reversion"] = {"level": 0.02, "periods": 8}
+    _refit(doc)
+    pointer = "/models/0/" + "/".join(map(str, where)) + "/reversion"
+
+    (problem,) = _problems(doc)
+
+    assert problem[0] == pointer
+    assert "this model needs a newer dazmodel" in problem[1]
+
+
+def test_an_unknown_operation_is_refused_at_its_pointer():
+    doc = example("design-example")
+    doc["models"][0]["spec"]["terms"][1]["chain"][0] = {"op": "ewma", "lag": 1}
+    _refit(doc)
+
+    (problem,) = _problems(doc)
+
+    assert problem[0] == "/models/0/spec/terms/1/chain/0/op"
+    assert "'ewma'" in problem[1] or '"ewma"' in problem[1]
+
+
+def test_unknown_annotation_keys_load_and_are_kept():
+    doc = example("design-example")
+    doc["x_root"] = {"ignored": True}
+    model = doc["models"][1]
+    model["x_note"] = [1, "two"]
+    model["fit"]["x_fit"] = None
+    doc["models"][0]["inputs"]["hpi"]["x_source"] = "ons"
+    doc["models"][0]["provenance"]["x_ticket"] = 17
+    doc["set"]["x_set"] = {"a": 1}
+
+    ms = ModelSet.from_dict(doc)
+
+    assert ms[1].annotations["x_note"] == (1, "two")
+    assert ms[1].fit["x_fit"] is None
+    assert ms[0].inputs["hpi"]["x_source"] == "ons"
+    assert ms.set["x_set"] == {"a": 1}
+    assert "x_root" not in ms.to_dict()
+
+
+# --- ids --------------------------------------------------------------------------------------
+
+
+def test_a_wrong_id_is_refused_naming_the_right_one():
+    doc = example("design-example")
+    right = doc["models"][1]["id"]
+    doc["models"][1]["id"] = "sha256:" + "0" * 64
+
+    (problem,) = _problems(doc)
+
+    assert problem[0] == "/models/1/id"
+    assert right in problem[1]
+
+
+def test_an_edited_number_in_spec_without_a_new_id_is_refused():
+    text = _text("design-example").replace('"estimate": -1.874', '"estimate": -1.875', 1)
+
+    assert _pointers(text) == ["/models/0/id"]
+
+
+def test_editing_state_and_annotations_keeps_the_ids_valid():
+    doc = example("design-example")
+    doc["models"][0]["state"]["gap"] = 0.5
+    doc["models"][0]["state"]["origin"] = "2026Q1"
+    doc["models"][0]["fit"]["r2"] = 0.1
+
+    assert [m.id for m in ModelSet.from_dict(doc)] == [
+        m["id"] for m in example("design-example")["models"]
+    ]
+
+
+@pytest.mark.parametrize("value", ["sha256:ABC", "28a8672d", 7, None])
+def test_an_id_of_the_wrong_form_is_refused(value):
+    doc = example("design-example")
+    doc["models"][0]["id"] = value
+
+    assert _pointers(doc) == ["/models/0/id"]
+
+
+def test_a_missing_id_is_refused():
+    doc = example("design-example")
+    del doc["models"][0]["id"]
+
+    assert _pointers(doc) == ["/models/0/id"]
+
+
+# --- the schema's conditional rules -----------------------------------------------------------
+
+
+def _edit(edit, name="design-example") -> list[str]:
+    doc = example(name)
+    edit(doc)
+    return _pointers(_refit(doc))
+
+
+def test_a_model_with_time_needs_a_state_and_one_without_has_none():
+    def no_state(doc):
+        del doc["models"][0]["state"]
+
+    def stray_state(doc):
+        doc["models"][1]["state"] = {"origin": "2025Q4", "gap": 0, "anchor": {}}
+
+    assert _edit(no_state) == ["/models/0/state"]
+    assert _edit(stray_state) == ["/models/1/state"]
+
+
+def test_a_trend_term_needs_the_time_layer():
+    def trend(doc):
+        doc["models"][1]["spec"]["terms"].append(
+            {"name": "trend", "type": "trend", "start": "2000", "estimate": 0.1}
+        )
+
+    assert _edit(trend) == ["/models/1/spec/terms/2/type"]
+
+
+def test_a_logit_or_log_link_refuses_a_target_chain():
+    def chained(doc):
+        doc["models"][1]["spec"]["target"]["chain"] = [{"op": "log"}]
+
+    assert _edit(chained) == ["/models/1/spec/target/chain"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "pointers"),
+    [
+        (lambda t: t.update(draws=10), ["/models/0/spec/time/draws"]),
+        (lambda t: t.update(correction="simulation", draws=10), ["/models/0/spec/time/seed"]),
+        (lambda t: t.update(correction="smearing"), ["/models/0/spec/time/smearing"]),
+        (lambda t: t["anchoring"].pop("decay"), ["/models/0/spec/time/anchoring/decay"]),
+        (lambda t: t["anchoring"].update(rule="carry"), ["/models/0/spec/time/anchoring/decay"]),
+    ],
+)
+def test_the_time_layer_rules(edit, pointers):
+    assert _edit(lambda doc: edit(doc["models"][0]["spec"]["time"])) == pointers
+
+
+def test_covariance_and_distribution_rules():
+    def no_maxlags(doc):
+        del doc["models"][0]["spec"]["uncertainty"]["covariance"]["maxlags"]
+
+    def t_without_df(doc):
+        unc = doc["models"][0]["spec"]["uncertainty"]
+        unc["dist"] = "t"
+        del unc["df"]
+
+    assert _edit(no_maxlags) == ["/models/0/spec/uncertainty/covariance/maxlags"]
+    assert _edit(t_without_df) == ["/models/0/spec/uncertainty/df"]
+
+
+def test_term_and_operation_shapes():
+    def const_with_series(doc):
+        doc["models"][0]["spec"]["terms"][0]["series"] = "x"
+
+    def series_without_series(doc):
+        del doc["models"][0]["spec"]["terms"][1]["series"]
+
+    def diff_without_lag(doc):
+        del doc["models"][0]["spec"]["terms"][1]["chain"][0]["lag"]
+
+    def zero_lag_diff(doc):
+        doc["models"][0]["spec"]["terms"][1]["chain"][0]["lag"] = 0
+
+    assert _edit(const_with_series) == ["/models/0/spec/terms/0/series"]
+    assert _edit(series_without_series) == ["/models/0/spec/terms/1/series"]
+    assert _edit(diff_without_lag) == ["/models/0/spec/terms/1/chain/0/lag"]
+    assert _edit(zero_lag_diff) == ["/models/0/spec/terms/1/chain/0/lag"]
+
+
+def test_the_message_gives_the_formats_reason():
+    doc = example("design-example")
+    del doc["models"][0]["state"]
+
+    ((pointer, message),) = _problems(doc)
+
+    assert pointer == "/models/0/state"
+    assert message == "'state' is required: a model with spec.time has a state (§5.4)"
+
+
+# --- what a schema cannot state ---------------------------------------------------------------
+
+
+def test_model_names_are_unique():
+    doc = example("design-example")
+    doc["models"][1]["name"] = "default_rate"
+
+    ((pointer, message),) = _problems(doc)
+
+    assert pointer == "/models/1/name"
+    assert "/models/0" in message
+
+
+def test_term_names_are_unique_within_a_spec():
+    def twice(doc):
+        doc["models"][0]["spec"]["terms"][2]["name"] = "const"
+
+    assert _edit(twice) == ["/models/0/spec/terms/2/name"]
+
+
+def test_the_covariance_matrix_has_one_row_and_column_per_term():
+    def short_row(doc):
+        doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"][1].pop()
+
+    def extra_row(doc):
+        doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"].append([0, 0, 0])
+
+    assert _edit(short_row) == ["/models/0/spec/uncertainty/covariance/matrix/1"]
+    assert _edit(extra_row) == [
+        "/models/0/spec/uncertainty/covariance/matrix",
+    ]
+
+
+@pytest.mark.parametrize("origin", ["2025-12", "2025", "2025Q4\n"])
+def test_periods_are_of_the_models_frequency(origin):
+    def wrong(doc):
+        doc["models"][0]["state"]["origin"] = origin
+
+    pointers = _edit(wrong)
+
+    assert pointers[-1] == "/models/0/state/origin"
+
+
+def test_trend_starts_and_check_origins_are_of_the_models_frequency():
+    def wrong(doc):
+        doc["models"][0]["spec"]["terms"][1]["start"] = "2000Q1"
+        doc["models"][2]["checks"][0]["origin"] = "2026-03"
+
+    assert _edit(wrong, "time-series") == [
+        "/models/0/spec/terms/1/start",
+        "/models/2/checks/0/origin",
+    ]
+
+
+def test_set_entries_and_the_selected_model_are_models_of_the_file():
+    doc = example("search")
+    other = "sha256:" + "1" * 64
+    doc["set"]["entries"][other] = {"rank": 4}
+    doc["set"]["selected"] = {"id": other}
+
+    assert _pointers(doc) == [f"/set/entries/{other}", "/set/selected/id"]
+
+
+def test_every_problem_is_reported_at_once():
+    doc = example("design-example")
+    doc["models"][0]["spec"]["x_new"] = 1
+    doc["models"][1]["id"] = "sha256:" + "0" * 64
+    doc["models"][1]["name"] = "default_rate"
+    doc["set"]["kind"] = "bag"
+
+    pointers = _pointers(doc)
+
+    assert sorted(pointers) == [
+        "/models/0/spec/x_new",
+        "/models/1/id",
+        "/models/1/name",
+        "/set/kind",
+    ]
+
+
+# --- limits -----------------------------------------------------------------------------------
+
+
+def _nested(depth: int) -> str:
+    """A valid file whose deepest container is at `depth` (the root object is at 1).
+
+    The nesting goes in `fit.params`, an open annotation: root (1), models (2),
+    the model (3), fit (4), params (5), then arrays.
+    """
+    doc = example("design-example")
+    doc["models"][0]["fit"]["params"] = {}
+    text = json.dumps(doc)
+    arrays = depth - 5
+    return text.replace(
+        '"params": {}', '"params": {"deep": ' + "[" * arrays + "]" * arrays + "}", 1
+    )
+
+
+@pytest.mark.parametrize("depth", [MAX_DEPTH - 1, MAX_DEPTH])
+def test_nesting_up_to_the_limit_loads(depth):
+    assert len(_load_text(_nested(depth))) == 2
+
+
+def test_nesting_past_the_limit_is_refused_at_the_first_container_too_deep():
+    (problem,) = _problems(_nested(MAX_DEPTH + 1))
+
+    assert problem[0] == "/models/0/fit/params/deep" + "/0" * (MAX_DEPTH + 1 - 6)
+    assert f"deeper than {MAX_DEPTH}" in problem[1]
+
+
+@pytest.mark.parametrize("depth", [10_000, 1_000_000])
+def test_very_deep_nesting_is_a_validation_error_not_a_recursion_error(depth):
+    (problem,) = _problems("[" * depth + "]" * depth)
+
+    assert f"deeper than {MAX_DEPTH}" in problem[1]
+
+
+def test_deep_python_objects_are_refused_by_from_dict_and_canonical():
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    doc = example("design-example")
+    doc["models"][0]["fit"]["params"] = {"deep": deep}
+
+    with pytest.raises(ValidationError, match=f"deeper than {MAX_DEPTH}"):
+        ModelSet.from_dict(doc)
+    with pytest.raises(ValidationError, match=f"deeper than {MAX_DEPTH}"):
+        dm.canonical(deep)
+    with pytest.raises(ValidationError, match=f"deeper than {MAX_DEPTH}"):
+        dm.identity({"kind": "linear", "x": deep})
+
+
+def _padded(size: int) -> bytes:
+    data = _text("design-example").encode()
+    return data + b" " * (size - len(data))
+
+
+@pytest.mark.parametrize("size", [MAX_BYTES - 1, MAX_BYTES])
+def test_a_file_up_to_the_size_limit_loads(size):
+    assert len(dm.load(io.BytesIO(_padded(size)))) == 2
+
+
+def test_a_file_past_the_size_limit_is_refused(tmp_path):
+    path = tmp_path / "big.json"
+    path.write_bytes(_padded(MAX_BYTES + 1))
+
+    for source in (path, io.BytesIO(_padded(MAX_BYTES + 1))):
+        with pytest.raises(ValidationError) as caught:
+            dm.load(source)
+        ((pointer, message),) = caught.value.problems
+        assert pointer == ""
+        assert f"{MAX_BYTES} bytes" in message
+
+
+def _simulated(draws: int) -> dict:
+    doc = example("time-series")
+    doc["models"][0]["spec"]["time"]["draws"] = draws
+    return _refit(doc)
+
+
+@pytest.mark.parametrize("draws", [MAX_DRAWS - 1, MAX_DRAWS])
+def test_draws_up_to_the_limit_load(draws):
+    assert ModelSet.from_dict(_simulated(draws))[0].spec["time"]["draws"] == draws
+
+
+def test_draws_past_the_limit_are_refused():
+    ((pointer, message),) = _problems(_simulated(MAX_DRAWS + 1))
+
+    assert pointer == "/models/0/spec/time/draws"
+    assert re.search(f"maximum, {MAX_DRAWS}$", message)
+
+
+def _many(n: int) -> dict:
+    doc = example("design-example")
+    churn = doc["models"][1]
+    doc["models"] = [dict(churn, name=f"m{i}") for i in range(n)]
+    doc["set"] = {"kind": "collection"}
+    return doc
+
+
+@pytest.mark.parametrize("n", [MAX_MODELS - 1, MAX_MODELS])
+def test_models_up_to_the_limit_load(n):
+    assert len(_load_text(json.dumps(_many(n)))) == n
+
+
+def test_models_past_the_limit_are_refused():
+    ((pointer, message),) = _problems(json.dumps(_many(MAX_MODELS + 1)))
+
+    assert pointer == "/models"
+    assert f"at most {MAX_MODELS}" in message
+
+
+def _deep_list(depth: int) -> list:
+    value: list = []
+    for _ in range(depth - 1):
+        value = [value]
+    return value
+
+
+def test_canonical_takes_nesting_up_to_the_limit_and_refuses_one_more():
+    assert dm.canonical(_deep_list(MAX_DEPTH)) == b"[" * MAX_DEPTH + b"]" * MAX_DEPTH
+
+    with pytest.raises(ValidationError) as caught:
+        dm.canonical(_deep_list(MAX_DEPTH + 1))
+    assert caught.value.problems == (
+        ("/0" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
+    )
