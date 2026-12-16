@@ -50,7 +50,7 @@ checks something the stage introduces and later stages build on.
 
 | Stage | Title | CI | Issue | Pull request | Done |
 | --- | --- | --- | --- | --- | --- |
-| 0 | [Package identity](#stage-0--package-identity) | quick | [#2](https://github.com/pedrobtz/py-dazmodel/issues/2) | | |
+| 0 | [Package identity](#stage-0--package-identity) | quick | [#2](https://github.com/pedrobtz/py-dazmodel/issues/2) | | 2026-12-16 |
 | 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | | |
 | 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | | |
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | | |
@@ -121,6 +121,12 @@ checked by CI on every pull request.
   wired.
 
 **Design.** [§3](design.md#3-goals-and-non-goals) (goal 8).
+
+**Recorded at implementation (2026-12-16).** `tests/conftest.py` imports
+hypothesis only if present, because the NumPy-only job installs pytest and
+pytest-randomly alone. The package ships `py.typed` and a short
+`README.md` (the readme the metadata names). The assurance file's rows are
+all `gap #13` (Stage 11), as nothing is built yet.
 
 ## Stage 1 — Canonical form and ids
 
