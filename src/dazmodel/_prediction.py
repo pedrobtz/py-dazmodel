@@ -156,5 +156,15 @@ class Prediction:
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"a Prediction is immutable; {name!r} cannot be set")
 
+    def __reduce__(self) -> tuple:
+        state = (self._mean, self._levels, self._lower, self._upper)
+        return (_rebuilt, (*state, self._origin, self._notes, self._index))
+
     def __repr__(self) -> str:
         return f"Prediction(rows={self._mean.shape[0]}, levels={self._levels!r})"
+
+
+def _rebuilt(mean, levels, lower, upper, origin, notes, index) -> Prediction:
+    return Prediction(
+        mean, levels=levels, lower=lower, upper=upper, origin=origin, notes=notes, index=index
+    )

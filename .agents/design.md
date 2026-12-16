@@ -554,6 +554,15 @@ coefficients at each step, and SARIMAX's intercept is a term of the
 error process, not of the regression; both are pinned by conformance
 cases taken from statsmodels.
 
+Settled 2026-12-17 (Stage 4): a `const` term's value is 1 and a
+`series` term's is its column through its chain; η is the product of
+that matrix, terms in `spec` order, with the estimates. g⁻¹ is
+1 / (1 + exp(−η)) for `logit` and exp(η) for `log`, as statsmodels'
+links compute them. `what="link"` returns η with its intervals on the
+link scale. A model with `errors` is read but raises `UnsupportedError`
+from `predict` until 0.2 scores it. A non-finite η, mean or bound (an
+exp that overflows) is an `InputError` naming the row's position.
+
 ### 8.3 Anchoring
 
 Horizon h adds to the mean and both bounds, on the model's scale, the
@@ -603,6 +612,43 @@ never read back from an interval, so the mean never depends on `levels`.
 A model with `uncertainty: null`, as every scikit-learn model is, has no
 intervals: asking for `levels` raises `InputError`, and the default
 prediction has `lower` and `upper` as `None`.
+
+Settled 2026-12-17 (Stage 4), from what statsmodels' `get_prediction`
+does, which the oracle tests reproduce to 1e-10. The design said "x′Σx
+plus residual variance" without saying when the residual variance is
+there, and statsmodels returns a different interval for OLS (both, with
+`summary_frame`'s `obs_ci_*` for a new observation) and for a GLM (only
+`mean_ci_*`, the interval of the mean, whose `var_resid` it never uses):
+
+- **Under an identity link**, the bounds are η ± q·sqrt(x′Σx + s²),
+  with s the stored `residual_sd`. With `residual_sd` stored (OLS, WLS
+  and GLS write sqrt of `mse_resid`, statsmodels' `scale`) this is the
+  interval for a new observation, `conf_int(obs=True)`; without it (a
+  Gaussian GLM, which has no `mse_resid`) it is the interval of the
+  mean. A WLS observation interval is the one at unit weight: the format
+  has no weights for new rows.
+- **Under a `logit` or `log` link**, the bounds are those of the mean:
+  η ± q·sqrt(x′Σx) on the link scale, mapped through g⁻¹, as a GLM's
+  `get_prediction` does by default (`method="endpoint"`). `residual_sd`,
+  if stored, is not used: no residual variance is normal on the link
+  scale.
+- **q** is the two-sided quantile at the level, `ppf(1 − (1 − level)/2)`,
+  of Student t with `df` when `dist` is `t` and of the normal otherwise:
+  `dist` records statsmodels' `use_t`, so a GLM fitted with
+  `use_t=True` gets t. `family` does not change the interval.
+- **Levels** are numbers strictly between 0 and 1, none repeated; `None`
+  gives 0.8 and 0.95 (`dazflow`'s forecast default) for a model with
+  uncertainty and none for one without, and `()` gives none. A row whose
+  x′Σx + s² is negative (a covariance that is not positive
+  semi-definite, which the reader does not check) is an `InputError`
+  naming its position.
+- **The t quantile** (D13) is Newton's method on the t tail, written as
+  a regularized incomplete beta function evaluated by its continued
+  fraction, below 2,000 degrees of freedom, and the four-term expansion
+  in 1/df around the normal quantile (Abramowitz and Stegun 26.7.5) from
+  there, where its error is below 1e-15; the normal quantile is the
+  standard library's `NormalDist().inv_cdf`. Both equal scipy to a
+  relative 1e-12 over levels 0.5 to 0.999 and df 1 to 10^6.
 
 ### 8.6 Checks
 
@@ -681,6 +727,28 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   is not `1`), hash, pickle and copy. Every way in (`load`, `from_dict`,
   the constructors) applies the same checks; pointers are into what was
   passed. An empty `ModelSet` exists but does not save.
+
+- Settled 2026-12-17 (Stage 4), prediction without a time layer:
+  `Model.predict(data, *, levels=None, what="mean")`; `history` joins it
+  with the time layer (Stage 5). `data` is a pandas DataFrame or a
+  mapping of column names to arrays, one row per observation, a scalar
+  being one row; columns the terms do not read are not looked at. A
+  missing column, a value that is not a finite number, a value outside a
+  chain's domain and columns of different lengths are `InputError`s
+  naming the series (`InputError.series`; `period` is None, and the
+  message names the row's position); `data` of another type is a
+  `TypeError` and a `what` other than `"mean"` or `"link"` a
+  `ValueError`. `Prediction(mean, *, levels=(), lower=None, upper=None,
+  origin=None, notes=(), index=None)` holds read-only float arrays:
+  `mean` has one value per row and `lower` and `upper` the shape
+  `(len(levels), rows)`, row i at `levels[i]` (as `dazflow` keeps one
+  bound per level), or `None` without levels. `origin` is `None` and
+  `notes` empty without a time layer (out-of-range notes come with
+  Stage 5). `frame()` gives `mean`, then `lower_<level>` and
+  `upper_<level>` per level, the level as Python prints it (`lower_0.95`,
+  as `dazflow`'s `lower_{level:g}` for every level up to six digits),
+  indexed like the input frame; `to_dict()` gives `mean`, `levels`,
+  `lower`, `upper`, `origin` and `notes` as plain JSON.
 
 `ms.predict` never returns a type that varies with the number of models
 (D15). `save` writes deterministically: keys in schema order, numbers in
@@ -838,6 +906,12 @@ dependency, never a runtime one:
 | Time-series corrections | `dazflow`'s `back_transform` for linear chains, smearing and `growth` (same draws and seed); `scipy.integrate.quad` over the normal density for quadrature and closed forms |
 | Adapters | the library's own `fittedvalues`, `predict` and `predict_proba` |
 | Conformance cases | generated by `tools/make_conformance.py` from the oracles above, never from `dazmodel`, with the oracles' versions recorded in each case |
+
+Settled 2026-12-17 (Stage 4): scipy is an oracle from 1.17.0 and
+statsmodels from 0.14.5. Before 1.17, scipy's `t.ppf` (`stdtrit`, before
+it moved to Boost) is accurate to about 1e-11, not 1e-12:
+`t.ppf(0.75, 1)` is 1 + 1.3e-11 where the answer is 1. statsmodels
+before 0.14.5 does not import with scipy 1.17.
 
 ## 13. New features
 

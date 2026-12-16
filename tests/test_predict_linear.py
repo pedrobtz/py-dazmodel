@@ -376,8 +376,10 @@ def test_a_model_without_uncertainty_refuses_levels(levels):
 
 @pytest.mark.core
 @pytest.mark.parametrize(
-    "levels", [0, 1, 1.5, -0.2, math.nan, math.inf, True, "0.9", [0.9, 0.9], [0.8, None], [[0.9]]]
-)
+    "levels",
+    [0, 1, 1.5, -0.2, math.nan, math.inf, True, "0.9", [0.9, 0.9], [0.8, None], [[0.9]],
+     np.array(0.9), object()],
+)  # fmt: skip
 def test_levels_outside_zero_and_one_or_repeated_are_refused(levels):
     with pytest.raises(InputError, match="level"):
         _uncertain().predict({"x1": [1.0]}, levels=levels)
@@ -523,6 +525,18 @@ def test_a_prediction_holds_read_only_arrays_and_no_origin():
             array[0] = 1.0
     with pytest.raises(AttributeError):
         fc.mean = np.zeros(2)
+
+
+@pytest.mark.core
+def test_a_prediction_survives_pickle_and_copy():
+    import copy
+    import pickle
+
+    fc = _uncertain().predict({"x1": [0.0, 1.0]}, levels=(0.8,))
+
+    for other in (pickle.loads(pickle.dumps(fc)), copy.copy(fc), copy.deepcopy(fc)):
+        assert other.to_dict() == fc.to_dict()
+        assert not other.mean.flags.writeable and not other.lower.flags.writeable
 
 
 @pytest.mark.core

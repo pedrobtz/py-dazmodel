@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `Model.predict(data, *, levels=None, what="mean")` scores a model
+  without a time layer, from a pandas DataFrame or a mapping of arrays:
+  the linear predictor through the identity, logit or log link, or the
+  linear predictor itself with `what="link"`. Intervals come from the
+  stored covariance with Student t or normal quantiles, as statsmodels'
+  `get_prediction` computes them: for a new observation when an identity
+  link stores `residual_sd`, for the mean otherwise. The default levels
+  are 0.8 and 0.95; a model with `uncertainty: null` has none and refuses
+  `levels`. Missing or non-finite inputs are `InputError`s naming the
+  series.
+- `Prediction`: `mean`, `lower` and `upper` (one row per level), `levels`,
+  `origin`, `notes`, `frame()` (pandas imported there only) and
+  `to_dict()`.
+- A Student t quantile in pure Python, equal to scipy's to 1e-12; NumPy
+  stays the only dependency.
+- Without `spec.time`, `load` refuses a term with a lag, a term chain with
+  `diff`, `seasonal_diff`, `logdiff` or `growth`, and a target chain:
+  rows are independent, so these would read the row above.
 - `parse_chain(text)` reads a chain's text form (`"log, diff(lag=1)"`,
   `dazflow`'s grammar) into a `Chain`, a tuple of `Operation`s; `str` of
   either gives the text back. Each operation equals its object in a file
@@ -23,7 +41,7 @@
 - `Model` and `ModelSet`: immutable, validated on every way in
   (constructors, `from_dict`, `load`), with `to_dict()` and `save()`;
   `save` writes the same bytes for the same values (keys in schema order,
-  shortest round-trip numbers). Prediction comes later.
+  shortest round-trip numbers).
 - The JSON Schema of the format, `dazmodel/schema/dazmodel-1.json` (JSON
   Schema 2020-12), ships in the wheel; `dazmodel` validates with its own
   code, not `jsonschema`.

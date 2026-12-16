@@ -95,7 +95,10 @@ def _levels(levels: Any, uncertainty: Any) -> tuple[float, ...]:
     elif isinstance(levels, str | bytes) or not isinstance(levels, Iterable):
         raise InputError(f"levels is a level or a sequence of levels, not {levels!r}")
     else:
-        items = tuple(levels)
+        try:
+            items = tuple(levels)
+        except TypeError:  # a 0-d array
+            raise InputError(f"levels is a level or a sequence of levels, not {levels!r}") from None
     out = []
     for level in items:
         if isinstance(level, bool | np.bool_) or not isinstance(level, numbers.Real):
