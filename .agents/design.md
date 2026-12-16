@@ -1,0 +1,689 @@
+# dazmodel: design
+
+Adopted from
+[RFC 0090](https://github.com/pedrobtz/packages/blob/c56474e8e18e6d09e9a88c1a0b2f516832e0a1b4/rfcs/not-started/0090-dazmodel-portable-regression-models.md)
+on 2026-12-16. This file is the single source of truth for the design;
+the RFC is now a pointer here.
+
+Revised 2026-12-16 after a critical review: one container format for one
+or more models, statsmodels and scikit-learn as sources, a model split
+into `spec` and `state`, deterministic corrections, and one loading class.
+§15 records each decision and its reason.
+
+- **Status:** Designed, not built.
+- **Package:** `dazmodel` on PyPI (404 on 2026-12-16), repository
+  <https://github.com/pedrobtz/py-dazmodel>. Pure Python, NumPy the only
+  required dependency, pandas optional for frame input and output. No
+  compiled code. MIT. Python 3.12 or later, as `dazflow`.
+- **Producers:** fitted statsmodels results and scikit-learn estimators,
+  through `dazmodel`'s adapters (§10); `dazsubset` (RFC 0089), which
+  writes its search's finalists; `dazflow` (RFC 0079), which exports its
+  chosen model (§10.3). None of them is a dependency of `dazmodel`.
+- **Source:** the `dazflow` design and code on `main` at `d2ed727`:
+  §5.1.1 (canonical form, D16), §5.3 (`ModelRecord`, D36), §6
+  (transforms, D27), §7.7 (forecast, D41), `transforms/_builtin.py`,
+  `models/_design.py`, `steps/forecast.py`. Claims about statsmodels
+  were checked against 0.15.0; scikit-learn attribute names are to be
+  checked when the adapter is built.
+
+## 1. What dazmodel is
+
+`dazmodel` stores fitted linear models as JSON and scores them. A file
+holds one or more models; each is self-contained, so scoring needs
+`dazmodel`, the file and the inputs, not the training data, the library
+that fitted the model, or statsmodels. For time-series models it takes
+scenario paths for the drivers in levels and returns the target's path
+in levels, with intervals.
+
+```python
+import dazmodel as dm
+
+ms = dm.load("models.json")     # checked on load: schema, ids, check cases
+fc = ms.predict(scenarios)      # the file's only (or selected) model
+fc.frame()                      # scenario, period, mean, lower, upper
+
+ms["churn"].predict(customers)  # any model in the file, by name
+```
+
+Loading is the whole interface for most users: one function returns one
+class, a `ModelSet`, that behaves like a read-only sequence and mapping
+of models.
+
+## 2. Motivation
+
+A model is fitted in one place and used in another. The fitting side is
+a notebook with statsmodels or scikit-learn, `dazflow` or `dazsubset`.
+The using side is a scenario engine, a capital-planning tool, a
+validation team's re-implementation, sometimes a spreadsheet. Today the
+equation crosses that gap as a table of coefficients someone types back
+in, or as a pickle that only the same library versions can open and that
+can run arbitrary code.
+
+Neither library has a format for this. statsmodels' `save` is a pickle
+that ships the training data; scikit-learn recommends pickle or skops.
+PMML and ONNX cover the point prediction of a linear model, but not
+transformation chains with lags, anchoring at a forecast origin,
+back-transformation or covariance (§14).
+
+`dazflow`'s `ModelRecord` (design §5.3) stores what replay needs to
+**refit**; it cannot be scored without `dazflow`, statsmodels and the
+data. Its design §7.10 lists "scoring code: the chosen model as a
+standalone function" as a later deliverable; `dazmodel` is that
+deliverable, as a format rather than generated code. RFC 0089 needed the
+same format for its search results; one package serves both.
+
+## 3. Goals and non-goals
+
+Goals:
+
+1. One JSON format that fully determines a linear model's predictions:
+   terms, transformations, lags, link, error process, uncertainty and,
+   for time series, anchoring and back-transformation.
+2. Sources: statsmodels and scikit-learn fitted objects, through adapters
+   that refuse to export a model the document would not reproduce.
+3. One file holds one or more models, with optional search and review
+   context; any model can be extracted with its id unchanged.
+4. A loading API that is nearly invisible: `load` returns one class that
+   gives any model by name, position or id, and predicts directly when
+   the file has one model.
+5. Projections equal `dazflow`'s forecast step for the same model to
+   1e-10 wherever the correction is deterministic in both (§8.5).
+6. A published JSON Schema and conformance cases (§12), so the format
+   can be implemented in R, SQL or a vendor engine and checked.
+7. Content-addressed ids that survive re-anchoring and annotation.
+8. No required dependency beyond NumPy.
+
+Non-goals:
+
+- Fitting. `dazmodel` never estimates anything.
+- Models that are not a linear predictor (trees, kernels, networks,
+  splines, ETS, VAR, mixed models; §4).
+- Replacing `dazflow`'s `ModelRecord`, which keeps its job of refitting
+  for replay.
+- A registry or approval workflow. The files are designed to be stored
+  in one.
+
+## 4. Scope: the linear family
+
+The document describes the **prediction function**, not the estimator.
+OLS, WLS, GLS, Ridge, Lasso, ElasticNet and Huber predict the same way;
+which one fitted the model, and with what hyper-parameters, is
+provenance. There is one model kind, `"linear"`, with optional layers:
+
+| Layer | Content | Absent means |
+| --- | --- | --- |
+| `terms` | Constant, trend, series with chain and lag, folded scalers | Required |
+| `link` | `identity`, `logit`, `log`; later `probit`, `cloglog`, `inverse` | Identity |
+| `errors` | AR(p) coefficients of the error process | Independent errors |
+| `uncertainty` | Covariance, residual sd, degrees of freedom, distribution | No intervals |
+| `time` | Frequency, anchoring, correction, reversion | Rows independent |
+
+| When | Covers |
+| --- | --- |
+| 0.1 | Identity, logit and log links: statsmodels OLS, WLS, GLS, GLM (Gaussian, Binomial with logit, Poisson with log), Logit, Poisson; scikit-learn LinearRegression, Ridge, Lasso, ElasticNet and their CV variants, binary LogisticRegression, PoissonRegressor; `StandardScaler` and other affine scalers in a `Pipeline`, folded into the coefficients; the time layer of §8 |
+| 0.2 | AR(p) errors (SARIMAX(p,0,0) with exogenous regressors, GLSAR), with SARIMAX's intercept semantics; one-hot category levels; offset and exposure |
+| Later | Multinomial logit, interactions, seasonal and MA errors, more links |
+| Rejected | Trees, kernels and networks (ONNX and treelite cover them); splines, `FunctionTransformer` and formula functions (code, not data); ETS, VAR, mixed models (a different kind, if ever) |
+
+A model with a non-identity link and a non-empty target chain is
+refused: the link already is the transformation of the target.
+
+## 5. The file
+
+### 5.1 One container
+
+Every file has one root shape:
+
+```json
+{"schema": "dazmodel/1", "models": [ ... ], "set": { ... }}
+```
+
+`models` holds one or more models; `set` is optional. A single model is
+a file with one entry. There is no second document type and no second
+loader. A search's full ranked list, possibly thousands of models, is
+not a file of this kind: `dazsubset` writes it to Parquet or JSON Lines
+next to the file, one row per model.
+
+### 5.2 A model: spec, state, annotations
+
+Each entry of `models` has three parts, told apart by position:
+
+| Part | Keys | Hashed into `id` | Unknown keys |
+| --- | --- | --- | --- |
+| Identity | `name`, `id` | `id` is the hash | Refused |
+| `spec` | Everything that changes a prediction (§5.3) | Yes | Refused |
+| `state` | The time-series jump-off: origin, gap, anchor window; later the AR state (§5.4) | No | Refused |
+| Annotations | `inputs`, `fit`, `provenance`, `card`, `checks` (§5.5) | No | Ignored |
+
+The rule "refuse unknown keys in `spec` and `state`, ignore them
+elsewhere" is how the format evolves (§7.2): a reader never scores a
+model whose prediction depends on something it does not understand, and
+never refuses one because of a note it does not.
+
+`state` is outside the id so that moving an approved equation to a new
+origin each quarter keeps its id. The cost: two files with the same id
+can project differently. `Prediction` therefore reports the origin it
+used, and `checks` (§5.5) are tied to a `state`.
+
+`name` is unique within the file, and is the key `ModelSet` uses.
+
+### 5.3 `spec`
+
+| Field | Content | Required |
+| --- | --- | --- |
+| `kind` | `"linear"` | Yes |
+| `target` | `series`; `chain` (§6) for time-series targets; `units` belongs in `inputs` | Yes |
+| `terms` | List, in coefficient order; each `name` (unique), `type` (`const`, `trend`, `series`), `series`, `chain`, `lag`, `estimate`; `trend` terms carry their start period | Yes |
+| `link` | §4 | No |
+| `errors` | `{"ar": [φ1, …]}` (0.2) | No |
+| `uncertainty` | `covariance` (`type`: `nonrobust`, `HC0`–`HC3`, `HAC` with `maxlags`; `matrix` with rows in `terms` order), `residual_sd` (sqrt of statsmodels' `mse_resid`), `df` (residual degrees of freedom), `dist` (`t` or `normal`), `family` for GLMs | No; `null` means no intervals |
+| `time` | `frequency` (`M`, `Q`, `Y`), `anchoring` (`{"rule": "decay", "decay": 0.5}`, `carry` or `none`), `correction` (`none`, `smearing`, `closed_form`, `quadrature` or `simulation`, as §8.4 assigns by the chain), `smearing` (factor or residuals), `reversion` (later), and `draws` and `seed` only where §8.4 needs simulation | No; absent means rows are independent |
+
+Coefficients are on the scale of the inputs the caller passes, never a
+standardised scale used during fitting: adapters fold affine scalers
+into the coefficients (D14). Every number in `spec` and `state` must be
+finite. Standard errors are not stored apart; they are the covariance
+diagonal. `expected_sign` and units change no prediction, so they live
+in `inputs`.
+
+### 5.4 `state`
+
+| Field | Content |
+| --- | --- |
+| `origin` | The last observed period |
+| `gap` | Observed minus fitted at the origin, on the model's scale |
+| `anchor` | Per series, the levels up to the origin that the chains and lags consume, oldest first, ending at `origin` |
+
+`state` is required when `spec.time` is present and refused otherwise.
+A caller may pass a longer `history` instead (§8.1).
+
+Periods are written as pandas prints them: `2025Q4`, `2025-03`, `2025`.
+
+### 5.5 Annotations
+
+| Field | Content |
+| --- | --- |
+| `inputs` | Per input series: `unit`, `range` seen in fitting, `expected_sign`; the target's `unit` |
+| `fit` | `estimator` (`statsmodels.OLS`, `sklearn.Ridge`, …), `library` and version, hyper-parameters, `sample` (start, end, n), fit statistics and diagnostics; optional values may be `null` |
+| `provenance` | Producer and version, data fingerprint, run or search id, commit, `supersedes` (the id of the production model this one replaced), `inference` (`naive` or `post_selection_naive`) |
+| `card` | Purpose, owner, limitations, approval and review date (0.2) |
+| `checks` | Input and expected output pairs, with the `state` origin they assume (§8.6) |
+
+### 5.6 `set`
+
+| Field | Content | In the set id |
+| --- | --- | --- |
+| `kind` | `search`, `challenge` or `collection` | Yes |
+| `entries` | Per model id: `rank`, `tie_group`, `changes` (§5.7) | Yes |
+| `search` | Producer-owned and open: candidates, constraints, engine, counts, null check, inclusion shares | Yes |
+| `incumbent` | §5.7 | Yes |
+| `selected` | `null`, or the chosen id with `reviewer`, `date`, `reason` | No |
+| `full_results` | Relative path of the full ranked list | No |
+
+The set id is the hash of `kind`, `entries`, `search`, `incumbent` and
+the model ids in file order, so recording a choice does not change the
+id that extracted models cite in `provenance.set`. Rank and `changes`
+live here, not in the model, so the same equation reached by two
+searches has one id.
+
+A file with a selected model is deployable as it stands; extraction
+(`m.save`) is for when production wants one model per file.
+
+### 5.7 Challenger sets
+
+A periodic review of a production model (RFC 0089 §9) is a file with
+`set.kind: "challenge"` and an `incumbent` block:
+
+```json
+"incumbent": {
+  "id": "sha256:3f9c…e21a",
+  "model": {"name": "default_rate", "...": "the production model, unchanged"},
+  "out_of_time": {"periods": ["2026Q1", "2026Q2", "2026Q3"],
+                  "rmse": 0.071, "residual_sd": 0.061, "chow_p": 0.31},
+  "refit": "sha256:5d02…9a7f",
+  "stability": [{"term": "d_unemp", "old": 0.231, "new": 0.219,
+                 "z": -0.29, "sign_flip": false}]
+}
+```
+
+The refitted incumbent is the first entry of `models`, with
+`"changes": []` in `entries`. Every challenger's entry carries its
+`changes` from the incumbent, each `{"op": "add" | "drop" | "swap",
+"out": term, "in": term}`, with terms by name. An adopted challenger
+records the model it replaces in `provenance.supersedes`; following
+`supersedes` gives a production model's lineage.
+
+## 6. Transformations
+
+A chain is a list of operations applied in order, each an object with
+its parameters written out, as `dazflow` resolves them
+(`SeriesMeta.transforms`):
+
+| Object | Text form | Forward |
+| --- | --- | --- |
+| `{"op": "diff", "lag": k}` | `diff(lag=k)` | x[t] − x[t−k] |
+| `{"op": "seasonal_diff", "period": s}` | `seasonal_diff(period=s)` | x[t] − x[t−s] |
+| `{"op": "log"}` | `log` | log x[t], x > 0 |
+| `{"op": "logdiff", "lag": k}` | `logdiff(lag=k)` | log x[t] − log x[t−k], x > 0 |
+| `{"op": "growth", "lag": k}` | `growth(lag=k)` | x[t] / x[t−k] − 1, x[t−k] ≠ 0 |
+| `{"op": "logit"}` | `logit` | log(x / (1 − x)), 0 < x < 1 |
+| `{"op": "boxcox", "lmbda": λ}` | `boxcox(lmbda=λ)` | (x^λ − 1) / λ, log x at λ = 0, x > 0 |
+
+The text form is `dazflow`'s and `dazsubset`'s grammar, used for display,
+in `name`s and by `dm.parse_chain`; the file stores the objects, so no
+reader needs a parser. A term's `lag` shifts the transformed series by
+that many periods, as `dazflow.models.Design` does. A new operation is an
+unknown value in `spec`, refused by older readers (§7.2); changing the
+meaning of an existing one is a new major version.
+
+## 7. Ids, versions and numbers
+
+### 7.1 Ids
+
+A model's `id` is `"sha256:"` plus the lowercase hex SHA-256 of
+
+```json
+{"dazmodel": 1, "spec": <spec>}
+```
+
+serialised by `dazflow`'s canonical rules (design §5.1.1, D16): sorted
+keys, separators `,` and `:`, ASCII only, no NaN or infinity, and
+**every** JSON number, integers included, written as the 16 hex digits
+of its IEEE-754 binary64 value, with −0.0 as 0.0. Hashing integers as
+floats means a writer that prints `2` and one that prints `2.0` agree;
+integers in `spec` (lags, seeds, draws) stay below 2^53.
+
+The file itself holds ordinary decimals, which round-trip exactly in
+Python; hex appears only inside the hash, which spares R and SQL writers
+a shortest-round-trip printer. `dazmodel.canonical()` and
+`dazmodel.identity()` are public, so any producer computes the same id
+without writing through `dazmodel`.
+
+The data fingerprint is not in the id (D5): an identical equation is the
+same model whatever data produced it, and `provenance.data` records the
+data.
+
+### 7.2 Versions
+
+`"schema": "dazmodel/1"`, major only. Additions are new optional keys or
+new values: in annotations they are ignored by older readers; in `spec`
+or `state` they are refused with "this model needs a newer dazmodel"
+and the offending JSON pointer. A change in the meaning of an existing
+field or operation is `dazmodel/2`. There are no minor versions to
+negotiate.
+
+### 7.3 Strict parsing
+
+`load` refuses duplicate keys (Python's `json` keeps the last, so two
+readers could score different terms under one id), `NaN` and
+`Infinity`, and caps nesting depth, file size, `draws` and the number
+of models. Validation reports every problem at once, each by JSON
+pointer.
+
+## 8. Scoring semantics
+
+`predict` follows `dazflow`'s forecast step (design §7.7, D41) for the
+time-series forms, with the changes of §8.4 and §8.5.
+
+### 8.1 Inputs
+
+Without a time layer, `data` is a frame or mapping of columns, one row
+per observation; each `series` term reads its column, transformed by its
+chain.
+
+With a time layer, `data` maps scenario names to frames (or mappings of
+arrays) of each driver's path in levels for the periods after the
+origin, indexed by period. Each driver is transformed by its chain and
+shifted by its lag; values before the origin come from `state.anchor`,
+or from `history` when the caller passes it, which must agree with the
+anchor where they overlap. A missing input, a non-finite value or a
+period gap is an `InputError` naming the series and period. Values
+outside `inputs.range` are scored and listed in `Prediction.notes`.
+
+### 8.2 The linear predictor and the link
+
+η = Σ estimate × term value, with the constant and trend as terms.
+`predict` returns the mean response g⁻¹(η): a probability under a logit
+link, a rate under a log link; `what="link"` returns η.
+
+For AR errors (0.2), the error at the origin decays by the AR
+coefficients at each step, and SARIMAX's intercept is a term of the
+error process, not of the regression; both are pinned by conformance
+cases taken from statsmodels.
+
+### 8.3 Anchoring
+
+Horizon h adds to the mean and both bounds, on the model's scale, the
+gap (`carry`), gap × (1 − decay)^h (`decay`, `dazflow`'s default, with
+decay 0.5), or nothing (`none`).
+
+### 8.4 Back to the target's levels
+
+The target's chain is inverted with the anchor. In every case below
+except `growth`, the level at horizon h is a monotone function of one
+normal variable: the model-scale mean cumulated through the chain's
+linear part, with sd from the horizons' variances summed, errors
+independent across horizons (as `dazflow`'s linear rule). So bounds are
+exact inverses of the normal bounds, and the mean is an expectation
+computed without randomness:
+
+| Target chain | Mean | Intervals |
+| --- | --- | --- |
+| None, `diff`, `seasonal_diff` | Inverse of the mean | Linear: summed variances through the chain |
+| `log` without a lag | Smearing factor (Duan, 1983), one stored number | Bounds inverted |
+| `boxcox` without a lag | Smearing over stored residuals | Bounds inverted |
+| `log` or `logdiff` with differences | Closed form: exp(μ + σ²/2) | Bounds inverted |
+| `logit` or `boxcox`, with or without differences | Gauss-Hermite quadrature, 40 nodes | Bounds inverted |
+| `growth` | Mean of simulated paths, stored `draws` and `seed` | Quantiles of the simulated paths |
+
+Mean reversion (`time.reversion`, a level and a number of periods) is
+applied last, on the target's scale, as in `dazflow`. Only `growth`
+targets use `numpy.random.default_rng(seed)`, with the same draws for
+every scenario in the draw order documented with the schema.
+
+Quadrature agrees with 100,000 of `dazflow`'s simulated draws within
+their Monte Carlo error. It replaces simulation because simulation made
+point forecasts depend on the seed and, through `dazflow`'s reading of
+the sd from the widest interval, on the requested levels, and because a
+reader in another language cannot reproduce NumPy's random stream (D12).
+
+### 8.5 Intervals
+
+Half-widths on the model's scale combine parameter uncertainty, x′Σx
+with Σ the stored covariance, and the residual variance, with the
+quantile of `uncertainty.dist`: Student t with `df` degrees of freedom
+for `nonrobust` covariance, the normal for `HC*` and `HAC`, as
+statsmodels' `get_prediction` does. The t quantile is computed in pure
+Python (D13); scipy is the test oracle. The standard error is stored,
+never read back from an interval, so the mean never depends on `levels`.
+
+A model with `uncertainty: null`, as every scikit-learn model is, has no
+intervals: asking for `levels` raises `InputError`, and the default
+prediction has `lower` and `upper` as `None`.
+
+### 8.6 Checks
+
+`checks` are input and output pairs computed by the producer, PMML's
+`ModelVerification` in JSON. `load` rescores them (to 1e-10) and refuses
+a model that fails, so any reader proves on the model it deploys that it
+scores it as the producer did. Adapters write them (§10.1); a hand-built
+model may have none.
+
+## 9. API
+
+```python
+ms = dm.load("models.json")       # ModelSet; schema, ids and checks verified
+ms.names                          # ['default_rate', 'churn']
+m = ms["default_rate"]            # also ms[0], ms["sha256:3f9c"]; len, in, iteration
+fc = m.predict(scenarios)         # Prediction
+fc.mean, fc.lower, fc.upper       # arrays; bounds None without uncertainty
+fc.frame()                        # pandas, imported here only
+
+ms.default                        # the only model, else the selected one
+ms.predict(data)                  # ms.default.predict(data), else AmbiguousModelError
+ms.select("default_rate", reviewer="pb", reason="signs as expected")
+ms.save("models.json")
+m.save("default_rate.json")       # a file of one model, same id
+
+dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
+             dm.from_sklearn(clf, name="churn")]).save("models.json")
+```
+
+- `load(path_or_file) -> ModelSet`. Validation is part of loading; a
+  file that loads is valid.
+- `ModelSet(models=(), *, set=None)`: a read-only sequence of `Model`,
+  indexable by position, name or id (a unique id prefix is enough);
+  `names`, `default`, `predict`, `select`, `add`, `table` (one row per
+  model: name, id, estimator, terms, fit statistics), `save`,
+  `to_dict`. `add` and `select` return a new `ModelSet`.
+- `Model` (frozen): `id`, `name`, `spec`, `state`, `inputs`,
+  `coefficients` (name to estimate), `predict(data, *, levels=None,
+  history=None, what="mean")`, `equation()` (text and LaTeX), `save`,
+  `to_dict`, `from_dict`.
+- `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
+  `origin`, `notes`, `frame()`, `to_dict()`.
+- `identity(spec_or_model) -> str`, `canonical(obj) -> bytes`,
+  `parse_chain(text) -> list`.
+- Errors: `DazmodelError`, with `ValidationError` (every problem, by
+  JSON pointer), `UnsupportedError` (an adapter's unsupported class or a
+  newer schema feature), `InputError`, `AmbiguousModelError`.
+
+`ms.predict` never returns a type that varies with the number of models
+(D15). `save` writes deterministically: keys in schema order, numbers in
+shortest round-trip form, so saving an unchanged set gives the same
+bytes; a hand-edited file loads by its values, not its layout.
+
+The command line covers the same: `dazmodel show models.json` (the
+table), `dazmodel validate models.json` and
+`dazmodel predict models.json scenarios.csv [--model NAME]`, where the
+CSV is long, with a `scenario` column for time-series models.
+
+## 10. Producers
+
+### 10.1 Adapters
+
+```python
+dm.from_statsmodels(res, *, name=None, target=None, terms=None, data=None) -> Model
+dm.from_sklearn(est, *, name=None, target=None, features=None, data=None) -> Model
+```
+
+Both are duck-typed on `type(obj).__module__` and a registry of
+supported classes; neither imports the library, and an unknown class
+raises `UnsupportedError` naming the supported ones. A results object
+knows its design matrix, not how it was made, so `terms` maps each
+column to its series, chain and lag (objects or text forms). With
+`data`, the raw frame, the adapter rebuilds the matrix, **refuses to
+export unless it reproduces `fittedvalues` or `est.predict` to 1e-10**,
+and fills `state`, `inputs.range` and `checks`.
+
+| Source | Captured | Not captured |
+| --- | --- | --- |
+| statsmodels | `params`, `cov_params()`, `cov_type`, `cov_kwds`, `scale`, `df_resid`, `use_t`, GLM family and link, offset | Formula functions (`np.log(x)`, `C()`, `bs()`) unless declared in `terms`; GLS `sigma` and WLS weights (new rows weigh 1, as statsmodels predicts) |
+| scikit-learn | `coef_`, `intercept_`, `feature_names_in_` (else `features=`), `classes_`, hyper-parameters; affine scalers of a `Pipeline` folded into the coefficients | Covariance, so no intervals (`uncertainty: null`); float32 parity; any pipeline step off the list of supported ones |
+
+### 10.2 dazsubset
+
+`dazsubset` (RFC 0089) writes a file of its finalists with
+`set.kind: "search"` (or `"challenge"`, §5.7), filling `entries`,
+`search` and `provenance.inference: "post_selection_naive"`; the
+reviewer selects one with `ms.select`.
+
+### 10.3 dazflow
+
+After its 0.1.0, `dazflow` exports its chosen model from forecast's
+result, which holds the record, the design (drivers, lags, chains,
+trend), the origin, the gap, the chain and the correction. Its replay
+then checks that `dazmodel` scores the export to the same paths. Its
+`ModelRecord` is unchanged and stays the refit record;
+`provenance.data` records its data fingerprint. Whether `dazflow`'s
+forecast keeps its own code or calls `dazmodel` is D2; either way
+`dazflow` adopts §8.4's deterministic corrections and stores the
+standard error instead of reading it from an interval, a change made in
+`dazflow`'s own design.
+
+## 11. Example: a file with two models
+
+Figures are illustrative.
+
+```json
+{"schema": "dazmodel/1",
+ "models": [
+  {"name": "default_rate", "id": "sha256:3f9c…e21a",
+   "spec": {"kind": "linear",
+     "target": {"series": "default_rate",
+                "chain": [{"op": "logit"}, {"op": "diff", "lag": 1}]},
+     "terms": [
+       {"name": "const", "type": "const", "estimate": 0.0021},
+       {"name": "d_unemp", "type": "series", "series": "unemployment",
+        "chain": [{"op": "diff", "lag": 1}], "lag": 0, "estimate": 0.231},
+       {"name": "hpi_g4_l2", "type": "series", "series": "hpi",
+        "chain": [{"op": "growth", "lag": 4}], "lag": 2, "estimate": -1.874}],
+     "uncertainty": {"covariance": {"type": "HAC", "maxlags": 3,
+                                    "matrix": [[1.6e-05, -2.1e-06, 9.4e-06],
+                                               [-2.1e-06, 0.00168, -0.00061],
+                                               [9.4e-06, -0.00061, 0.262]]},
+                     "residual_sd": 0.061, "df": 81, "dist": "normal"},
+     "time": {"frequency": "Q", "anchoring": {"rule": "decay", "decay": 0.5},
+              "correction": "quadrature"}},
+   "state": {"origin": "2025Q4", "gap": 0.004,
+             "anchor": {"default_rate": [0.0214], "unemployment": [4.1],
+                        "hpi": [181.2, 182.0, 183.5, 184.1, 184.9, 185.6]}},
+   "inputs": {"default_rate": {"unit": "rate"},
+              "unemployment": {"unit": "%", "range": [3.4, 10.1],
+                               "expected_sign": 1},
+              "hpi": {"unit": "index", "expected_sign": -1}},
+   "fit": {"estimator": "statsmodels.OLS", "library": "statsmodels 0.15.0",
+           "sample": {"start": "2005Q1", "end": "2025Q4", "n": 84},
+           "r2": 0.62},
+   "provenance": {"producer": "dazsubset 0.1.0",
+                  "data": "dazflow.dataset/1:9b1e…40aa",
+                  "inference": "post_selection_naive"}},
+  {"name": "churn", "id": "sha256:b07e…4c19",
+   "spec": {"kind": "linear", "target": {"series": "churned"},
+            "link": "logit",
+            "terms": [
+              {"name": "const", "type": "const", "estimate": -1.12},
+              {"name": "tenure", "type": "series", "series": "tenure",
+               "estimate": -0.034}],
+            "uncertainty": null},
+   "fit": {"estimator": "sklearn.LogisticRegression",
+           "library": "scikit-learn 1.8.0", "params": {"C": 1.0}},
+   "checks": [{"input": {"tenure": 12}, "mean": 0.1783}]}],
+ "set": {"kind": "collection", "selected": null}}
+```
+
+## 12. Testing and conformance
+
+- **Conformance cases:** a folder of files, inputs and expected outputs
+  to 1e-12, covering every operation, lag, link, anchoring rule and
+  correction, and every refusal of §7. Another implementation, such as
+  an R reader, is conformant when it reproduces them; only `growth`
+  cases need NumPy's random stream, and they state a Monte Carlo
+  tolerance instead.
+- **Against statsmodels:** point predictions and prediction intervals
+  of OLS, WLS and GLM (identity, logit, log) equal `get_prediction`; t
+  quantiles equal scipy's to 1e-12.
+- **Against scikit-learn:** every supported estimator and pipeline
+  exports and scores to `est.predict` (`predict_proba` for
+  LogisticRegression) to 1e-10.
+- **Against `dazflow`:** an exported model scores to `dazflow`'s forecast
+  to 1e-10 for linear chains and smearing, and to the Monte Carlo error
+  of its draws for simulated corrections until `dazflow` adopts §8.4.
+- **Ids:** `identity()` equals stored hashes; editing `state`, `fit`,
+  `inputs` or `provenance` keeps the id; editing any number in `spec`
+  changes it; writing `2` or `2.0` gives one id.
+- **Parsing:** duplicate keys, non-finite numbers, unknown keys in
+  `spec` and `state`, and over-limit files are refused with their JSON
+  pointer.
+- **Schema:** every example and conformance file validates against the
+  published JSON Schema with `jsonschema`, and `dazmodel`'s own
+  validator agrees with it on the corpus; property tests round-trip
+  `ModelSet` through `save` and `load` to equal values and ids.
+- **Challenger sets:** an incumbent's frozen out-of-time scores equal
+  `predict` with the actual driver values; every challenger's `changes`
+  turn the incumbent's terms into its own.
+
+### 12.1 Oracles
+
+Settled 2026-12-16 with the roadmap. Every oracle is a dev-group
+dependency, never a runtime one:
+
+| Boundary | Oracle |
+| --- | --- |
+| Canonical form and ids | `dazflow`'s canonical serialiser (from PyPI) on the same objects; ids stored in the suite |
+| Parsing and validation | `jsonschema` on the published schema (differential with `dazmodel`'s own validator); hypothesis-generated files |
+| Transformations | `dazflow.transforms` forward and inverse on the same series |
+| Linear predictions and intervals | statsmodels `get_prediction` (OLS `nonrobust` with t, `HC3` and `HAC` with the normal, GLM) |
+| t quantile | `scipy.stats.t.ppf` |
+| Time-series corrections | `dazflow`'s `back_transform` for linear chains, smearing and `growth` (same draws and seed); `scipy.integrate.quad` over the normal density for quadrature and closed forms |
+| Adapters | the library's own `fittedvalues`, `predict` and `predict_proba` |
+| Conformance cases | generated by `tools/make_conformance.py` from the oracles above, never from `dazmodel`, with the oracles' versions recorded in each case |
+
+## 13. New features
+
+| Feature | When |
+| --- | --- |
+| Embedded `checks`, rescored on load | 0.1 |
+| Adapters' export-time parity check | 0.1 |
+| Published JSON Schema (2020-12, with `$id`), shipped in the wheel | 0.1 |
+| `inputs` with units and fitted ranges, out-of-range notes | 0.1 |
+| Strict parsing and limits | 0.1 |
+| Command line: `show`, `validate`, `predict` | 0.1 |
+| `provenance` with `supersedes` | 0.1 |
+| `dm.diff(a, b)`: term changes and coefficient z-scores; writes `changes` | 0.2 |
+| `m.reanchor(history)`: a new `state`, same id | 0.2 |
+| `card` | 0.2 |
+| JSON Lines container (header line, one model per line) and `.gz` | 0.2 |
+| `to_sql()` for models without a time layer | Later |
+| R reader (D8) | Later |
+| PMML export of point predictions | Later |
+| Residual or conformal intervals for scikit-learn models | Later |
+| ONNX export, unit conversion, signatures inside the file, plug-in transforms, Parquet input | Rejected |
+
+## 14. Prior art and alternatives
+
+Borrowed: PMML's verification records and declared inputs; ONNX's
+versioned set of operations; skops' refusal of anything off a list of
+supported types; MLflow's signature and input example; treelite's
+importers from several libraries into one model with a small runtime.
+
+Avoided: PMML's XML and breadth, and its lack of lags, anchoring and
+covariance (it stays a later export for point predictions); ONNX's
+opaque graphs, built for tensors; MLflow's flavours and pickled
+payloads; statsmodels' `save`, a pickle with the training data;
+generated scoring code (`dazflow` §7.10's first idea), easy to run but
+hard to validate, diff or score from another language. Embedded
+residuals and anchors are training data too, so `log` targets store one
+smearing factor and only `boxcox` targets store residuals.
+
+Rejected designs: one file per model only (search context lost); a set
+that references separate model files (they drift); two document types,
+`model` and `model_set` (the reader must know the type before opening
+the file; a file of one model is the same thing); the format inside
+`dazsubset` (`dazflow` would depend on a compiled search to write its
+models).
+
+## 15. Decisions
+
+Settled on 2026-12-16 in the review, unless stated otherwise.
+
+- **D1, schema versions:** `"dazmodel/1"`, major only; additions are
+  refused in `spec` and `state` and ignored elsewhere (§7.2). Minor
+  versions add nothing once readers refuse what they cannot score.
+- **D2, one implementation:** **open.** 0.1 tests against `dazflow`'s
+  `back_transform` as an oracle (§12.1); whether `dazflow`'s forecast
+  then calls `dazmodel` is settled once `dazflow` adopts §8.4.
+- **D3, forms:** replaced by D9.
+- **D4, anchor or history:** both: `state.anchor` is stored, outside the
+  id, and `history` overrides it.
+- **D5, data in the id:** no; the fingerprint is in `provenance.data`.
+- **D6, set size:** gone: any count; `dazsubset` chooses its default.
+- **D7, segments:** one model per segment in one file, each named for
+  its segment.
+- **D8, an R reader:** later; `checks` and the conformance cases make
+  it cheap.
+- **D9, scope:** one `kind: "linear"` with optional layers, the line of
+  §4. The estimator is provenance, so OLS and Ridge share one form.
+- **D10, one root shape:** every file is a container of one or more
+  models; no `load_set`, no bare-model file.
+- **D11, spec, state, annotations:** identity by position; re-anchoring
+  and annotation keep the id, at the cost that one id can project from
+  different origins, which `Prediction.origin` and `checks` make
+  visible.
+- **D12, deterministic corrections:** quadrature and closed forms
+  replace simulation except for `growth` targets (§8.4), here and in
+  `dazflow`, because simulation made the mean depend on the seed and the
+  levels and blocked other-language readers.
+- **D13, t quantile:** pure Python, not an optional scipy, keeping NumPy
+  the only dependency.
+- **D14, scalers:** folded into the coefficients; parity with the
+  pipeline to 1e-12, not bitwise.
+- **D15, `ms.predict` on several models:** the only or selected model,
+  else `AmbiguousModelError`.
+- **D16, 0.1 scope:** the container, links and both adapters come in
+  0.1, before challenger sets and AR errors.
+
+## 16. Roadmap
+
+The order of work, with exit criteria and CI tiers, is in
+[roadmap.md](roadmap.md).

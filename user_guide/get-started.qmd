@@ -1,0 +1,95 @@
+---
+title: Get started
+---
+
+<!--
+Not run: written from .agents/design.md before the API exists.
+Replace the code with real runs, and paste their output, once the
+functions are in.
+-->
+
+A fitted model usually crosses from the people who fit it to the people
+who use it as a table of coefficients typed back in by hand, or as a
+pickle. `dazmodel` writes linear models, from statsmodels or
+scikit-learn, as one JSON file that scores itself. This page opens a
+file of two models and scores the time-series one under two scenarios.
+
+```python
+import pandas as pd
+import dazmodel as dm
+
+periods = ["2026Q1", "2026Q2", "2026Q3", "2026Q4"]
+scenarios = {
+    "baseline": pd.DataFrame({"unemployment": [4.2, 4.3, 4.3, 4.4],
+                              "hpi": [186.4, 187.1, 188.0, 188.9]},
+                             index=periods),
+    "adverse":  pd.DataFrame({"unemployment": [4.8, 5.6, 6.3, 6.9],
+                              "hpi": [183.0, 179.2, 175.5, 172.4]},
+                             index=periods),
+}
+```
+
+## One file, any model
+
+`load` is the whole interface: it checks the file and returns one
+object that gives any model by name, position or id. With a single or
+selected model, it predicts directly.
+
+```python
+ms = dm.load("models.json")
+ms.names                        # ['default_rate', 'churn']
+fc = ms["default_rate"].predict(scenarios)
+fc.frame()                      # scenario, period, mean, lower, upper
+
+ms = ms.select("default_rate", reviewer="pb", reason="signs as expected")
+fc = ms.predict(scenarios)      # the selected model
+```
+
+## Levels in, levels out
+
+The file records every transformation, lag and the forecast origin, so
+results come back in the target's own units. The mean is computed
+exactly, never simulated, so it does not depend on a seed.
+
+```python
+fc = ms.predict(scenarios, levels=(0.8, 0.95))
+fc.origin                       # the period the paths start from
+```
+
+## From statsmodels or scikit-learn
+
+An adapter writes a fitted object as a model and refuses to if the
+document would not reproduce the library's fitted values.
+
+```python
+# res: a statsmodels OLS fit on transformed columns; df: the raw series
+ols = dm.from_statsmodels(res, name="default_rate", data=df, terms={
+    "d_unemp": {"series": "unemployment", "chain": ["diff(lag=1)"]},
+    "hpi_g4_l2": {"series": "hpi", "chain": ["growth(lag=4)"], "lag": 2},
+})
+clf_model = dm.from_sklearn(clf, name="churn")   # no intervals: no covariance
+dm.ModelSet([ols, clf_model]).save("models.json")
+```
+
+## Ids that survive re-anchoring
+
+A model's id hashes only its equation, so moving it to a new origin or
+adding a note keeps the id, and editing any coefficient changes it.
+
+```python
+m = ms["default_rate"]
+m.id == dm.identity(m.spec)     # True
+m.save("default_rate.json")     # extracted, same id
+```
+
+## Where next
+
+The command line does the same without Python:
+
+```sh
+dazmodel show models.json
+dazmodel predict models.json scenarios.csv --model default_rate
+```
+
+The design document specifies the file field by field, the scoring
+rules and the conformance cases another implementation must reproduce.
