@@ -194,5 +194,12 @@ jobs:
             echo "::error::the sdist contains repository-only files"
             exit 1
           fi
+      - name: The wheel ships the JSON Schema
+        run: |
+          python3 -m zipfile -l dist/*.whl
+          if ! python3 -m zipfile -l dist/*.whl | grep -q 'dazmodel/schema/dazmodel-1.json'; then
+            echo "::error::the wheel does not contain dazmodel/schema/dazmodel-1.json"
+            exit 1
+          fi
       # From Stage 9 this job also runs `dazmodel validate` and `dazmodel predict`
       # from the installed wheel on the example file.
