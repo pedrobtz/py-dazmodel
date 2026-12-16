@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `parse_chain(text)` reads a chain's text form (`"log, diff(lag=1)"`,
+  `dazflow`'s grammar) into a `Chain`, a tuple of `Operation`s; `str` of
+  either gives the text back. Each operation equals its object in a file
+  (`{"op": "diff", "lag": 1}`), so a chain goes into a `spec` as it is.
+  Bad text is a `ValidationError` naming each operation by pointer.
+- The seven operations of design §6 (`diff`, `seasonal_diff`, `log`,
+  `logdiff`, `growth`, `logit`, `boxcox`): `forward(x, lag=...)` and
+  `inverse(y, anchor)` on NumPy arrays, matching `dazflow.transforms`. A
+  value outside an operation's domain, a non-finite value and a too-short
+  anchor are `InputError`s naming the series and the period.
+- `InputError` has `series` and `period` attributes.
 - `load(path_or_file)` reads a `dazmodel/1` file into a `ModelSet`, or
   refuses it with one `ValidationError` listing every problem by JSON
   pointer: duplicate keys, `NaN` and `Infinity`, numbers beyond binary64,

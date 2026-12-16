@@ -41,11 +41,12 @@ imported.
 
 ## Current state
 
-As of 2026-12-16 (Stage 2): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-16 (Stage 3): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
-strict reader, `Model`, `ModelSet`, `load` and `save`. No scoring yet;
+strict reader, `Model`, `ModelSet`, `load` and `save`; the
+transformations (`Operation`, `Chain`, `parse_chain`). No scoring yet;
 the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
@@ -115,6 +116,10 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `src/dazmodel/_limits.py`: the four limits of §7.3.
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`).
+- `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
+  private subclass each), `Chain` (forward with a term lag, inverse with an
+  anchor, `consumed`) and `parse_chain`; errors name the series and period
+  through `InputError.series` and `.period`.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -158,7 +163,11 @@ that use every field), on mutations of them and on generated files;
 `tests/_documents.py` holds the examples, the mutations and the
 hypothesis strategy for valid files. `tests/test_parse.py` asserts each
 refusal's pointer, and each limit at limit − 1, limit and limit + 1;
-`tests/test_roundtrip.py` checks `save` and `load`. A module with
+`tests/test_roundtrip.py` checks `save` and `load`.
+`tests/test_transforms.py` compares the operations, chains, term lags,
+domain errors and text form with `dazflow.transforms` (pandas and dazflow
+imported inside the oracle tests), with the round trip and §6's table as
+`core` tests. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract

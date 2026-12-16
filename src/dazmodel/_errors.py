@@ -58,7 +58,36 @@ class UnsupportedError(DazmodelError):
 
 
 class InputError(DazmodelError, ValueError):
-    """The data passed to a prediction cannot be scored: missing, non-finite or out of domain."""
+    """The data passed to a prediction cannot be scored: missing, non-finite or out of domain.
+
+    Parameters
+    ----------
+    message
+        What is wrong, naming the series and the period (or the position,
+        where the data has no periods).
+    series
+        The series the value belongs to, when there is one.
+    period
+        The period of the first value at fault, as written in a file
+        (``"2025Q4"``), when the data has periods.
+
+    Attributes
+    ----------
+    series : str or None
+    period : str or None
+    """
+
+    def __init__(self, message: str, *, series: str | None = None, period: str | None = None):
+        self.series = series
+        self.period = period
+        super().__init__(message)
+
+    def __reduce__(self):
+        return (_input_error, (str(self), self.series, self.period))
+
+
+def _input_error(message: str, series: str | None, period: str | None) -> InputError:
+    return InputError(message, series=series, period=period)
 
 
 class AmbiguousModelError(DazmodelError, LookupError):

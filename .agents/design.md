@@ -336,6 +336,61 @@ that many periods, as `dazflow.models.Design` does. A new operation is an
 unknown value in `spec`, refused by older readers (§7.2); changing the
 meaning of an existing one is a new major version.
 
+Settled 2026-12-16 (Stage 3). `dazflow.transforms` and this table agree
+on what every operation computes; the numbers follow its `_builtin.py`
+(Box-Cox's second-order series below |λ| = 1e-12 included).
+
+- **Objects.** An `Operation` is a read-only mapping equal to its object
+  in the file, whose `str` is its text form; a `Chain` is a tuple of
+  them, so a chain goes into a `spec` as it is and a `spec`'s chain
+  (tuples of mappings) builds one: `Chain(m.spec["target"]["chain"])`.
+  `consumed` is an operation's lag or period (0 for `log`, `logit`,
+  `boxcox`) and a chain's sum; `linear` marks `diff` and `seasonal_diff`,
+  whose inverse is affine given the anchor (§8.4 splits on it).
+- **Series, names and periods** (so errors can name them with NumPy
+  only): series are arrays, oldest first, time on the last axis.
+  `forward(x, *, lag=0, series=None, periods=None)` and
+  `inverse(y, anchor=(), *, series=None, periods=None)` take the series'
+  name and one label per value (`str` of each, so a `PeriodIndex` works);
+  for `inverse` the labels run over the anchor, then the values. A
+  domain error is an `InputError` with `series` and `period` set, its
+  message naming both, or the index position when no labels are given.
+  Reason: the transform layer does no period arithmetic; the scoring
+  stage, which knows the origin and frequency, labels the values.
+- **Forward and lags.** `forward` returns n − consumed − lag values, for
+  the last periods of the input: the transformed series at t − lag for
+  each t that has one. A series term with lag ℓ reads consumed + ℓ
+  levels before the first period it scores.
+- **Inverse with an anchor.** `inverse(y, anchor)` returns the levels of
+  the periods after the anchor, rebuilding each lag from the anchor, then
+  from the levels already rebuilt, as `dazflow`'s `inverse(y, chain,
+  history)` with the history ending before `y`. Each operation's anchor
+  is the anchor taken through the operations before it. Leading axes of
+  `y` are paths (draws, scenarios) sharing one anchor.
+- **Text.** A chain's text is its operations' text forms joined by `", "`
+  (`dazflow`'s display); the empty string is the empty chain.
+  `parse_chain` reads `dazflow`'s grammar, with its `lag=1` default for
+  `diff`, `logdiff` and `growth`, and prints the resolved form
+  (`"diff"` gives `diff(lag=1)`). Problems are `ValidationError`s at the
+  pointer of the operation in the chain (`/1/lag`), every one at once.
+- **Differences from `dazflow`, on purpose:** a NaN input is refused
+  (`dazflow` keeps it missing), as §8.1 refuses non-finite inputs; a
+  non-finite result of an operation or its inverse is refused (`dazflow`
+  passes an overflow on); only the last `consumed` anchor levels are read
+  and a shorter anchor is refused (`dazflow` takes its whole history
+  through the chain, so a bad old value raises, and gives NaN where it
+  has too little); `seasonal_diff(period=1)` is accepted, as the schema
+  allows (`dazflow` wants 2 or more; it equals `diff(lag=1)`);
+  `seasonal_diff` without its period and `boxcox` without `lmbda` are
+  refused, because `dazmodel` neither reads a frequency nor estimates;
+  `boxcox`'s `bound`, which `dazflow` prints and which only bounds an
+  estimate, is read and dropped, never printed; numbers in the text are
+  decimal literals (`dazflow` also takes `1_0`, `nan` and `inf`, as
+  Python's `float()` does); `logit` and its inverse are NumPy's
+  `log(x / (1 − x))` and `1 / (1 + exp(−y))`, not scipy's (equal to
+  1e-12 in the tests). An empty chain inverts to its input, where
+  `dazflow`'s `inverse` raises.
+
 ## 7. Ids, versions and numbers
 
 ### 7.1 Ids
@@ -564,7 +619,7 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
   `origin`, `notes`, `frame()`, `to_dict()`.
 - `identity(spec_or_model) -> str`, `canonical(obj) -> bytes`,
-  `parse_chain(text) -> list`.
+  `parse_chain(text) -> Chain` (a tuple; settled below).
 - Errors: `DazmodelError`, with `ValidationError` (every problem, by
   JSON pointer), `UnsupportedError` (an adapter's unsupported class or a
   newer schema feature), `InputError`, `AmbiguousModelError`.
@@ -577,6 +632,13 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   Settled 2026-12-16 (Stage 2): a file of a later major version raises
   `UnsupportedError`; a newer key inside `spec` or `state` is one of the
   `ValidationError`'s problems (§7.2).
+  Settled 2026-12-16 (Stage 3), so a caller can tell which value failed
+  without reading the message: `InputError(message, *, series=None,
+  period=None)` keeps both as attributes, through pickling too.
+- Settled 2026-12-16 (Stage 3): `parse_chain(text)` returns a `Chain`, a
+  tuple of `Operation`s (§6), rather than a `list`, so a chain is as
+  immutable as the `spec` it goes into; it is still a sequence of mappings
+  equal to the file's objects. `Chain` and `Operation` are exported.
 - Settled 2026-12-16 (Stage 2), the container without prediction:
   `Model(name, spec, state=None, *, inputs=None, fit=None,
   provenance=None, card=None, checks=None)` validates and copies its
