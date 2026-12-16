@@ -41,11 +41,11 @@ imported.
 
 ## Current state
 
-As of 2026-12-16 (Stage 0): an installable, empty package. `pyproject.toml`
-(hatchling, `numpy` the only dependency, a `pandas` extra, the oracles in
-the dev group), `src/dazmodel/__init__.py` with `__version__`, the test
-markers in `tests/conftest.py`, CI and `.agents/assurance.md`. No model
-code yet; the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+As of 2026-12-16 (Stage 1): `pyproject.toml` (hatchling, `numpy` the only
+dependency, a `pandas` extra, the oracles in the dev group), the test
+markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
+`canonical()`, `identity()` and the error classes. No container or
+scoring yet; the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -102,6 +102,10 @@ every other job when a pull request touches only `*.md` files or
 
 To be written as stages land; see `.agents/design.md` §5 to §10.
 
+- `src/dazmodel/_errors.py`: `DazmodelError` and its subclasses (§9).
+- `src/dazmodel/_ids.py`: `canonical()` and `identity()` (§7.1).
+- Public names are re-exported from `src/dazmodel/__init__.py`.
+
 ## Invariants that are easy to break
 
 All are fixed by the design; each breaks a promise the package makes.
@@ -134,7 +138,11 @@ All are fixed by the design; each breaks a promise the package makes.
 
 ## Testing
 
-None yet. The design's §12 lists the oracles: conformance cases in the
+`tests/test_canonical.py` compares `canonical()` with the bytes
+`dazflow`'s `Dataset.fingerprint()` hashes, on generated datasets;
+`tests/test_identity.py` stores the ids of design §11. A module with
+hypothesis tests defines them only when hypothesis is installed, so the
+NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract
 other implementations meet), statsmodels' `get_prediction`,
 scikit-learn's `predict`, `dazflow`'s forecast, scipy's t quantile,

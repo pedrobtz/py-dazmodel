@@ -293,6 +293,33 @@ of its IEEE-754 binary64 value, with −0.0 as 0.0. Hashing integers as
 floats means a writer that prints `2` and one that prints `2.0` agree;
 integers in `spec` (lags, seeds, draws) stay below 2^53.
 
+Settled 2026-12-16 (Stage 1), from the code of `dazflow` 0.1.0
+(`Dataset.fingerprint`, `json.dumps(..., sort_keys=True,
+separators=(",", ":"), ensure_ascii=True, allow_nan=False)` encoded as
+ASCII, floats as `astype(">f8").tobytes().hex()`):
+
+- **The hex is a JSON string**: `"3ff0000000000000"` for `1`, big-endian,
+  lowercase, as `dazflow` writes a float value; bare hex digits are not
+  JSON. `true`, `false`, `null` and strings are written as JSON writes
+  them (`\uXXXX` escapes above ASCII), and booleans are never numbers.
+- **Where it differs from `dazflow` on purpose**, so the differential test
+  covers floats, strings, booleans and nulls but not these:
+  integers are hex here and JSON integers in `dazflow` (whose columns
+  carry a kind, so `2` and `2.0` cannot meet there; a `spec` has no kinds,
+  so they must agree); NaN is refused here and `null` there (a missing
+  value in a column; a `spec` number must be finite, §5.3).
+- **Refusals** (2026-12-16): NaN and infinities; integers whose magnitude
+  is 2^53 or more, of either sign (from 2^53 on, two integers share one
+  binary64), while a float such as `9007199254740992.0` is accepted; keys
+  that are not strings (Python's `json` would turn `1` into `"1"`); values
+  that are not JSON (sets, bytes, `Decimal`). One `ValidationError` lists
+  every problem, by JSON pointer into the argument.
+- **`identity(spec_or_model)`** (2026-12-16) takes a `spec`, a model entry
+  (a mapping with a `spec` key, which a `spec` never has) or an object
+  with a `spec` attribute; pointers are into what was passed
+  (`/terms/0/estimate`, or `/spec/terms/0/estimate`). NumPy scalars are
+  read as the Python values they hold, so an adapter need not convert.
+
 The file itself holds ordinary decimals, which round-trip exactly in
 Python; hex appears only inside the hash, which spares R and SQL writers
 a shortest-round-trip printer. `dazmodel.canonical()` and
@@ -414,7 +441,7 @@ model may have none.
 ```python
 ms = dm.load("models.json")       # ModelSet; schema, ids and checks verified
 ms.names                          # ['default_rate', 'churn']
-m = ms["default_rate"]            # also ms[0], ms["sha256:3f9c"]; len, in, iteration
+m = ms["default_rate"]            # also ms[0], ms["sha256:28a8"]; len, in, iteration
 fc = m.predict(scenarios)         # Prediction
 fc.mean, fc.lower, fc.upper       # arrays; bounds None without uncertainty
 fc.frame()                        # pandas, imported here only
@@ -447,6 +474,12 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
 - Errors: `DazmodelError`, with `ValidationError` (every problem, by
   JSON pointer), `UnsupportedError` (an adapter's unsupported class or a
   newer schema feature), `InputError`, `AmbiguousModelError`.
+  Settled 2026-12-16 (Stage 1), so callers can catch the builtin they
+  already expect: `ValidationError` and `InputError` are also
+  `ValueError`s and `AmbiguousModelError` a `LookupError`;
+  `UnsupportedError` is only a `DazmodelError`. `ValidationError.problems`
+  is a tuple of `(pointer, message)` pairs, at least one, and its message
+  lists them, `(root)` for the pointer `""`.
 
 `ms.predict` never returns a type that varies with the number of models
 (D15). `save` writes deterministically: keys in schema order, numbers in
@@ -508,7 +541,7 @@ Figures are illustrative.
 ```json
 {"schema": "dazmodel/1",
  "models": [
-  {"name": "default_rate", "id": "sha256:3f9c…e21a",
+  {"name": "default_rate", "id": "sha256:28a8672dbc62a2a0d05b178a03828643b647f52f3ec1e677071c70e65ca20bff",
    "spec": {"kind": "linear",
      "target": {"series": "default_rate",
                 "chain": [{"op": "logit"}, {"op": "diff", "lag": 1}]},
@@ -538,7 +571,7 @@ Figures are illustrative.
    "provenance": {"producer": "dazsubset 0.1.0",
                   "data": "dazflow.dataset/1:9b1e…40aa",
                   "inference": "post_selection_naive"}},
-  {"name": "churn", "id": "sha256:b07e…4c19",
+  {"name": "churn", "id": "sha256:a93c5d9a51dd8e338d94b84f02205263454d796671c277149c67657624dc1d04",
    "spec": {"kind": "linear", "target": {"series": "churned"},
             "link": "logit",
             "terms": [
