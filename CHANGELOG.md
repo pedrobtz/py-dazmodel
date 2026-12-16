@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `load(path_or_file)` reads a `dazmodel/1` file into a `ModelSet`, or
+  refuses it with one `ValidationError` listing every problem by JSON
+  pointer: duplicate keys, `NaN` and `Infinity`, numbers beyond binary64,
+  integers of 2^53 or more, unknown keys in `spec` and `state` ("this
+  model needs a newer dazmodel"), a wrong id, and files past the limits
+  (64 MiB, 64 levels of nesting, 1,000 models, 1,000,000 `draws`). A
+  `dazmodel/2` file raises `UnsupportedError`.
+- `Model` and `ModelSet`: immutable, validated on every way in
+  (constructors, `from_dict`, `load`), with `to_dict()` and `save()`;
+  `save` writes the same bytes for the same values (keys in schema order,
+  shortest round-trip numbers). Prediction comes later.
+- The JSON Schema of the format, `dazmodel/schema/dazmodel-1.json` (JSON
+  Schema 2020-12), ships in the wheel; `dazmodel` validates with its own
+  code, not `jsonschema`.
+- `canonical()` and `identity()` refuse nesting deeper than 64 levels with
+  a `ValidationError` instead of a `RecursionError`.
 - `canonical(obj)` and `identity(spec_or_model)`: the canonical JSON bytes
   ids hash (sorted keys, ASCII, every number as binary64 hex) and a model's
   `sha256:` id, computed from its `spec` alone (design §7.1). NaN,

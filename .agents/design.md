@@ -144,6 +144,14 @@ loader. A search's full ranked list, possibly thousands of models, is
 not a file of this kind: `dazsubset` writes it to Parquet or JSON Lines
 next to the file, one row per model.
 
+Settled 2026-12-16 (Stage 2): `models` holds 1 to 1,000 models (§7.3);
+keys at the root other than `schema`, `models` and `set` are ignored and
+not written back by `save`, as the root is the container, not a note on a
+model. The published schema is `src/dazmodel/schema/dazmodel-1.json`
+(JSON Schema 2020-12, `$id`
+`https://raw.githubusercontent.com/pedrobtz/py-dazmodel/main/src/dazmodel/schema/dazmodel-1.json`),
+shipped in the wheel.
+
 ### 5.2 A model: spec, state, annotations
 
 Each entry of `models` has three parts, told apart by position:
@@ -167,6 +175,13 @@ used, and `checks` (§5.5) are tied to a `state`.
 
 `name` is unique within the file, and is the key `ModelSet` uses.
 
+Settled 2026-12-16 (Stage 2): an entry key other than `name`, `id`,
+`spec` and `state` is an annotation, known or not: unknown ones are not
+validated, and are kept and written back, so a file saved by an older
+`dazmodel` keeps a newer producer's notes. The Identity row's "refused"
+reads as: `name` (a non-empty string) and `id` are required. A file
+carries every `id`; the `Model` constructor computes it.
+
 ### 5.3 `spec`
 
 | Field | Content | Required |
@@ -186,6 +201,30 @@ finite. Standard errors are not stored apart; they are the covariance
 diagonal. `expected_sign` and units change no prediction, so they live
 in `inputs`.
 
+Settled 2026-12-16 (Stage 2), as the schema states the table:
+
+- **Terms.** `const` has `name`, `type` and `estimate` only; `trend` adds
+  `start`, a period of the model's frequency, and needs `time`; `series`
+  adds `series`, an optional `chain` (none) and an optional `lag`, an
+  integer ≥ 0 (0). At least one term; names unique within the spec.
+- **Operations** carry their parameters: `lag` ≥ 1 for `diff`, `logdiff`
+  and `growth`; `period` ≥ 1 for `seasonal_diff`; `lmbda` for `boxcox`;
+  none for `log` and `logit`; no other key.
+- **`uncertainty`** is `null` or has `covariance` (`type`; `matrix`, one
+  row and column per term, in `terms` order; `maxlags`, an integer ≥ 0,
+  for `HAC` and only there) and `dist`; `df` (> 0) is required with `t`;
+  `residual_sd` ≥ 0; `family` is `gaussian`, `binomial` or `poisson`.
+- **`time`** has `frequency`, `anchoring` and `correction`. `anchoring`
+  is always an object, `{"rule": "carry"}`, `{"rule": "none"}` or
+  `{"rule": "decay", "decay": d}` with d in [0, 1]. `smearing` is
+  `{"factor": f}` (f > 0) or `{"residuals": [...]}`, present exactly when
+  `correction` is `smearing`; `draws` (1 to 1,000,000) and `seed` (0 to
+  2^53 − 1) exactly when it is `simulation`. Which correction a chain
+  needs (§8.4) is checked by the scoring stage, not by the schema.
+- **`errors`** is `{"ar": [φ1, …]}`, described now so that 0.2 files
+  validate. **`reversion`** is not in `dazmodel/1`'s schema: until a
+  producer exports it, a file with it is refused as newer (§7.2).
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -199,6 +238,11 @@ A caller may pass a longer `history` instead (§8.1).
 
 Periods are written as pandas prints them: `2025Q4`, `2025-03`, `2025`.
 
+Settled 2026-12-16 (Stage 2): `origin`, `gap` and `anchor` are all
+required (`anchor` may be `{}`); each anchor is a non-empty array of
+numbers; `origin`, a trend's `start` and a check's `origin` must be
+periods of `spec.time.frequency`.
+
 ### 5.5 Annotations
 
 | Field | Content |
@@ -208,6 +252,15 @@ Periods are written as pandas prints them: `2025Q4`, `2025-03`, `2025`.
 | `provenance` | Producer and version, data fingerprint, run or search id, commit, `supersedes` (the id of the production model this one replaced), `inference` (`naive` or `post_selection_naive`) |
 | `card` | Purpose, owner, limitations, approval and review date (0.2) |
 | `checks` | Input and expected output pairs, with the `state` origin they assume (§8.6) |
+
+Settled 2026-12-16 (Stage 2): annotations are open objects (unknown keys
+ignored), with types for the keys above: `inputs.<series>.range` a pair of
+numbers, `expected_sign` −1, 0 or 1; `fit` values strings, objects or
+`null`, `sample.n` an integer ≥ 0; `provenance` values strings or `null`,
+`set` and `supersedes` ids; each check an object with `input` (an object)
+and `mean` (a number or an array of numbers), and an optional `origin`.
+Annotation values are typed but not enumerated, so a new `inference`
+value is not refused.
 
 ### 5.6 `set`
 
@@ -228,6 +281,13 @@ searches has one id.
 
 A file with a selected model is deployable as it stands; extraction
 (`m.save`) is for when production wants one model per file.
+
+Settled 2026-12-16 (Stage 2): `kind` is required; `entries` is an object
+keyed by model id, each with `rank` and `tie_group` (integers ≥ 1) and
+`changes`; `selected` is `null` or an object with the chosen `id`. Every
+`entries` key and the selected `id` must be the id of a model in the
+file. `search` and `incumbent` are open objects until their stage (After
+0.1.0); unknown keys of `set` are ignored and kept.
 
 ### 5.7 Challenger sets
 
@@ -339,6 +399,13 @@ and the offending JSON pointer. A change in the meaning of an existing
 field or operation is `dazmodel/2`. There are no minor versions to
 negotiate.
 
+Settled 2026-12-16 (Stage 2): a file whose `schema` is `dazmodel/<n>`
+with n > 1 is not read at all and raises `UnsupportedError` ("needs a
+newer dazmodel"). A newer key or value inside `spec` or `state` of a
+`dazmodel/1` file is a problem of the file's `ValidationError`, at its
+pointer, with the message "this model needs a newer dazmodel" for an
+unknown key, so that it is listed with every other problem.
+
 ### 7.3 Strict parsing
 
 `load` refuses duplicate keys (Python's `json` keeps the last, so two
@@ -346,6 +413,33 @@ readers could score different terms under one id), `NaN` and
 `Infinity`, and caps nesting depth, file size, `draws` and the number
 of models. Validation reports every problem at once, each by JSON
 pointer.
+
+Settled 2026-12-16 (Stage 2). The limits (`dazmodel/_limits.py`), each
+tested at limit − 1, limit and limit + 1:
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| File size | 64 MiB (67,108,864 bytes) | A 1,000-term covariance matrix is about 25 MB; a search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. |
+| Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
+| `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
+| Models in a file | 1,000 | Finalists and segments (D7) are tens to hundreds. In the schema as `maxItems`; `ModelSet` applies it too. |
+
+Strict parsing refuses, besides duplicate keys and `NaN`, `Infinity` and
+`-Infinity`: a number that overflows binary64 (`1e400`, which Python
+reads as infinity); an integer of magnitude 2^53 or more anywhere in the
+file, as in `spec` (§7.1), so readers in other languages read the same
+values; bytes that are not UTF-8, and a byte order mark; a string or key
+with an unpaired surrogate (`"\ud800"`). A problem found while parsing
+is reported alone with the other parsing problems, before the schema runs.
+
+The checks a JSON Schema cannot state are made by `dazmodel` after it,
+and by any conformant reader: each `id` equals `identity(spec)` (when the
+spec and the id pass the schema); model names are unique, and term names
+within a spec; the covariance matrix has one row and column per term;
+periods are of the model's frequency (§5.4); `set.entries` and
+`set.selected` name models of the file (§5.6). `dazmodel`'s validator is
+its own interpreter of the subset of JSON Schema 2020-12 the schema uses;
+`jsonschema` is only its test oracle.
 
 ## 8. Scoring semantics
 
@@ -480,11 +574,35 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   `UnsupportedError` is only a `DazmodelError`. `ValidationError.problems`
   is a tuple of `(pointer, message)` pairs, at least one, and its message
   lists them, `(root)` for the pointer `""`.
+  Settled 2026-12-16 (Stage 2): a file of a later major version raises
+  `UnsupportedError`; a newer key inside `spec` or `state` is one of the
+  `ValidationError`'s problems (§7.2).
+- Settled 2026-12-16 (Stage 2), the container without prediction:
+  `Model(name, spec, state=None, *, inputs=None, fit=None,
+  provenance=None, card=None, checks=None)` validates and copies its
+  parts and computes `id`; `Model.from_dict(entry)` takes a file's entry,
+  whose `id` must match. A `Model` exposes `name`, `id`, `spec`, `state`
+  (or `None`), `inputs`, `fit`, `provenance`, `card`, `checks` (each `None`
+  when absent) and `annotations` (every annotation key, unknown ones
+  included), as read-only mappings with tuples for arrays; `to_dict()`
+  gives plain JSON back. `ModelSet(models=(), *, set=None)` holds `Model`s
+  with distinct names and an optional, validated `set`, read as `ms.set`;
+  `ModelSet.from_dict(doc)` takes a whole file. Both are immutable,
+  compare equal when their canonical forms are (so `1` equals `1.0`, `true`
+  is not `1`), hash, pickle and copy. Every way in (`load`, `from_dict`,
+  the constructors) applies the same checks; pointers are into what was
+  passed. An empty `ModelSet` exists but does not save.
 
 `ms.predict` never returns a type that varies with the number of models
 (D15). `save` writes deterministically: keys in schema order, numbers in
 shortest round-trip form, so saving an unchanged set gives the same
 bytes; a hand-edited file loads by its values, not its layout.
+Settled 2026-12-16 (Stage 2): "schema order" is the order of
+`properties` in the published schema; keys it does not name (series
+names, model ids, unknown annotations) follow in code point order, so
+the bytes depend on the values only. An integral float in an integer
+field (`"lag": 1.0`) is written as an integer. The file is UTF-8 (not
+`\u` escapes), indented by two spaces, with a final newline.
 
 The command line covers the same: `dazmodel show models.json` (the
 table), `dazmodel validate models.json` and
