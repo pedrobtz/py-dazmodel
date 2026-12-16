@@ -11,7 +11,7 @@ from dazmodel._errors import (
     ValidationError,
 )
 from dazmodel._ids import canonical, identity
-from dazmodel._transforms import Chain, Operation
+from dazmodel._transforms import Chain, Operation, parse_chain
 
 try:  # one source: the version in pyproject.toml, read from the installed metadata
     __version__ = version("dazmodel")
@@ -32,4 +32,5 @@ __all__ = [
     "canonical",
     "identity",
     "load",
+    "parse_chain",
 ]

@@ -19,6 +19,8 @@ result are `InputError`s naming the series and the period (design §6
 records how they are passed and where this differs from `dazflow`).
 """
 
+import math
+import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar
 
@@ -28,7 +30,7 @@ from dazmodel._errors import InputError, ValidationError
 from dazmodel._json import plain
 from dazmodel._schema import problems, shaped
 
-__all__ = ["Chain", "Operation"]
+__all__ = ["Chain", "Operation", "parse_chain"]
 
 # Below this |lmbda|, the second-order series in lmbda is exact to double precision: the
 # threshold and the series are dazflow's (its D27), where l * log x could underflow.
@@ -589,3 +591,180 @@ class Chain(tuple):
                 v = o._inverse(v, a[len(a) - o.consumed :])
             _finite(v, where, first, f"the inverse of {o.op} gives a level that is not finite")
         return v
+
+
+# --- the text form -----------------------------------------------------------------------
+
+# dazflow's grammar (its transforms/_base.py): ``name`` or ``name(param=value, ...)``.
+_PIECE = re.compile(r"(?P<op>[A-Za-z_][\w.-]*)\s*(?:\((?P<args>[^()]*)\))?", re.ASCII)
+_ARG = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^,=\s]+)\s*", re.ASCII)
+# Decimal literals only: no ``nan``, ``inf`` or ``1_0``, which Python's float() would take.
+_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_INTEGER = re.compile(r"[+-]?\d+", re.ASCII)
+_UNSET = ("None", "null")
+
+# Each operation's parameters, and the lag dazflow defaults to.
+_PARAMS = {
+    "diff": ("lag",),
+    "seasonal_diff": ("period",),
+    "log": (),
+    "logdiff": ("lag",),
+    "growth": ("lag",),
+    "logit": (),
+    "boxcox": ("lmbda",),
+}
+_UNRESOLVED = {
+    "period": "seasonal_diff needs its period, which dazmodel does not read from a frequency: "
+    "write seasonal_diff(period=4) for quarterly data, 12 for monthly",
+    "lmbda": "boxcox needs lmbda, which dazmodel does not estimate: write boxcox(lmbda=...) "
+    "with the value the fit used",
+}
+
+
+def _split(text: str) -> list[str] | None:
+    """The pieces of `text` between commas outside parentheses, or None if they do not nest."""
+    pieces, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+            if depth > 1:
+                return None
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == "," and depth == 0:
+            pieces.append(text[start:i])
+            start = i + 1
+    if depth:
+        return None
+    pieces.append(text[start:])
+    return pieces
+
+
+def _number(text: str) -> int | float | None:
+    if not _NUMBER.fullmatch(text):
+        return None
+    return int(text) if _INTEGER.fullmatch(text) else float(text)
+
+
+def _piece(piece: str, i: int) -> tuple[dict | None, list[tuple[str, str]]]:
+    """The object one operation's text describes, or the problems with it."""
+    at = f"/{i}"
+    if not piece:
+        return None, [(at, "an empty operation: two commas in a row, or one at an end")]
+    m = _PIECE.fullmatch(piece)
+    if m is None:
+        return None, [(at, "not of the form name or name(param=value, ...), e.g. diff(lag=4)")]
+    op = m["op"]
+    if op not in _PARAMS:
+        known = ", ".join(_PARAMS)
+        return None, [(f"{at}/op", f"{op!r} is not an operation; the operations are {known}")]
+    obj: dict[str, Any] = {"op": op}
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    args = m["args"]
+    for part in args.split(",") if args is not None and args.strip() else []:
+        a = _ARG.fullmatch(part)
+        if a is None:
+            found.append((at, f"the parameter {part.strip()!r} is not name=value"))
+            continue
+        name, text = a["name"], a["value"]
+        where = f"{at}/{name}"
+        if name in seen:
+            found.append((where, f"{name!r} is given twice"))
+            continue
+        seen.add(name)
+        if op == "boxcox" and name == "bound":
+            # dazflow's bound on an estimated lmbda: it changes nothing once lmbda is set.
+            value = _number(text)
+            if value is None or not math.isfinite(value) or value <= 0:
+                found.append((where, f"bound is a positive number, not {text!r}"))
+            continue
+        if name not in _PARAMS[op]:
+            takes = ", ".join(_PARAMS[op])
+            found.append(
+                (
+                    where,
+                    f"{op} takes {takes}, not {name!r}" if takes else f"{op} takes no parameter",
+                )
+            )
+            continue
+        if text in _UNSET and name in _UNRESOLVED:
+            continue  # dazflow's unset parameter, refused below
+        value = _number(text)
+        if value is None:
+            what = "a number" if name == "lmbda" else "an integer"
+            found.append((where, f"{text!r} is not a number; {name} is {what}"))
+            continue
+        obj[name] = value
+    for name in _PARAMS[op]:
+        if name in _UNRESOLVED and name not in obj and f"{at}/{name}" not in {p for p, _ in found}:
+            found.append((f"{at}/{name}", _UNRESOLVED[name]))
+    if _PARAMS[op] == ("lag",) and "lag" not in seen:
+        obj["lag"] = 1
+    return obj, found
+
+
+def parse_chain(text: str) -> Chain:
+    """The chain a text form describes, such as ``"log, diff(lag=1)"`` (design §6).
+
+    The text is `dazflow`'s grammar: operations separated by commas, each
+    ``name`` or ``name(param=value, ...)``. ``diff``, ``logdiff`` and
+    ``growth`` default to ``lag=1``; ``seasonal_diff`` needs its ``period``
+    and ``boxcox`` its ``lmbda``, which `dazmodel` neither reads from a
+    frequency nor estimates. ``boxcox``'s ``bound``, which `dazflow` prints
+    and which only bounds an estimate, is accepted and dropped. ``str`` of
+    the chain gives the text back, in this resolved form.
+
+    Parameters
+    ----------
+    text
+        The chain's text; the empty string is the empty chain.
+
+    Returns
+    -------
+    Chain
+        A tuple of operations, each equal to its object in a file, so the
+        chain goes into a ``spec`` as it is.
+
+    Raises
+    ------
+    ValidationError
+        Every problem, by the pointer of the operation in the chain (``/1``,
+        ``/1/lag``), or ``""`` when the parentheses do not nest.
+    TypeError
+        `text` is not a string.
+
+    Examples
+    --------
+    >>> c = parse_chain("log, diff")
+    >>> str(c)
+    'log, diff(lag=1)'
+    >>> c[1] == {"op": "diff", "lag": 1}
+    True
+    """
+    if not isinstance(text, str):
+        raise TypeError(f"parse_chain takes a string, not a {type(text).__name__}")
+    if not text.strip():
+        return Chain()
+    pieces = _split(text)
+    if pieces is None:
+        raise ValidationError(
+            [("", f"the parentheses in {text!r} do not open and close one level deep")]
+        )
+    found: list[tuple[str, str]] = []
+    objs = []
+    for i, raw in enumerate(pieces):
+        piece = raw.strip()
+        obj, problems_here = _piece(piece, i)
+        if obj is not None and not problems_here:
+            try:
+                Operation.from_dict(obj, f"/{i}")
+            except ValidationError as err:
+                problems_here = list(err.problems)
+        found.extend((p, f"in {piece!r}: {m}" if piece else m) for p, m in problems_here)
+        objs.append(obj)
+    if found:
+        raise ValidationError(found)
+    return Chain(objs)

@@ -497,6 +497,143 @@ def test_the_transform_objects_are_exported():
         assert getattr(dm, name).__name__ == name
 
 
+# --- the text form and parse_chain (core) ------------------------------------------------
+
+# Design §6's table: the object and its text form.
+TEXT_FORMS = [
+    ({"op": "diff", "lag": 4}, "diff(lag=4)"),
+    ({"op": "seasonal_diff", "period": 12}, "seasonal_diff(period=12)"),
+    ({"op": "log"}, "log"),
+    ({"op": "logdiff", "lag": 1}, "logdiff(lag=1)"),
+    ({"op": "growth", "lag": 4}, "growth(lag=4)"),
+    ({"op": "logit"}, "logit"),
+    ({"op": "boxcox", "lmbda": 0.5}, "boxcox(lmbda=0.5)"),
+    ({"op": "boxcox", "lmbda": -1.25e-05}, "boxcox(lmbda=-1.25e-05)"),
+    ({"op": "boxcox", "lmbda": 0.0}, "boxcox(lmbda=0.0)"),
+]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("obj", "text"), TEXT_FORMS, ids=[t for _, t in TEXT_FORMS])
+def test_parse_chain_of_each_text_form_gives_the_object_and_printing_it_gives_the_text(obj, text):
+    (o,) = dm.parse_chain(text)
+
+    assert o == obj
+    assert str(o) == text
+    assert str(Operation.from_dict(obj)) == text
+
+
+@pytest.mark.core
+def test_a_chains_text_is_its_operations_joined_by_commas():
+    c = dm.parse_chain("log, diff(lag=1), seasonal_diff(period=4)")
+
+    assert isinstance(c, Chain)
+    assert c == ({"op": "log"}, {"op": "diff", "lag": 1}, {"op": "seasonal_diff", "period": 4})
+    assert str(c) == "log, diff(lag=1), seasonal_diff(period=4)"
+    assert dm.parse_chain(str(c)) == c
+
+
+@pytest.mark.core
+def test_the_empty_chains_text_is_empty():
+    assert dm.parse_chain("") == Chain() == ()
+    assert dm.parse_chain("  ") == Chain()
+    assert str(Chain()) == ""
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("text", "printed"),
+    [
+        (" log ,diff( lag = 4 ) ", "log, diff(lag=4)"),
+        ("diff", "diff(lag=1)"),
+        ("diff()", "diff(lag=1)"),
+        ("logdiff, growth", "logdiff(lag=1), growth(lag=1)"),
+        ("diff(lag=4.0)", "diff(lag=4)"),
+        ("diff(lag=1e0)", "diff(lag=1)"),
+        ("boxcox(lmbda=1)", "boxcox(lmbda=1.0)"),
+        ("boxcox(lmbda=+.5)", "boxcox(lmbda=0.5)"),
+        ("boxcox(lmbda=0.5, bound=2.0)", "boxcox(lmbda=0.5)"),
+        ("boxcox(bound=1, lmbda=-2)", "boxcox(lmbda=-2.0)"),
+    ],
+)
+def test_parse_chain_reads_dazflows_grammar_and_prints_the_resolved_form(text, printed):
+    assert str(dm.parse_chain(text)) == printed
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("text", "pointer", "words"),
+    [
+        ("square", "/0/op", "not an operation"),
+        ("log, sqrt(lag=1)", "/1/op", "not an operation"),
+        ("seasonal_diff", "/0/period", "frequency"),
+        ("seasonal_diff(period=None)", "/0/period", "frequency"),
+        ("boxcox", "/0/lmbda", "estimate"),
+        ("boxcox(lmbda=null)", "/0/lmbda", "estimate"),
+        ("diff(lag=0)", "/0/lag", "minimum"),
+        ("diff(lag=-1)", "/0/lag", "minimum"),
+        ("diff(lag=1.5)", "/0/lag", "integer"),
+        ("diff(lag=None)", "/0/lag", "integer"),
+        ("seasonal_diff(period=0)", "/0/period", "minimum"),
+        ("boxcox(lmbda=nan)", "/0/lmbda", "not a number"),
+        ("boxcox(lmbda=inf)", "/0/lmbda", "not a number"),
+        ("boxcox(lmbda=1e400)", "/0/lmbda", "finite"),
+        ("diff(lag=1_0)", "/0/lag", "not a number"),
+        ("diff(lag=one)", "/0/lag", "not a number"),
+        ("diff(lag=1, lag=2)", "/0/lag", "twice"),
+        ("log(lag=1)", "/0/lag", "takes no parameter"),
+        ("diff(lags=1)", "/0/lags", "takes lag"),
+        ("diff(bound=1)", "/0/bound", "takes lag"),
+        ("boxcox(lmbda=0.5, bound=0)", "/0/bound", "positive"),
+        ("boxcox(lmbda=0.5, bound=x)", "/0/bound", "positive"),
+        ("diff(lag)", "/0", "name=value"),
+        ("diff(lag=1,)", "/0", "name=value"),
+        ("diff lag=1", "/0", "name(param=value"),
+        ("log, , diff", "/1", "empty"),
+        ("log,", "/1", "empty"),
+        ("diff(lag=1", "", "parentheses"),
+        ("diff(lag=1))", "", "parentheses"),
+        ("diff((lag=1))", "", "parentheses"),
+    ],
+)
+def test_parse_chain_refuses_text_by_the_pointer_of_the_operation(text, pointer, words):
+    with pytest.raises(ValidationError) as info:
+        dm.parse_chain(text)
+
+    assert [p for p, _ in info.value.problems] == [pointer]
+    assert words in info.value.problems[0][1]
+
+
+@pytest.mark.core
+def test_parse_chain_reports_every_problem_at_once():
+    with pytest.raises(ValidationError) as info:
+        dm.parse_chain("diff(lag=0), square, boxcox")
+
+    assert [p for p, _ in info.value.problems] == ["/0/lag", "/1/op", "/2/lmbda"]
+    assert "'diff(lag=0)'" in info.value.problems[0][1]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("value", [None, ["log"], b"log", 3])
+def test_parse_chain_takes_a_string(value):
+    with pytest.raises(TypeError, match="string"):
+        dm.parse_chain(value)
+
+
+@pytest.mark.core
+def test_a_chains_repr_rebuilds_it():
+    c = dm.parse_chain("log, diff(lag=2), boxcox(lmbda=0.1)")
+
+    assert repr(c) == "parse_chain('log, diff(lag=2), boxcox(lmbda=0.1)')"
+    assert eval(repr(c), {"parse_chain": dm.parse_chain}) == c
+    assert repr(c[0]) == "<Operation log>"
+
+
+@pytest.mark.core
+def test_parse_chain_is_exported():
+    assert "parse_chain" in dm.__all__
+
+
 # --- against dazflow ----------------------------------------------------------------------
 
 
@@ -691,6 +828,28 @@ if hypothesis is not None:
         assert y.shape == (len(levels) - c.consumed,)
         back = c.inverse(y[-horizon:], anchor)
         np.testing.assert_allclose(back, x, rtol=1e-8, atol=1e-8 * max(1.0, np.abs(levels).max()))
+
+    @pytest.mark.core
+    @given(_chains)
+    def test_printing_a_chain_then_parsing_it_gives_the_chain(c):
+        assert dm.parse_chain(str(c)) == c
+        assert str(dm.parse_chain(str(c))) == str(c)
+
+    @pytest.mark.oracle("dazflow", "pandas")
+    @given(_operations)
+    def test_dazflow_reads_the_text_form_as_the_same_operation(o):
+        _, transforms = _dazflow()
+        spec = transforms.parse(str(o))
+
+        assert spec.key == o["op"]
+        assert {k: v for k, v in spec.params.items() if k != "bound"} == {
+            k: o[k] for k in o if k != "op"
+        }
+        if o["op"] == "boxcox":  # dazflow also prints the bound of an estimate (design §6)
+            assert str(spec) == f"{str(o)[:-1]}, bound=2.0)"
+        else:
+            assert str(spec) == str(o)
+        assert dm.parse_chain(str(spec)) == (o,)
 
     @pytest.mark.oracle("jsonschema")
     @given(
