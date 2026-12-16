@@ -686,8 +686,8 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "scikit-learn", specifier = ">=1.4.2" },
-    { name = "scipy", specifier = ">=1.13" },
-    { name = "statsmodels", specifier = ">=0.14.2" },
+    { name = "scipy", specifier = ">=1.17.0" },
+    { name = "statsmodels", specifier = ">=0.14.5" },
     { name = "twine", specifier = ">=6.1" },
 ]
 

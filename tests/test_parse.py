@@ -374,10 +374,120 @@ def test_a_trend_term_needs_the_time_layer():
 
 
 def test_a_logit_or_log_link_refuses_a_target_chain():
+    # A model with time, whose target may otherwise have a chain: only the link rule applies.
     def chained(doc):
-        doc["models"][1]["spec"]["target"]["chain"] = [{"op": "log"}]
+        doc["models"][2]["spec"]["link"] = "logit"
 
-    assert _edit(chained) == ["/models/1/spec/target/chain"]
+    assert _edit(chained, "time-series") == ["/models/2/spec/target/chain"]
+
+
+# Without time, rows are independent and have no anchor (design §5.3, §8.1, 2026-12-17).
+
+
+def _cross_sectional_term(**fields) -> dict:
+    return {"name": "x", "type": "series", "series": "x", **fields, "estimate": 0.5}
+
+
+@pytest.mark.parametrize("lag", [1, 2, 8])
+def test_without_time_a_term_has_no_lag(lag):
+    def lagged(doc):
+        doc["models"][1]["spec"]["terms"].append(_cross_sectional_term(lag=lag))
+
+    assert _edit(lagged) == ["/models/1/spec/terms/2/lag"]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"op": "diff", "lag": 1},
+        {"op": "seasonal_diff", "period": 4},
+        {"op": "logdiff", "lag": 1},
+        {"op": "growth", "lag": 4},
+    ],
+)
+def test_without_time_a_term_chain_has_stateless_operations_only(operation):
+    def chained(doc):
+        doc["models"][1]["spec"]["terms"].append(
+            _cross_sectional_term(chain=[{"op": "log"}, operation])
+        )
+
+    assert _edit(chained) == ["/models/1/spec/terms/2/chain/1/op"]
+
+
+def test_without_time_the_stateless_operations_and_lag_zero_load():
+    doc = example("design-example")
+    doc["models"][1]["spec"]["terms"] += [
+        _cross_sectional_term(chain=[{"op": "log"}], lag=0),
+        {**_cross_sectional_term(chain=[{"op": "logit"}, {"op": "boxcox", "lmbda": 0.5}]),
+         "name": "y"},
+    ]  # fmt: skip
+    _refit(doc)
+
+    assert len(ModelSet.from_dict(doc)) == 2
+
+
+@pytest.mark.parametrize("chain", [[{"op": "log"}], [{"op": "diff", "lag": 1}]])
+def test_without_time_the_target_has_no_chain(chain):
+    def chained(doc):
+        del doc["set"]  # it selects `price` by its id, which the edit changes
+        doc["models"][1]["spec"]["target"]["chain"] = chain  # `price`, an identity link
+
+    assert _edit(chained, "cross-section") == ["/models/1/spec/target/chain"]
+
+
+def test_without_time_an_empty_target_chain_loads():
+    doc = example("cross-section")
+    del doc["set"]
+    doc["models"][1]["spec"]["target"]["chain"] = []
+
+    assert len(ModelSet.from_dict(_refit(doc))) == 3
+
+
+def test_with_time_lags_differences_and_a_target_chain_load():
+    doc = example("design-example")
+    term = doc["models"][0]["spec"]["terms"][2]
+
+    assert term["lag"] == 2 and term["chain"] == [{"op": "growth", "lag": 4}]
+    assert doc["models"][0]["spec"]["target"]["chain"][1] == {"op": "diff", "lag": 1}
+    assert len(ModelSet.from_dict(doc)) == 2
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (lambda s: s["terms"].append(_cross_sectional_term(lag=1)), "row order"),
+        (
+            lambda s: s["terms"].append(_cross_sectional_term(chain=[{"op": "diff", "lag": 1}])),
+            "log, logit and boxcox",
+        ),
+        (lambda s: s["target"].update(chain=[{"op": "log"}]), "log link"),
+    ],
+)
+def test_without_time_the_message_gives_the_reason(edit, reason):
+    doc = example("cross-section")
+    del doc["set"]
+    doc["models"][1]["spec"]["uncertainty"] = None  # its matrix would not fit a new term
+    edit(doc["models"][1]["spec"])
+
+    ((_, message),) = _problems(_refit(doc))
+
+    assert "without spec.time" in message
+    assert reason in message
+
+
+def test_lag_zero_and_no_lag_load_alike_but_have_different_ids():
+    """Design §7.1: writing a default and leaving it out are different specs."""
+    with_default = example("cross-section")["models"][0]["spec"]
+    without = example("cross-section")["models"][0]["spec"]
+    del without["terms"][2]["lag"]
+    with_empty_chain = example("cross-section")["models"][0]["spec"]
+    with_empty_chain["terms"][2]["chain"] = []
+
+    ids = {dm.identity(s) for s in (with_default, without, with_empty_chain)}
+
+    assert len(ids) == 3
+    for spec in (with_default, without, with_empty_chain):
+        assert dm.Model("m", spec).id == dm.identity(spec)
 
 
 @pytest.mark.parametrize(

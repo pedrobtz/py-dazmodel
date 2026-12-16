@@ -124,13 +124,13 @@ else:
             return f"{year}Q{draw(st.integers(min_value=1, max_value=4))}"
         return f"{year}-{draw(st.integers(min_value=1, max_value=12)):02d}"
 
+    ALL_OPERATIONS = ["diff", "seasonal_diff", "log", "logdiff", "growth", "logit", "boxcox"]
+    # Without spec.time a term's chain has only these, and no lag (design §5.3, 2026-12-17).
+    STATELESS_OPERATIONS = ["log", "logit", "boxcox"]
+
     @st.composite
-    def operations(draw) -> dict:
-        op = draw(
-            st.sampled_from(
-                ["diff", "seasonal_diff", "log", "logdiff", "growth", "logit", "boxcox"]
-            )
-        )
+    def operations(draw, ops=tuple(ALL_OPERATIONS)) -> dict:
+        op = draw(st.sampled_from(ops))
         if op in ("diff", "logdiff", "growth"):
             return {"op": op, "lag": draw(st.integers(min_value=1, max_value=12))}
         if op == "seasonal_diff":
@@ -140,6 +140,7 @@ else:
         return {"op": op}
 
     chains = st.lists(operations(), max_size=3)
+    stateless_chains = st.lists(operations(tuple(STATELESS_OPERATIONS)), max_size=3)
 
     @st.composite
     def terms(draw, name: str, frequency: str | None) -> dict:
@@ -149,9 +150,9 @@ else:
         if kind == "series":
             term["series"] = draw(names)
             if draw(st.booleans()):
-                term["chain"] = draw(chains)
+                term["chain"] = draw(chains if frequency else stateless_chains)
             if draw(st.booleans()):
-                term["lag"] = draw(st.integers(min_value=0, max_value=8))
+                term["lag"] = draw(st.integers(min_value=0, max_value=8 if frequency else 0))
         elif kind == "trend":
             term["start"] = draw(periods(frequency))
         term["estimate"] = draw(floats)
@@ -207,7 +208,7 @@ else:
         link = draw(st.sampled_from([None, "identity", "logit", "log"]))
         target: dict[str, Any] = {"series": draw(names)}
         if link in (None, "identity") and draw(st.booleans()):
-            target["chain"] = draw(chains)
+            target["chain"] = draw(chains) if frequency else []
         term_names = draw(st.lists(names, min_size=1, max_size=4, unique=True))
         spec: dict[str, Any] = {
             "kind": "linear",

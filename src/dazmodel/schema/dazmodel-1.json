@@ -76,10 +76,23 @@
           "if": {"required": ["time"]},
           "else": {
             "properties": {
+              "target": {
+                "properties": {
+                  "chain": {"$comment": "without spec.time the target has no chain: a target chain belongs to the time layer, and a cross-sectional log target is a log link (§5.3)", "maxItems": 0}
+                }
+              },
               "terms": {
                 "items": {
                   "properties": {
-                    "type": {"$comment": "a trend term needs spec.time", "enum": ["const", "series"]}
+                    "type": {"$comment": "a trend term needs spec.time", "enum": ["const", "series"]},
+                    "lag": {"$comment": "without spec.time rows are independent and have no anchor, so a term has no lag: it would read the row above and depend on row order (§8.1)", "const": 0},
+                    "chain": {
+                      "items": {
+                        "properties": {
+                          "op": {"$comment": "without spec.time a term's chain has only the stateless operations log, logit and boxcox: a difference would read the row above and depend on row order (§8.1)", "enum": ["log", "logit", "boxcox"]}
+                        }
+                      }
+                    }
                   }
                 }
               }

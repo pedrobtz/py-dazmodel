@@ -41,13 +41,15 @@ imported.
 
 ## Current state
 
-As of 2026-12-16 (Stage 3): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 4): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
 strict reader, `Model`, `ModelSet`, `load` and `save`; the
-transformations (`Operation`, `Chain`, `parse_chain`). No scoring yet;
-the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+transformations (`Operation`, `Chain`, `parse_chain`); `Model.predict`
+and `Prediction` for models without a time layer, with the pure-Python t
+quantile. No time-series scoring yet; the roadmap in
+`.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -77,6 +79,7 @@ uv add '<pkg>>=<lowest>'      # a core dependency; then commit uv.lock
 uv add --optional <extra> '<pkg>>=<lowest>'   # a package in an extra
 uv add --dev '<pkg>>=<lowest>'                # a dev-group tool
 uv run --resolution lowest-direct --isolated --all-extras --python 3.12 pytest
+git checkout uv.lock          # the run above rewrites uv.lock in lowest-direct mode
 HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
 ```
 
@@ -120,6 +123,13 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period
   through `InputError.series` and `.period`.
+- `src/dazmodel/_predict.py`: `predict`, which `Model.predict` calls; it
+  dispatches to `_predict_rows` (no time layer) or `_predict_time`
+  (Stage 5). `_columns` reads the data, `_design` builds the term
+  matrix, `_variance` is x′Σx plus the residual variance, `_quantile`
+  and `_inverse_link` the rest of §8.5. `src/dazmodel/_prediction.py`:
+  `Prediction`. `src/dazmodel/_quantile.py`: `t_quantile` and
+  `normal_quantile` (D13).
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -167,7 +177,11 @@ refusal's pointer, and each limit at limit − 1, limit and limit + 1;
 `tests/test_transforms.py` compares the operations, chains, term lags,
 domain errors and text form with `dazflow.transforms` (pandas and dazflow
 imported inside the oracle tests), with the round trip and §6's table as
-`core` tests. A module with
+`core` tests. `tests/test_predict_linear.py` compares means and intervals
+with statsmodels' `get_prediction` (OLS and GLM, specs written from the
+fitted results in the test) and holds the `core` refusals and the
+no-pandas test; `tests/test_tquantile.py` compares the t quantile with
+`scipy.stats.t.ppf`. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract

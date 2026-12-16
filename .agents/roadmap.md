@@ -54,7 +54,7 @@ checks something the stage introduces and later stages build on.
 | 1 | [Canonical form and ids](#stage-1--canonical-form-and-ids) | quick | [#3](https://github.com/pedrobtz/py-dazmodel/issues/3) | [#19](https://github.com/pedrobtz/py-dazmodel/pull/19) | 2026-12-16 |
 | 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | [#20](https://github.com/pedrobtz/py-dazmodel/pull/20) | 2026-12-16 |
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | [#21](https://github.com/pedrobtz/py-dazmodel/pull/21) | 2026-12-16 |
-| 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | | |
+| 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | [#22](https://github.com/pedrobtz/py-dazmodel/pull/22) | 2026-12-17 |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | | |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | | |
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | |
@@ -329,6 +329,25 @@ intervals where it has uncertainty and none where it has not.
 
 **Design.** [§8.2](design.md#82-the-linear-predictor-and-the-link),
 [§8.5](design.md#85-intervals), [§9](design.md#9-api).
+
+**Recorded at implementation (2026-12-17).** Which interval `predict`
+returns is settled in design §8.5 from statsmodels: the interval for a
+new observation under an identity link that stores `residual_sd`, the
+interval of the mean otherwise (a GLM's, on the link scale then mapped).
+By the coordinator's decision of 2026-12-17, without `time` a term's
+chain holds only `log`, `logit` and `boxcox`, its lag is 0 and the target
+has no chain; the schema refuses the rest at load (design §5.3, §8.1,
+§7.1), tested in `tests/test_parse.py`, and the generated files of
+`tests/_documents.py` follow. `Prediction`'s shape, the default levels
+(0.8 and 0.95) and the refusals are in design §9. A model with `time`
+reaches `_predict_time` in `src/dazmodel/_predict.py`, which raises
+`UnsupportedError` until Stage 5 fills it; a model with `errors` raises
+`UnsupportedError` (0.2). The scipy and statsmodels oracles' lower bounds
+rose to 1.17.0 and 0.14.5 (design §12.1): scipy's `t.ppf` reaches 1e-12
+only from 1.17. Beyond the four tests named above, the suite checks
+`what="link"` against statsmodels' `which="linear"`, a GLM fitted with
+`use_t=True`, a frame input and `frame()`, and the closed forms of the t
+quantile for df 1 and 2.
 
 ## Stage 5 — Time-series scoring
 

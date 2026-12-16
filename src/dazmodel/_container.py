@@ -6,8 +6,9 @@ Loading is validating. Every way into a `Model` or a `ModelSet` (`load`,
 schema cannot state (`_semantic_problems`). All problems found are raised
 together in one `ValidationError`.
 
-Prediction, indexing by name or id, `default`, `select` and `checks`
-rescoring come in later stages (roadmap Stages 4 to 6).
+`Model.predict` scores a model (`_predict`); indexing by name or id,
+`default`, `select` and `checks` rescoring come in later stages (roadmap
+Stages 5 and 6).
 """
 
 import re
@@ -15,10 +16,11 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _json, _schema
+from dazmodel import _json, _predict, _schema
 from dazmodel._errors import UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity
 from dazmodel._limits import MAX_MODELS
+from dazmodel._prediction import Prediction
 
 __all__ = ["Model", "ModelSet", "load"]
 
@@ -386,6 +388,74 @@ class Model:
     @property
     def checks(self) -> tuple | None:
         return self._annotations.get("checks")
+
+    def predict(self, data: Any, *, levels: Any = None, what: str = "mean") -> Prediction:
+        """Score the model on `data` (design §8).
+
+        Without a time layer each row is scored on its own: every ``series``
+        term reads its column, through its chain; the linear predictor η is
+        the sum of estimate times term value (``const`` is 1), and the mean
+        is g⁻¹(η), a probability under a ``logit`` link and a rate under a
+        ``log`` link (§8.2).
+
+        Intervals come from ``spec.uncertainty`` (§8.5): on the link scale,
+        η ± q · sqrt(x'Σx + s²), with Σ the stored covariance, q the
+        two-sided quantile of ``dist`` (Student t with ``df``, or the
+        normal) and s the stored ``residual_sd`` under an identity link (0
+        when it is not stored, and under a ``logit`` or ``log`` link); the
+        bounds are then mapped through g⁻¹. This is statsmodels'
+        ``get_prediction``: the interval for a new observation of OLS, and
+        the interval of the mean of a GLM. The mean never depends on
+        `levels`.
+
+        Parameters
+        ----------
+        data
+            A pandas DataFrame, or a mapping of column names to arrays (a
+            scalar is one row): one row per observation, one column per
+            series the terms read, in levels. Other columns are not read.
+        levels
+            Interval levels in (0, 1): one number or a sequence. None gives
+            0.8 and 0.95 for a model with uncertainty and no intervals for
+            one without; ``()`` gives none.
+        what
+            ``"mean"`` for the mean response, ``"link"`` for η, with
+            intervals on the link scale.
+
+        Returns
+        -------
+        Prediction
+            ``mean``, and ``lower`` and ``upper`` of shape
+            ``(len(levels), rows)``, or None without levels.
+
+        Raises
+        ------
+        InputError
+            A missing column, a value that is not a finite number or lies
+            outside a chain's domain, columns of different lengths (naming
+            the series and the row's position); `levels` given to a model
+            without uncertainty, or a level outside (0, 1) or repeated; a
+            result that is not finite.
+        UnsupportedError
+            A model with AR errors (0.2).
+        TypeError
+            When `data` is neither a DataFrame nor a mapping.
+        ValueError
+            When `what` is neither ``"mean"`` nor ``"link"``.
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> m = dm.Model("churn", {"kind": "linear", "target": {"series": "churned"},
+        ...                        "link": "logit",
+        ...                        "terms": [{"name": "const", "type": "const", "estimate": -1.12},
+        ...                                  {"name": "tenure", "type": "series",
+        ...                                   "series": "tenure", "estimate": -0.034}],
+        ...                        "uncertainty": None})
+        >>> m.predict({"tenure": [12, 24]}).mean.round(4)
+        array([0.1783, 0.1261])
+        """
+        return _predict.predict(self, data, levels=levels, what=what)
 
     def to_dict(self) -> dict[str, Any]:
         """The model's entry as plain JSON values, in the order `save` writes it."""
