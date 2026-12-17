@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `ModelSet` is the loading interface: `ms[key]` by position, name or id
+  (a unique prefix such as `"sha256:28a8"` is enough; a prefix shared by
+  two models is an `AmbiguousModelError` naming them), `in`, `names`,
+  `default` (the only or the selected model), `predict` (the default
+  model's prediction, else `AmbiguousModelError`, never a list),
+  `select(key, *, reviewer=None, date=None, reason=None)` and `add(model)`
+  returning a new set, and `table()`, one plain row per model.
+- `ModelSet.id` is the set id of design §5.6, which recording a choice
+  does not change; `m.save` on a model taken from a set with a `set`
+  block writes `provenance.set` with it, keeping the model's id.
+- `load`, `from_dict` and the constructors rescore every model's `checks`
+  with `predict` and refuse one whose mean differs by more than 1e-10 ×
+  max(1, |mean|), naming the model, by pointer. A time-series check is
+  one scenario, scored from the file's `state`, and names its `origin`.
+- A file may not hold two models of one spec (one id), nor a model whose
+  name starts with `sha256:`.
+
 - `Model.predict(data, *, levels=None, history=None, what="mean")` scores
   a time-series model: `data` maps scenario names to each driver's path
   in levels (a frame indexed by the periods after the origin, or a

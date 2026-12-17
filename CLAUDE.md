@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 5): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 6): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -49,8 +49,11 @@ strict reader, `Model`, `ModelSet`, `load` and `save`; the
 transformations (`Operation`, `Chain`, `parse_chain`); `Model.predict`
 and `Prediction`, with the pure-Python t quantile, for models without a
 time layer and for time-series models on scenario paths (anchoring and
-the corrections of §8.4). No `ModelSet.predict`, checks or adapters yet;
-the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+the corrections of §8.4); `ModelSet` lookup by position, name and id
+prefix, `default`, `predict`, `select`, `add`, `table`, the set id and
+extraction citing it, and `checks` rescored on every way in. No adapters
+or command line yet; the roadmap in `.agents/roadmap.md` takes it to
+v0.1.0.
 
 ## Versions and dependents
 
@@ -121,7 +124,13 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   covariance's symmetry tolerance (§5.3).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`,
-  `_symmetry_problems`, `_correction_problems`).
+  `_id_problems`, `_symmetry_problems`, `_correction_problems`), then
+  `_check_problems`, which rescores a model's `checks` with `predict`
+  once the model has no other problem (§8.6). A `Model` taken from a
+  `ModelSet` with a `set` block is a copy that knows the set id
+  (`_in_set`), which `Model.save` writes to `provenance.set`; it is not
+  one of the model's values. `ModelSet._unchecked` builds a set from
+  models already checked. `_ids.set_identity` is the set id (§5.6).
 - `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period
@@ -186,6 +195,13 @@ that use every field), on mutations of them and on generated files;
 hypothesis strategy for valid files. `tests/test_parse.py` asserts each
 refusal's pointer, and each limit at limit − 1, limit and limit + 1;
 `tests/test_roundtrip.py` checks `save` and `load`.
+`tests/test_modelset.py` covers lookup, `default`, `predict`, `select`,
+`add`, `table`, the set id (stored hashes computed apart from the
+package), extraction, unique ids and names, and the rescoring of checks
+(with `Model.predict` as the oracle, and the 1e-10 tolerance straddled).
+The example files store exact check means, and the hypothesis strategy
+writes its checks with `predict`, so a spec edit in a test drops the
+model's checks (`_refit` in `tests/test_parse.py`).
 `tests/test_transforms.py` compares the operations, chains, term lags,
 domain errors and text form with `dazflow.transforms` (pandas and dazflow
 imported inside the oracle tests), with the round trip and §6's table as

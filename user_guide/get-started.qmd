@@ -37,7 +37,7 @@ selected model, it predicts directly.
 
 ```python
 ms = dm.load("models.json")
-ms.names                        # ['default_rate', 'churn']
+ms.names                        # ('default_rate', 'churn')
 fc = ms["default_rate"].predict(scenarios)
 fc.frame()                      # scenario, period, mean, lower, upper
 
@@ -79,7 +79,7 @@ adding a note keeps the id, and editing any coefficient changes it.
 ```python
 m = ms["default_rate"]
 m.id == dm.identity(m.spec)     # True
-m.save("default_rate.json")     # extracted, same id
+m.save("default_rate.json")     # extracted: same id, and names the set it came from
 ```
 
 ## Where next
