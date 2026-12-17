@@ -11,9 +11,10 @@ name: CI
 #          without pandas or any oracle, `pytest -m core`), and sdist + wheel
 #          with twine check. Pushes to main, manual runs, and pull requests
 #          labelled `full-ci`.
-# A pull request that changes only Markdown or .agents/ skips every job after
-# `changes`. The filter is a job, not `paths-ignore`, so the checks still report
-# (as skipped) and a required check never waits for a run that never starts.
+# A pull request that changes only Markdown (README.md aside, as its code is
+# tested) or .agents/ skips every job after `changes`. The filter is a job, not
+# `paths-ignore`, so the checks still report (as skipped) and a required check
+# never waits for a run that never starts.
 
 on:
   pull_request:
@@ -58,8 +59,10 @@ jobs:
           fi
           files=$(git diff --name-only "$BASE...$HEAD")
           printf '%s\n' "$files"
-          # Documentation only: every changed file is Markdown or under .agents/.
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -vE '(\.md$|^\.agents/)' > /dev/null; then
+          # Documentation only: every changed file is Markdown or under .agents/,
+          # other than README.md, whose Python block tests/test_guide.py runs.
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -vE '(\.md$|^\.agents/)' > /dev/null \
+             && ! printf '%s\n' "$files" | grep -qx 'README.md'; then
             echo "Documentation only: tests skipped."
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
