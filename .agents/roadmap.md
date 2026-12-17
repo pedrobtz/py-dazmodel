@@ -1,6 +1,6 @@
 # dazmodel: roadmap
 
-Status: draft 2026-12-16. Implements [design.md](design.md).
+Status: draft 2026-12-16; re-planned 2026-12-17 (Stage 14, segmented models, added before the Review at the owner's request). Implements [design.md](design.md).
 Target: v0.1.0, the first PyPI release.
 Tracking: [v0.1.0 (#1)](https://github.com/pedrobtz/py-dazmodel/issues/1),
 with one sub-issue per stage;
@@ -64,7 +64,8 @@ checks something the stage introduces and later stages build on.
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | [#31](https://github.com/pedrobtz/py-dazmodel/pull/31) | 2026-12-17 |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | [#38](https://github.com/pedrobtz/py-dazmodel/pull/38) | 2026-12-17 |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | [#39](https://github.com/pedrobtz/py-dazmodel/pull/39) | 2026-12-17 |
-| 14 | [Review](#stage-14--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | | |
+| 14 | [Segmented models](#stage-14--segmented-models) | full | [#40](https://github.com/pedrobtz/py-dazmodel/issues/40) | | |
+| 15 | [Review](#stage-15--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | | |
 
 The two `full` feature stages:
 
@@ -842,7 +843,69 @@ pending the owner (2026-12-17): no trusted publisher is registered on
 TestPyPI yet (Blocking open questions), so the dispatch cannot publish.
 GitHub Pages is now enabled, and `docs.yml` deploys on `main`.
 
-## Stage 14 — Review
+## Stage 14 — Segmented models
+
+**Issue.** [#40](https://github.com/pedrobtz/py-dazmodel/issues/40), sub-issue of
+[v0.1.0](https://github.com/pedrobtz/py-dazmodel/issues/1).
+
+**CI.** `full` — a new set kind in the published schema and new
+conformance cases, which other implementations and the frozen corpus rely
+on, must reproduce on every platform.
+
+Added 2026-12-17 at the owner's request, before the Review: the typical
+use is one model per population (D7), applied together to one frame in
+which a column, or several, says which population each row belongs to.
+The owner settled two points: it is in 0.1.0, and a row whose key has no
+model is refused unless the file names a fallback model.
+
+**Goal.** A file can hold models and the rule that routes each row to one
+of them, and `ms.predict(frame)` scores every row with its own model, as
+one `Prediction` in the frame's row order.
+
+**Work.**
+
+- Design first, in the same pull request: the `segmented` set kind in
+  §5.6 (`by`, the routes from key values to model ids, `fallback`), its
+  part in the set id, the refusals at load (a route to a missing id, two
+  routes for one key, key values of the wrong type, members with a
+  `time` layer if 0.1 leaves them out), what `ms.default`, `ms.predict`,
+  `select`, `add`, `table` and `m.save` do on such a set (§9), and a
+  decision line under §15. The constructor that composes in-memory
+  models with `by=` (one column or several).
+- Scoring: rows grouped by key, each group scored by its model, results
+  put back in the frame's order; the key columns may be the models'
+  inputs too; intervals, levels and notes as for one model; a row with
+  no route raises `InputError` naming the unmatched values, unless a
+  fallback scores them with a note; a missing key value counts as
+  unmatched.
+- The schema, the command line (`dazmodel predict` on a segmented file
+  needs no `--model`), conformance cases for routing, fallback and
+  refusal, and the Get started page.
+
+**Tests.**
+
+- Scoring a segmented set equals scoring each segment's rows with its own
+  `Model.predict` and putting them back in order, for one and two key
+  columns and shuffled rows: in `tests/test_segmented.py`.
+- Unmatched and missing keys are refused naming the values; a fallback
+  scores them and adds its note: in `tests/test_segmented.py`.
+- Each load refusal by its JSON pointer, and the set id stable under
+  reordering the file's routes if the design says so: in
+  `tests/test_segmented.py` and `tests/test_schema.py` (compared with
+  `jsonschema`).
+- Conformance cases generated from the oracles, and the CLI on a
+  segmented file: in `tests/test_conformance.py` and `tests/test_cli.py`.
+
+**Exit criteria.**
+
+- Every test above exists, compares with its named oracle and was seen
+  to fail.
+- A full-profile run is green on the pull request.
+
+**Design.** [§5.6](design.md#56-set), [§8](design.md#8-scoring),
+[§9](design.md#9-api), [§15](design.md#15-decisions).
+
+## Stage 15 — Review
 
 **Issue.** [#16](https://github.com/pedrobtz/py-dazmodel/issues/16), sub-issue of
 [v0.1.0](https://github.com/pedrobtz/py-dazmodel/issues/1).

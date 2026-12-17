@@ -69,7 +69,7 @@ Stage 11: every row of `.agents/assurance.md` filled, the reader fuzzed
 (`.github/workflows/mutation.yml`); and the full profile green, with a
 coverage floor, after Stage 12; the 0.1.0 section of `CHANGELOG.md`,
 README installation from PyPI, and `.github/workflows/release.yml`
-(Stage 13). Stage 14 (Review) is left before the release (#17).
+(Stage 13). Stage 14 (Segmented models, #40) and Stage 15 (Review) are left before the release (#17).
 
 ## Versions and dependents
 
