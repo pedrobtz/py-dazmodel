@@ -177,6 +177,38 @@ def test_predict_writes_the_librarys_numbers_bit_for_bit(capsys, tmp_path):
 
 
 @pytest.mark.core
+def test_predict_ends_its_lines_with_lf_on_a_stdout_that_translates_newlines_14(
+    capsys, tmp_path, monkeypatch
+):
+    """Windows' stdout writes "\n" as "\r\n"; predict's CSV still ends lines in "\n" (#14)."""
+    path = _csv(tmp_path, SCENARIOS)
+    expected = _run(capsys, "predict", DESIGN, path, "--model", "default_rate")[1]
+    raw = io.BytesIO()
+    windows = io.TextIOWrapper(raw, encoding="utf-8", newline="\r\n")  # as sys.stdout there
+    monkeypatch.setattr(sys, "stdout", windows)
+
+    assert main(["predict", DESIGN, path, "--model", "default_rate"]) == 0
+    windows.write("after\n")  # stdout is still usable, and still translates
+    windows.flush()
+
+    assert raw.getvalue() == expected.encode("utf-8") + b"after\r\n"
+
+
+@pytest.mark.core
+def test_predict_writes_lf_line_endings_to_the_processs_stdout_14(tmp_path):
+    """The bytes a subprocess's stdout receives: "\n" on every platform, Windows too (#14)."""
+    path = _csv(tmp_path, SCENARIOS)
+    code = (
+        "import sys; from dazmodel._cli import main; "
+        f"sys.exit(main(['predict', {DESIGN!r}, {path!r}, '--model', 'default_rate']))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True)
+
+    assert (run.returncode, run.stderr) == (0, b"")
+    assert run.stdout.count(b"\n") == 7 and b"\r" not in run.stdout
+
+
+@pytest.mark.core
 def test_predict_works_where_pandas_cannot_be_imported(capsys, tmp_path):
     path = _csv(tmp_path, SCENARIOS)
     code = (

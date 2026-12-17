@@ -13,10 +13,12 @@ does.
 """
 
 import argparse
+import contextlib
 import csv
+import io
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, TextIO
 
 from dazmodel import _inputs, _periods
@@ -247,6 +249,28 @@ def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> None:
     _write(model.predict(data), out)
 
 
+@contextlib.contextmanager
+def _untranslated(out: TextIO) -> Iterator[TextIO]:
+    """`out`, writing "\\n" as it is: predict's CSV ends its lines in LF on every platform.
+
+    A text stream over a binary buffer (``sys.stdout``) translates "\\n" to its
+    platform's line ending, "\\r\\n" on Windows; this writes to that buffer through
+    a stream that does not, in `out`'s encoding, and leaves `out` as it was. A stream
+    with no buffer (a `StringIO`) translates nothing and is used as it is (design §9).
+    """
+    buffer = getattr(out, "buffer", None)
+    if buffer is None:
+        yield out
+        return
+    out.flush()
+    stream = io.TextIOWrapper(buffer, encoding=out.encoding, errors=out.errors, newline="")
+    try:
+        yield stream
+    finally:
+        stream.flush()
+        stream.detach()
+
+
 # --- main -------------------------------------------------------------------------------------
 
 
@@ -266,7 +290,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "validate":
             _validate(args.file, out)
         else:
-            _predict(args.file, args.csv, args.model, out)
+            with _untranslated(out) as csv_out:
+                _predict(args.file, args.csv, args.model, csv_out)
     except (DazmodelError, _Refusal, OSError) as exc:
         err.write(f"dazmodel: error: {exc}\n")
         return 1
