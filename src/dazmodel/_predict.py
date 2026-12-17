@@ -1,26 +1,33 @@
-"""Scoring a model: the linear predictor, the link and intervals (design §8.2, §8.5).
+"""Scoring a model: the linear predictor, the link, intervals and the time layer (design §8).
 
 `predict` is what `Model.predict` calls. It checks the arguments every
 model shares and dispatches on the layers: a model without `time` scores
-each row on its own (`_predict_rows`); a model with `time` goes to
-`_predict_time`, which the time-series stage fills. The pieces both use
-are here:
+each row on its own (`_predict_rows`); a model with `time` scores each
+scenario's path from the origin (`_predict_time`). The pieces both use are
+here:
 
-- `_columns` reads the series a model needs from a frame or a mapping;
+- `_inputs.columns` reads the series a model needs from a frame or a
+  mapping, `_inputs.scenarios` and `_inputs.history` a time-series
+  model's scenarios and history;
 - `_design` builds the matrix of term values, one column per term, in
-  `terms` order, each series through its chain;
+  `terms` order, each series through its chain; `_time_design` does the
+  same for the periods after the origin, with the levels before them, the
+  term lags and the trend;
 - `_variance` is x'Σx for each row of that matrix, plus the residual
   variance for an identity link that stores ``residual_sd``;
 - `_quantile` is the two-sided interval's quantile of ``uncertainty.dist``;
-- `_inverse_link` maps the linear predictor, and its bounds, to the mean.
+- `_inverse_link` maps the linear predictor, and its bounds, to the mean;
+- `_corrections.back_transform` takes a time-series path back to the
+  target's levels (§8.4).
 """
 
 import numbers
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
+from dazmodel import _corrections, _inputs, _periods
 from dazmodel._errors import InputError, UnsupportedError
 from dazmodel._prediction import Prediction
 from dazmodel._quantile import normal_quantile, t_quantile
@@ -33,8 +40,13 @@ DEFAULT_LEVELS = (0.8, 0.95)
 
 _WHAT = ("mean", "link")
 
+# The corrections that integrate over the model-scale standard error (design §8.4).
+_INTEGRATES = ("closed_form", "quadrature", "simulation")
 
-def predict(model: Any, data: Any, *, levels: Any = None, what: str = "mean") -> Prediction:
+
+def predict(
+    model: Any, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"
+) -> Prediction:
     """Score `model` on `data`; see `Model.predict`."""
     if not isinstance(what, str) or what not in _WHAT:
         raise ValueError(f"what is 'mean' or 'link', not {what!r}")
@@ -44,13 +56,94 @@ def predict(model: Any, data: Any, *, levels: Any = None, what: str = "mean") ->
             "this model has AR errors (spec.errors), which dazmodel scores from version 0.2"
         )
     if spec.get("time") is not None:
-        return _predict_time(model, data, levels=levels, what=what)
+        return _predict_time(model, data, levels=levels, history=history, what=what)
+    if history is not None:
+        raise InputError(
+            "history is the levels up to a time-series model's origin; this model has no "
+            "time layer (spec.time), so its rows need none"
+        )
     return _predict_rows(model, data, levels=levels, what=what)
 
 
-def _predict_time(model: Any, data: Any, *, levels: Any, what: str) -> Prediction:
-    # Filled by the time-series stage (roadmap Stage 5): scenarios, anchoring, §8.4.
-    raise UnsupportedError("time-series scoring (spec.time) arrives in Stage 5")
+def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str) -> Prediction:
+    """A model with a time layer: each scenario's path after the origin (design §8.1-§8.4)."""
+    spec, state = model.spec, model.state
+    time = spec["time"]
+    frequency = time["frequency"]
+    origin = _periods.ordinal(state["origin"], frequency)
+    terms = spec["terms"]
+    uncertainty = spec.get("uncertainty")
+    levels = _levels(levels, uncertainty)
+    quantiles = [_quantile(level, uncertainty) for level in levels]
+    link = spec.get("link", "identity")
+    target = spec["target"]["series"]
+    chain = Chain(spec["target"].get("chain", ()))
+    estimates = np.array([t["estimate"] for t in terms], dtype=np.float64)
+    drivers = [t["series"] for t in terms if t["type"] == "series"]
+    past = _past(state["anchor"], history, [*drivers, target], frequency, origin)
+
+    means, lowers, uppers, notes = [], [], [], []
+    scenario_labels: list[str] = []
+    period_labels: list[str] = []
+    for scenario in _inputs.scenarios(data, drivers, frequency, origin):
+        name, h = scenario.name, len(scenario.periods)
+        try:
+            x = _time_design(terms, past, scenario, frequency, origin)
+            z = x @ estimates + _anchoring(state["gap"], h, time["anchoring"])
+            _refuse_non_finite(z, "the model-scale mean", scenario.periods)
+            integrates = what == "mean" and link == "identity" and time["correction"] in _INTEGRATES
+            sigma = np.sqrt(_variance(x, uncertainty, link)) if levels or integrates else None
+            if what == "link" or link != "identity":
+                # The model's scale, or a link's mean (the target has no chain under a link).
+                scale = "identity" if what == "link" else link
+                mean = _inverse_link(scale, z)
+                lower = np.array([_inverse_link(scale, z - q * sigma) for q in quantiles])
+                upper = np.array([_inverse_link(scale, z + q * sigma) for q in quantiles])
+            else:
+                why = f"the target chain {str(chain)!r} reads {chain.consumed}"
+                before, labels = _before(past, target, chain.consumed, frequency, origin, why)
+                mean, lower, upper, remarks = _corrections.back_transform(
+                    z,
+                    sigma,
+                    chain,
+                    before,
+                    time,
+                    levels,
+                    quantiles,
+                    series=target,
+                    periods=labels + scenario.periods,
+                )
+                notes += [f"scenario {name!r}: {r}" for r in remarks]
+            _refuse_non_finite(mean, "the mean", scenario.periods)
+            for i, level in enumerate(levels):
+                _refuse_non_finite(
+                    lower[i], f"the lower bound at level {level!r}", scenario.periods
+                )
+                _refuse_non_finite(
+                    upper[i], f"the upper bound at level {level!r}", scenario.periods
+                )
+        except InputError as err:
+            raise InputError(
+                f"scenario {name!r}: {err}", series=err.series, period=err.period
+            ) from None
+        notes += _range_notes(
+            model.inputs, scenario.columns, scenario.periods, f"scenario {name!r}: "
+        )
+        means.append(mean)
+        lowers.append(lower)
+        uppers.append(upper)
+        scenario_labels += [name] * h
+        period_labels += scenario.periods
+    return Prediction(
+        np.concatenate(means),
+        levels=levels,
+        lower=np.concatenate(lowers, axis=1) if levels else None,
+        upper=np.concatenate(uppers, axis=1) if levels else None,
+        origin=state["origin"],
+        notes=notes,
+        scenario=scenario_labels,
+        period=period_labels,
+    )
 
 
 def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Prediction:
@@ -61,7 +154,7 @@ def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Predictio
     levels = _levels(levels, uncertainty)
     link = spec.get("link", "identity")
     needed = [t["series"] for t in terms if t["type"] == "series"]
-    columns, n, index = _columns(data, needed)
+    columns, n, index = _inputs.columns(data, needed)
     x = _design(terms, columns, n)
     eta = x @ np.array([t["estimate"] for t in terms], dtype=np.float64)
     _refuse_non_finite(eta, "the linear predictor")
@@ -79,7 +172,8 @@ def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Predictio
                 lower[i], upper[i] = _inverse_link(link, lower[i]), _inverse_link(link, upper[i])
             _refuse_non_finite(lower[i], f"the lower bound at level {level!r}")
             _refuse_non_finite(upper[i], f"the upper bound at level {level!r}")
-    return Prediction(out, levels=levels, lower=lower, upper=upper, index=index)
+    notes = _range_notes(model.inputs, columns, None, "")
+    return Prediction(out, levels=levels, lower=lower, upper=upper, notes=notes, index=index)
 
 
 # --- arguments ------------------------------------------------------------------------------
@@ -117,75 +211,7 @@ def _levels(levels: Any, uncertainty: Any) -> tuple[float, ...]:
     return tuple(out)
 
 
-# --- inputs ---------------------------------------------------------------------------------
-
-
-def _is_frame(data: Any) -> bool:
-    """A pandas DataFrame, recognised without importing pandas."""
-    return type(data).__module__.split(".")[0] == "pandas" and hasattr(data, "columns")
-
-
-def _values(column: Any, name: str) -> np.ndarray:
-    """One column as a 1-D float array (a scalar is one row)."""
-    kind = getattr(getattr(column, "dtype", None), "kind", None)
-    if kind is not None and kind in "biuf" and hasattr(column, "to_numpy"):
-        a = column.to_numpy(dtype=np.float64, na_value=np.nan)  # pandas' nullable dtypes too
-    else:
-        try:
-            a = np.asarray(column)
-        except (ValueError, TypeError):  # ragged nesting
-            raise InputError(f"column {name!r} is not a column of numbers", series=name) from None
-    if a.dtype.kind not in "biuf":
-        raise InputError(
-            f"column {name!r} does not hold numbers (found dtype {a.dtype})", series=name
-        )
-    if a.ndim == 0:
-        a = a.reshape(1)
-    elif a.ndim > 1:
-        raise InputError(f"column {name!r} is not one column: its shape is {a.shape}", series=name)
-    return a.astype(np.float64)
-
-
-def _rows(value: Any) -> int:
-    shape = np.shape(value) if not isinstance(value, str | bytes) else ()
-    return shape[0] if shape else 1
-
-
-def _columns(data: Any, names: Iterable[str]) -> tuple[dict[str, np.ndarray], int, Any]:
-    """The series `names` from `data`, the number of rows, and the frame's index (or None).
-
-    Raises
-    ------
-    TypeError
-        When `data` is neither a pandas DataFrame nor a mapping.
-    InputError
-        A missing column, one that does not hold numbers, or columns of
-        different lengths, naming the series.
-    """
-    frame = _is_frame(data)
-    if not frame and not isinstance(data, Mapping):
-        raise TypeError(
-            "data is a pandas DataFrame or a mapping of column names to arrays, "
-            f"not a {type(data).__name__}"
-        )
-    columns: dict[str, np.ndarray] = {}
-    for name in dict.fromkeys(names):
-        if name not in (data.columns if frame else data):
-            raise InputError(f"the data has no column {name!r}", series=name)
-        column = data[name]
-        if frame and getattr(column, "ndim", 1) != 1:
-            raise InputError(f"the frame has two columns named {name!r}", series=name)
-        columns[name] = _values(column, name)
-    if frame:
-        return columns, len(data), data.index
-    lengths = {name: a.shape[0] for name, a in columns.items()}
-    if not lengths:  # a model that reads no series: the mapping's own columns give the rows
-        lengths = {str(name): _rows(value) for name, value in data.items()}
-    counts = set(lengths.values())
-    if len(counts) > 1:
-        listed = ", ".join(f"{name!r} has {k}" for name, k in lengths.items())
-        raise InputError(f"the columns have different numbers of rows: {listed}")
-    return columns, counts.pop() if counts else 1, None
+# --- the term matrix ------------------------------------------------------------------------
 
 
 def _design(terms: Any, columns: Mapping[str, np.ndarray], n: int) -> np.ndarray:
@@ -203,6 +229,110 @@ def _design(terms: Any, columns: Mapping[str, np.ndarray], n: int) -> np.ndarray
             name = term["series"]
             x[:, j] = Chain(term.get("chain", ())).forward(columns[name], series=name)
     return x
+
+
+def _past(
+    anchor: Mapping[str, Any], history: Any, names: Sequence[str], frequency: str, origin: int
+) -> dict[str, np.ndarray]:
+    """Each series' levels up to the origin: ``state.anchor``, or `history` where it is longer.
+
+    History and the anchor must agree where both give a level (design §8.1, D4).
+    """
+    out = {name: np.asarray(levels, dtype=np.float64) for name, levels in anchor.items()}
+    for name, levels in _inputs.history(history, names, frequency, origin).items():
+        if name in out:
+            _inputs.agreeing(out[name], levels, name, origin, frequency)
+            if levels.shape[0] < out[name].shape[0]:
+                continue
+        out[name] = levels
+    return out
+
+
+def _before(
+    past: Mapping[str, np.ndarray], series: str, need: int, frequency: str, origin: int, why: str
+) -> tuple[np.ndarray, list[str]]:
+    """The last `need` levels of `series` up to the origin, and their periods."""
+    if need == 0:
+        return np.empty(0), []
+    levels = past.get(series)
+    have = 0 if levels is None else levels.shape[0]
+    if have < need:
+        at = _periods.label(origin, frequency)
+        raise InputError(
+            f"series {series!r} needs {need} levels up to the origin {at} ({why}), and "
+            f"state.anchor and history give {have}",
+            series=series,
+            period=at,
+        )
+    return levels[have - need :], _periods.labels(origin - need + 1, need, frequency)
+
+
+def _time_design(
+    terms: Any,
+    past: Mapping[str, np.ndarray],
+    scenario: _inputs.Scenario,
+    frequency: str,
+    origin: int,
+) -> np.ndarray:
+    """The term values at the periods after the origin, one row per period (design §8.1).
+
+    ``const`` is 1; ``trend`` counts periods from its start, 1 there (as
+    `dazflow`'s design); a ``series`` term is its levels before the origin and
+    on the scenario's path, through its chain, shifted by its lag.
+    """
+    h = len(scenario.periods)
+    x = np.empty((h, len(terms)))
+    for j, term in enumerate(terms):
+        if term["type"] == "const":
+            x[:, j] = 1.0
+        elif term["type"] == "trend":
+            start = _periods.ordinal(term["start"], frequency)
+            x[:, j] = np.arange(origin + 1, origin + 1 + h, dtype=np.float64) - start + 1
+        else:
+            name = term["series"]
+            chain = Chain(term.get("chain", ()))
+            lag = int(term.get("lag", 0))
+            why = f"the chain {str(chain)!r} reads {chain.consumed} and the lag is {lag}"
+            before, labels = _before(past, name, chain.consumed + lag, frequency, origin, why)
+            levels = np.concatenate([before, scenario.columns[name]])
+            x[:, j] = chain.forward(levels, lag=lag, series=name, periods=labels + scenario.periods)
+    return x
+
+
+def _anchoring(gap: float, h: int, anchoring: Mapping[str, Any]) -> np.ndarray:
+    """What horizons 1..h add on the model's scale (design §8.3), as `dazflow`'s `adjustment`."""
+    rule = anchoring["rule"]
+    if rule == "carry":
+        return np.full(h, float(gap))
+    if rule == "decay":
+        return float(gap) * (1.0 - float(anchoring["decay"])) ** np.arange(1, h + 1)
+    return np.zeros(h)
+
+
+def _range_notes(
+    inputs: Mapping[str, Any] | None,
+    columns: Mapping[str, np.ndarray],
+    periods: Sequence[str] | None,
+    prefix: str,
+) -> list[str]:
+    """One note per series with values outside ``inputs.<series>.range`` (design §8.1)."""
+    out: list[str] = []
+    for name, a in columns.items():
+        about = inputs.get(name) if inputs is not None else None
+        fitted = about.get("range") if isinstance(about, Mapping) else None
+        if fitted is None:
+            continue
+        lo, hi = sorted(float(v) for v in fitted)
+        outside = np.flatnonzero((a < lo) | (a > hi))
+        if outside.size:
+            i, k = int(outside[0]), int(outside.size)
+            unit = "period" if periods is not None else "row"
+            where = periods[i] if periods is not None else f"position {i}"
+            out.append(
+                f"{prefix}{name} is outside its fitted range [{lo!r}, {hi!r}] at "
+                f"{k} {unit}{'s' if k > 1 else ''}, first at {where} ({float(a[i])!r})"
+            )
+    return out
 
 
 # --- the link and intervals -----------------------------------------------------------------
@@ -250,8 +380,10 @@ def _quantile(level: float, uncertainty: Mapping[str, Any]) -> float:
     return normal_quantile(p)
 
 
-def _refuse_non_finite(values: np.ndarray, what: str) -> None:
+def _refuse_non_finite(values: np.ndarray, what: str, periods: Sequence[str] | None = None) -> None:
     bad = np.flatnonzero(~np.isfinite(values))
     if bad.size:
         i = int(bad[0])
-        raise InputError(f"{what} is not finite ({float(values[i])!r}) at position {i}")
+        at = periods[i] if periods is not None else f"position {i}"
+        period = periods[i] if periods is not None else None
+        raise InputError(f"{what} is not finite ({float(values[i])!r}) at {at}", period=period)

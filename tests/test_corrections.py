@@ -18,6 +18,7 @@ The `core` tests work the same numbers by hand with NumPy.
 """
 
 import math
+from statistics import NormalDist
 
 import numpy as np
 import pytest
@@ -498,3 +499,45 @@ def test_quadrature_and_closed_form_means_agree_with_dazflows_simulated_means(
     sd = np.sqrt([_quad_mean(lambda u: g(u) ** 2, c[t], s[t]) - mean[t] ** 2 for t in range(H)])
     error = np.abs(mean - np.asarray(bt.forecast.mean))
     assert np.all(error <= 4 * sd / math.sqrt(draws)), (error, 4 * sd / math.sqrt(draws))
+
+
+if hypothesis is not None:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    # One case per correction: (chain, correction, anchor, extra time keys).
+    _CASES = [
+        ("diff(lag=1)", "none", [3.0], {}),
+        ("log", "smearing", [], {"smearing": {"factor": 1.02}}),
+        ("boxcox(lmbda=0.5)", "smearing", [], {"smearing": {"residuals": [-0.1, 0.05, 0.1]}}),
+        ("log, diff(lag=1)", "closed_form", [4.0], {}),
+        ("logit, diff(lag=1)", "quadrature", [0.2], {}),
+        ("growth(lag=1)", "simulation", [2.0], {"draws": 40, "seed": 3}),
+    ]
+    _levels = st.lists(st.sampled_from([0.5, 0.8, 0.9, 0.95, 0.99]), max_size=3, unique=True)
+
+    @given(
+        case=st.sampled_from(_CASES),
+        z=st.lists(st.floats(-0.3, 0.3), min_size=H, max_size=H),
+        sigma=st.lists(st.floats(0.01, 0.3), min_size=H, max_size=H),
+        levels=_levels,
+        global_seed=st.integers(0, 2**32 - 1),
+    )
+    def test_the_mean_depends_on_neither_the_levels_nor_the_global_random_state(
+        case, z, sigma, levels, global_seed
+    ):
+        chain, correction, anchor, extra = case
+        quantiles = [NormalDist().inv_cdf((1 + lv) / 2) for lv in levels]
+        alone, *_ = _ours(chain, z, sigma, anchor, correction, **extra)
+
+        np.random.seed(global_seed)  # the legacy global state, which nothing may read
+        mean, lower, upper, _ = _ours(
+            chain, z, sigma, anchor, correction, levels, quantiles, **extra
+        )
+
+        np.testing.assert_array_equal(mean, alone)
+        assert levels or (lower is None and upper is None)
+        if correction == "simulation":
+            other = dict(extra, seed=extra["seed"] + 1)
+            reseeded, *_ = _ours(chain, z, sigma, anchor, correction, **other)
+            assert not np.array_equal(reseeded, alone)

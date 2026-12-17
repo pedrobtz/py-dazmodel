@@ -459,7 +459,9 @@ class Model:
     def checks(self) -> tuple | None:
         return self._annotations.get("checks")
 
-    def predict(self, data: Any, *, levels: Any = None, what: str = "mean") -> Prediction:
+    def predict(
+        self, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"
+    ) -> Prediction:
         """Score the model on `data` (design §8).
 
         Without a time layer each row is scored on its own: every ``series``
@@ -467,6 +469,18 @@ class Model:
         the sum of estimate times term value (``const`` is 1), and the mean
         is g⁻¹(η), a probability under a ``logit`` link and a rate under a
         ``log`` link (§8.2).
+
+        With a time layer each scenario is a path of the drivers in levels
+        for the periods after ``state.origin``. A ``series`` term reads its
+        levels before the origin (``state.anchor``, or `history`) and on
+        the path, through its chain, shifted by its lag; a ``trend`` counts
+        periods from its start. Horizon h adds the anchoring of the gap
+        (§8.3), and the path goes back to the target's levels by the
+        correction §8.4 assigns to the target chain: the linear inverse,
+        smearing, the lognormal mean, Gauss-Hermite quadrature, or, for a
+        ``growth`` target, simulation with the stored ``draws`` and ``seed``.
+        Values outside ``inputs.<series>.range`` are scored and listed in
+        ``notes``.
 
         Intervals come from ``spec.uncertainty`` (§8.5): on the link scale,
         η ± q · sqrt(x'Σx + s²), with Σ the stored covariance, q the
@@ -481,22 +495,37 @@ class Model:
         Parameters
         ----------
         data
-            A pandas DataFrame, or a mapping of column names to arrays (a
-            scalar is one row): one row per observation, one column per
-            series the terms read, in levels. Other columns are not read.
+            Without a time layer, a pandas DataFrame or a mapping of column
+            names to arrays (a scalar is one row): one row per observation,
+            one column per series the terms read, in levels. Other columns
+            are not read. With a time layer, a mapping of scenario names to
+            scenarios, each a DataFrame indexed by the periods after the
+            origin (a ``PeriodIndex`` or periods as text, ``2026Q1``), or a
+            mapping of series names to arrays whose values are those
+            periods in order.
         levels
             Interval levels in (0, 1): one number or a sequence. None gives
             0.8 and 0.95 for a model with uncertainty and no intervals for
             one without; ``()`` gives none.
+        history
+            A time-series model's levels up to the origin, used instead of
+            ``state.anchor`` where they are longer: a DataFrame indexed by
+            consecutive periods ending at the origin, or a mapping of series
+            names to arrays, oldest first, each ending at the origin. It
+            must agree with the anchor where both give a level.
         what
-            ``"mean"`` for the mean response, ``"link"`` for η, with
-            intervals on the link scale.
+            ``"mean"`` for the mean response, ``"link"`` for η (with a time
+            layer, the model-scale path with its anchoring), with intervals
+            on the link scale.
 
         Returns
         -------
         Prediction
             ``mean``, and ``lower`` and ``upper`` of shape
-            ``(len(levels), rows)``, or None without levels.
+            ``(len(levels), rows)``, or None without levels. With a time
+            layer the rows are each scenario's periods, scenario after
+            scenario, labelled by ``scenario`` and ``period``, and
+            ``origin`` is ``state.origin``.
 
         Raises
         ------
@@ -505,11 +534,17 @@ class Model:
             outside a chain's domain, columns of different lengths (naming
             the series and the row's position); `levels` given to a model
             without uncertainty, or a level outside (0, 1) or repeated; a
-            result that is not finite.
+            result that is not finite. With a time layer also a scenario
+            without periods, a frame whose periods are not the consecutive
+            periods after the origin, levels before the origin too few for
+            a chain and lag, and `history` that disagrees with the anchor,
+            naming the scenario, series and period (`InputError.series`,
+            `InputError.period`).
         UnsupportedError
             A model with AR errors (0.2).
         TypeError
-            When `data` is neither a DataFrame nor a mapping.
+            When `data` is neither a DataFrame nor a mapping (with a time
+            layer, a mapping of scenario names to either).
         ValueError
             When `what` is neither ``"mean"`` nor ``"link"``.
 
@@ -525,7 +560,7 @@ class Model:
         >>> m.predict({"tenure": [12, 24]}).mean.round(4)
         array([0.1783, 0.1261])
         """
-        return _predict.predict(self, data, levels=levels, what=what)
+        return _predict.predict(self, data, levels=levels, history=history, what=what)
 
     def to_dict(self) -> dict[str, Any]:
         """The model's entry as plain JSON values, in the order `save` writes it."""
