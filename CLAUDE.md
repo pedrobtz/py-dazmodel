@@ -211,8 +211,9 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `tests/test_schema.py` fails until it has it.
 - `src/dazmodel/_json.py`: strict parsing (`read`, `parse`), `plain`
   (the same rules for Python objects) and `dumps`.
-  `src/dazmodel/_limits.py`: the four limits of §7.3 and the
-  covariance's symmetry tolerance (§5.3).
+  `src/dazmodel/_limits.py`: the limits of §7.3 (size, which `save`
+  keeps to too, depth, models, draws, `set.by` columns, the values a
+  simulated check draws) and the tolerances (§5.3, §8.6, §10.1).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`,
   `_id_problems`, `_symmetry_problems`, `_correction_problems`), then
