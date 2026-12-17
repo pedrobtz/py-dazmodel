@@ -20,7 +20,7 @@ import numpy as np
 from dazmodel import _periods
 from dazmodel._errors import InputError
 
-__all__ = ["Scenario", "columns", "history", "is_frame", "scenarios", "values"]
+__all__ = ["Scenario", "columns", "frame_periods", "history", "is_frame", "scenarios", "values"]
 
 #: History and ``state.anchor`` agree where both give a level: to this relative difference.
 AGREEMENT = 1e-12
@@ -119,7 +119,7 @@ def _text(label: Any) -> str:
     return text
 
 
-def _frame_periods(index: Any, frequency: str, first: int, what: str) -> list[str]:
+def frame_periods(index: Any, frequency: str, first: int, what: str) -> list[str]:
     """The labels of a frame's index, which must be consecutive periods from `first`."""
     labels = [_text(p) for p in index]
     for i, label in enumerate(labels):
@@ -190,7 +190,7 @@ def scenarios(data: Any, names: Iterable[str], frequency: str, origin: int) -> l
                 f"scenario {name!r}: {err}", series=err.series, period=err.period
             ) from None
         if index is not None:
-            labels = _frame_periods(index, frequency, origin + 1, f"scenario {name!r}")
+            labels = frame_periods(index, frequency, origin + 1, f"scenario {name!r}")
         else:
             labels = _periods.labels(origin + 1, n, frequency)
         if n == 0:
@@ -230,7 +230,7 @@ def history(data: Any, names: Iterable[str], frequency: str, origin: int) -> dic
     found, n, index = columns(data, wanted)
     if n:
         first = _periods.ordinal(_text(index[0]), frequency)
-        labels = _frame_periods(index, frequency, origin if first is None else first, "the history")
+        labels = frame_periods(index, frequency, origin if first is None else first, "the history")
         if first + n - 1 != origin:
             raise InputError(
                 f"the history ends at {labels[-1]}; it gives the levels up to the origin, "
