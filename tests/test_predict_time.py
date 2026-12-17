@@ -16,6 +16,7 @@ The `core` tests work the inputs, refusals and labels out by hand.
 
 import math
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -524,6 +525,22 @@ def test_a_non_finite_driver_is_refused_naming_series_and_period():
         _model().predict({"base": path})
 
     assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("levels", [None, ()], ids=["intervals", "mean"])
+def test_an_overflowing_path_raises_only_the_input_error_14(levels):
+    """NumPy's overflow RuntimeWarning does not escape before the InputError (#14)."""
+    model = _model()
+    spec = model.spec | {"terms": [t | {"estimate": 1e300} for t in model.spec["terms"]]}
+    model = Model("m", spec, model.state)
+    path = {"unemployment": [4.2, 1e10, 4.5], "hpi": [186.0, 187.0, 188.0]}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(InputError, match=r"^scenario 'base': .*not finite") as caught:
+            model.predict({"base": path}, levels=levels)
+    assert caught.value.period == "2026Q2"
 
 
 @pytest.mark.core

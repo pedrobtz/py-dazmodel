@@ -16,6 +16,7 @@ mapping of arrays with pandas made unimportable.
 import json
 import math
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -460,6 +461,27 @@ def test_a_mean_that_overflows_is_refused_at_its_row():
 
     with pytest.raises(InputError, match="position 1"):
         model.predict({"x1": [1.0, 800.0]})
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("model", "data", "words"),
+    [
+        # x @ estimates overflows in the matmul
+        (Model("m", _spec(TERMS[:2], [0.0, 1e300])), {"x1": [1.0, 1e10]}, "linear predictor"),
+        # x'Σx overflows in the product with the covariance
+        (_uncertain(matrix=[[1e300, 0.0], [0.0, 1e300]]), {"x1": [1.0, 1e10]}, "bound"),
+        # the predictor plus the interval's half width overflows
+        (_uncertain(matrix=[[0.0, 0.0], [0.0, 1e-300]]), {"x1": [1.0, 1.7e308]}, "bound"),
+    ],
+    ids=["predictor", "variance", "bound"],
+)
+def test_an_overflow_raises_only_the_input_error_14(model, data, words):
+    """NumPy's overflow RuntimeWarning does not escape before the InputError (#14)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(InputError, match=f"{words}.*position 1"):
+            model.predict(data, levels=0.95 if "uncertainty" in model.spec else None)
 
 
 @pytest.mark.core
