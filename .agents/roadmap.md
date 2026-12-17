@@ -58,7 +58,7 @@ checks something the stage introduces and later stages build on.
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | [#23](https://github.com/pedrobtz/py-dazmodel/pull/23) | 2026-12-17 |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | [#24](https://github.com/pedrobtz/py-dazmodel/pull/24) | 2026-12-17 |
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | [#25](https://github.com/pedrobtz/py-dazmodel/pull/25) | 2026-12-17 |
-| 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | |
+| 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | 2026-12-17 |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | | |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | | |
@@ -576,6 +576,21 @@ pipelines, with scalers folded into the coefficients.
 - The quick profile is green.
 
 **Design.** [§10.1](design.md#101-adapters), [§4](design.md#4-scope-the-linear-family).
+
+**Recorded at implementation (2026-12-17).** The choices the stage
+needed are settled in design §10.1: the attribute names checked against
+scikit-learn 1.10.0 and 1.4.2 (none differed), recognition by public
+package and class name, the fold and its check against `predict` at the
+origin and each unit column (with or without `data`), `features` as a
+list of names or a mapping like `from_statsmodels`'s `terms`, `target`
+defaulting to `name`, a trend needing its `start`, and `data` taken as
+the rows the estimator was fitted on, since scikit-learn keeps no design
+or target. "A float32 fit" reads as one whose `coef_`, `intercept_` or
+scalers are not float64; a solver that upcasts a float32 input (lbfgs in
+1.4) gives a float64 fit, which is exported. Besides the tests above, a
+time-series export is compared with `dazflow`'s projection of the same
+fit, and `core` tests fold and refuse estimators made of classes named
+like scikit-learn's, straddling the parity tolerance on both paths.
 
 ## Stage 9 — Conformance cases and command line
 

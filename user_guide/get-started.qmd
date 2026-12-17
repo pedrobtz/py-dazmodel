@@ -74,6 +74,8 @@ ols = dm.from_statsmodels(
         "hpi_g4_l2": {"series": "hpi", "chain": ["growth(lag=4)"], "lag": 2},
     },
 )
+# clf: a scikit-learn LogisticRegression (or a Pipeline of scalers and it)
+# fitted on a frame of drivers; its scalers are folded into the coefficients
 clf_model = dm.from_sklearn(clf, name="churn")   # no intervals: no covariance
 dm.ModelSet([ols, clf_model]).save("models.json")
 ```
