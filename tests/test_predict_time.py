@@ -520,7 +520,7 @@ def test_a_missing_driver_is_refused_naming_scenario_and_series():
 def test_a_non_finite_driver_is_refused_naming_series_and_period():
     path = {"unemployment": [4.2, math.nan, 4.5], "hpi": [186.0, 187.0, 188.0]}
 
-    with pytest.raises(InputError, match="not finite") as caught:
+    with pytest.raises(InputError, match=r"^scenario 'base': .*not finite") as caught:
         _model().predict({"base": path})
 
     assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
