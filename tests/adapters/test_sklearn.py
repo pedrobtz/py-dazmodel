@@ -376,6 +376,69 @@ def test_features_that_do_not_name_the_columns_are_refused(features, error, matc
     assert match in text
 
 
+def _pipeline_on_a_frame(steps: str):
+    """A pipeline fitted on a frame of columns a and b, whose first step does not hold the names."""
+    import pandas as pd
+    from sklearn.linear_model import LinearRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    rng = np.random.default_rng(44)
+    X = pd.DataFrame({"a": rng.normal(0, 1, 60), "b": rng.normal(5, 2, 60)})
+    y = 1.0 + 2.0 * X["a"] - 3.0 * X["b"] + rng.normal(0, 0.1, 60)
+    chosen = {
+        "passthrough-first": [("p", "passthrough"), ("m", LinearRegression())],
+        "none-first": [("p", None), ("s", StandardScaler()), ("m", LinearRegression())],
+        "scaler-first": [("s", StandardScaler()), ("p", "passthrough"), ("m", LinearRegression())],
+    }[steps]
+    return Pipeline(chosen).fit(X, y), X
+
+
+PIPELINES = ["passthrough-first", "none-first", "scaler-first"]
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize("steps", PIPELINES)
+def test_a_pipelines_names_are_read_from_its_first_step_that_is_not_passthrough_issue_44(steps):
+    pipe, X = _pipeline_on_a_frame(steps)
+    new = X.iloc[:5] * 1.5
+
+    model = dm.from_sklearn(pipe, target="y")
+
+    assert [t["name"] for t in model.spec["terms"]] == ["const", "a", "b"]
+    _close(model.predict(new).mean, pipe.predict(new))
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize("with_data", [False, True], ids=["alone", "with-data"])
+@pytest.mark.parametrize("steps", PIPELINES)
+def test_a_swapped_features_list_is_refused_whatever_the_first_step_issue_44(steps, with_data):
+    pipe, X = _pipeline_on_a_frame(steps)
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(pipe, target="y", features=["b", "a"], data=X if with_data else None)
+
+    assert caught.value.problems == (
+        ("/spec/terms", "features names column 0 'b', which scikit-learn's feature_names_in_ "
+                        "calls 'a'"),
+    )  # fmt: skip
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+def test_a_pipeline_fitted_on_an_array_still_needs_features_issue_44():
+    from sklearn.linear_model import LinearRegression
+    from sklearn.pipeline import Pipeline
+
+    pipe, X = _pipeline_on_a_frame("passthrough-first")
+    on_array = Pipeline([("p", "passthrough"), ("m", LinearRegression())])
+    on_array.fit(X.to_numpy(), pipe.predict(X))
+
+    with pytest.raises(ValidationError, match="fitted on an array, which names none of its 2"):
+        dm.from_sklearn(on_array, target="y")
+    model = dm.from_sklearn(on_array, target="y", features=["a", "b"])
+    _close(model.predict(X).mean, on_array.predict(X.to_numpy()))
+
+
 @pytest.mark.oracle("scikit-learn", "pandas")
 def test_an_array_fit_with_a_mapping_of_the_wrong_length_is_refused():
     est, train, _new = _fit("Ridge")
@@ -910,6 +973,22 @@ def test_a_scaler_in_a_pipeline_is_folded_by_its_class_package_and_name():
     assert [t["estimate"] for t in model.spec["terms"]] == [4.0, 0.5, -2.0]
     assert model.to_dict()["fit"]["pipeline"] == ["StandardScaler", "Ridge"]
     np.testing.assert_array_equal(model.predict({"a": [5.0], "b": [3.0]}).mean, predict([[5.0, 3.0]]))  # fmt: skip
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("first", ["passthrough", None])
+def test_a_pipelines_names_come_from_its_first_step_that_is_not_passthrough_issue_44(first):
+    names = np.array(["a", "b"], dtype=object)
+    ridge = _fake_ridge([2.0, -1.0], 0.5, feature_names_in_=names)
+    # A Pipeline delegates feature_names_in_ to its first step, here one that has none.
+    pipe = _fake("sklearn.pipeline", "Pipeline", steps=[("p", first), ("r", ridge)],
+                 predict=ridge.predict)  # fmt: skip
+
+    model = dm.from_sklearn(pipe, target="y")
+
+    assert [t["name"] for t in model.spec["terms"]] == ["const", "a", "b"]
+    with pytest.raises(ValidationError, match="column 0 'b', which scikit-learn's feature_names"):
+        dm.from_sklearn(pipe, target="y", features=["b", "a"])
 
 
 @pytest.mark.core

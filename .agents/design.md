@@ -1501,6 +1501,14 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   `ValidationError` at `/spec/target`. Reason: §9's
   `dm.from_sklearn(clf, name="churn")` stays valid, and no argument is
   added to §10.1's signature.
+  Settled 2026-12-17 (Stage 15, review, #44): a `Pipeline`'s
+  `feature_names_in_` are those of its first step that is not
+  `"passthrough"` or `None` (a scaler, else the final estimator): that
+  step saw the caller's columns. scikit-learn delegates the attribute to
+  the first step, which has none when it is a passthrough, so a pipeline
+  fitted on a frame read as one fitted on an array and a swapped
+  `features` list exported unchecked. A later step is not asked, since it
+  saw what the earlier ones gave it.
 - **With `data`.** The design is rebuilt from `data` alone: its rows are
   all of `data`'s (with a time layer, its periods from the first one
   every chain, lag and the target chain can read), which is why `data`
