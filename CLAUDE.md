@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 7): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 8): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -54,8 +54,11 @@ prefix, `default`, `predict`, `select`, `add`, `table`, the set id and
 extraction citing it, and `checks` rescored on every way in;
 `from_statsmodels` (OLS, WLS, GLS, GLM, Logit, Poisson), with the parity
 refusal, `inputs.range`, a check and, from a frame indexed by period, a
-time layer and `state`. No scikit-learn adapter or command line yet; the
-roadmap in `.agents/roadmap.md` takes it to v0.1.0.
+time layer and `state`; `from_sklearn` (the linear estimators of §4,
+binary LogisticRegression, PoissonRegressor, pipelines with affine
+scalers folded in), checked against `predict`. No command line or
+conformance cases yet; the roadmap in `.agents/roadmap.md` takes it to
+v0.1.0.
 
 ## Versions and dependents
 
@@ -159,8 +162,14 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   every adapter shares (`_export.py`: `columns` and `target_of` read
   `terms` and `target`, `export` rebuilds the design from `data` and
   checks it to `_limits.PARITY`, builds the time layer, `state`,
-  `inputs.range` and the check). Stage 8's `from_sklearn` builds a
-  `Fitted` and calls `export`.
+  `inputs.range` and the check), and `from_sklearn` (`_sklearn.py`:
+  recognition by public package and class name, `SUPPORTED` and
+  `SCALERS`, the fold of the scalers, `_probe`, the check of the folded
+  coefficients against `predict` at the origin and each unit column).
+  scikit-learn keeps no design or target, so its `Fitted` has
+  `exog=None` and a `predict` function, and `export` rebuilds the design
+  from `data` alone (all its rows, from the first period its chains read)
+  and compares `predict` there.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -231,7 +240,15 @@ time-series export with `dazflow`'s projection of the same fit; it holds
 the refusals (class, family and link, offset, covariance type, mapping,
 target, parity at 1e-10 straddled, data) and two `core` tests: the
 adapters import without statsmodels, and a results object made of
-classes named like statsmodels' exports. A module with
+classes named like statsmodels' exports.
+`tests/adapters/test_sklearn.py` compares every estimator with its
+`predict` (`predict_proba[:, 1]`) on new data to 1e-10, every scaler
+folded into a pipeline with the pipeline's `predict` to 1e-12, and a
+time-series export with `dazflow`'s projection scored by `predict`; it
+holds the refusals (class, pipeline step, multiclass, several targets,
+float32, features, target, trend start) and `core` tests on estimators
+made of classes named like scikit-learn's (recognition, the fold, both
+parity paths straddled at 1e-10). A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract

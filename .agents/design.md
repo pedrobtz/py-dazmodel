@@ -23,8 +23,8 @@ into `spec` and `state`, deterministic corrections, and one loading class.
   §5.1.1 (canonical form, D16), §5.3 (`ModelRecord`, D36), §6
   (transforms, D27), §7.7 (forecast, D41), `transforms/_builtin.py`,
   `models/_design.py`, `steps/forecast.py`. Claims about statsmodels
-  were checked against 0.15.0; scikit-learn attribute names are to be
-  checked when the adapter is built.
+  were checked against 0.15.0; scikit-learn attribute names were checked
+  against 1.10.0 and 1.4.2 when the adapter was built (2026-12-17, §10.1).
 
 ## 1. What dazmodel is
 
@@ -1158,6 +1158,86 @@ the time layer, ranges and checks.
   used (or fewer); with one, a single scenario holding each driver at its
   origin level for four periods. Its `mean` is `Model.predict`'s, exact.
 
+Settled 2026-12-17 (Stage 8), `from_sklearn`, exported as
+`dm.from_sklearn` and from `dazmodel.adapters`, which imports without
+scikit-learn. It builds a `Fitted` with no design, target or fitted
+values (scikit-learn keeps none of them) and a `predict` function, and
+`export` follows the rules above with the differences below.
+
+- **Attribute names, checked against scikit-learn 1.10.0 and 1.4.2.** The
+  table's `coef_`, `intercept_`, `feature_names_in_` and `classes_` are
+  right; the adapter also reads a CV estimator's `alpha_` and
+  `l1_ratio_`, `fit_intercept`,
+  `get_params(deep=False)`, `Pipeline.steps`, and the scalers' `mean_`,
+  `scale_` (`with_mean`, `with_std`), `center_`, `scale_`
+  (`with_centering`, `with_scaling`), MaxAbsScaler's `scale_` and
+  MinMaxScaler's `scale_`, `min_` and `clip`. Nothing differed.
+- **Recognition.** The class's public package and name exactly, whatever
+  private module defines it (`sklearn.linear_model._ridge.Ridge`):
+  LinearRegression, Ridge, RidgeCV, Lasso, LassoCV, ElasticNet,
+  ElasticNetCV, LogisticRegression (logit link) and PoissonRegressor (log
+  link) in `sklearn.linear_model`, alone or last in a `sklearn.pipeline`
+  `Pipeline` whose other steps are StandardScaler, MinMaxScaler,
+  MaxAbsScaler or RobustScaler (`sklearn.preprocessing`), `"passthrough"`
+  or None. Anything else is an `UnsupportedError` naming the supported
+  classes (LogisticRegressionCV too: not on the §4 list), or naming the
+  pipeline step and the scalers; so is a MinMaxScaler with `clip=True`,
+  which is not affine. Reason: the module paths are private and move
+  between releases; the names are the public API.
+- **Refused:** a LogisticRegression of more than two classes (multinomial
+  logit is later, §4), naming the count; a `coef_` of several targets (a
+  y of one column, `(1, p)`, is one target); an unfitted estimator or
+  scaler; and **a fit in float32**: any of `coef_`, `intercept_` or a
+  scaler's arrays not float64 is an `UnsupportedError` naming the dtype.
+  A solver that upcasts (lbfgs in 1.4) gives float64 coefficients, which
+  are exported and checked as any others.
+- **The fold (D14).** Each scaler is x ↦ a·x + m per column; composed
+  in order and folded, the slopes are `coef_`·a and the intercept
+  `intercept_` + `coef_`·m. `intercept_` becomes the term `const`, first,
+  unless `fit_intercept` is false and the folded intercept is 0; a
+  feature named `const` next to it is refused. Then **the coefficients
+  are always checked** (with or without `data`) against scikit-learn's
+  own `predict` (`predict_proba[:, 1]` for LogisticRegression, the
+  probability of `classes_[1]`) at the origin and at each unit column,
+  to `_limits.PARITY`, else a `ValidationError` at `/spec/terms` naming
+  the probe row. Reason: without `data` nothing else would catch a fold
+  that does not reproduce the pipeline; an affine map agrees everywhere
+  once it agrees at those p + 1 points.
+- **Names, `features` and target.** The columns are `feature_names_in_`;
+  a fit on an array has none, and is refused without `features`.
+  `features` is a list of the columns' names (each a series of its own
+  name, equal to `feature_names_in_` when there is one), or a mapping:
+  with `feature_names_in_` it maps some columns to terms exactly as
+  `from_statsmodels`'s `terms` does; without, its keys name every column
+  in order. A trend needs its `start`, refused at
+  `/spec/terms/<j>/start` without one, as there is no fitted column to
+  find it from. scikit-learn keeps no target name, so `target` defaults
+  to `name` (as `name` defaults to the target); with neither, a
+  `ValidationError` at `/spec/target`. Reason: §9's
+  `dm.from_sklearn(clf, name="churn")` stays valid, and no argument is
+  added to §10.1's signature.
+- **With `data`.** The design is rebuilt from `data` alone: its rows are
+  all of `data`'s (with a time layer, its periods from the first one
+  every chain, lag and the target chain can read), which is why `data`
+  must be the frame the estimator was fitted on. The parity refusal
+  compares `est.predict` on that design with the coefficients' (at
+  `/spec/terms`), since there is no fitted design or target to compare
+  columns with; a wrong mapping the estimator cannot reveal is the
+  caller's. The target's column is read only with a time layer, for the
+  gap at the origin and the smearing residuals (refused as an
+  `InputError` naming it when absent). `fit.sample` is written only with
+  `data` (`n`; `start` and `end` with a time layer).
+- **No intervals.** `uncertainty` is `null`, so a target chain whose
+  correction integrates over the standard error (`closed_form`,
+  `quadrature`, `simulation`: logit, a lagged nonlinear chain, `growth`)
+  is refused by the reader (§5.3); linear chains, `log` and `boxcox`
+  (smearing) are exported.
+- **`fit`** holds `estimator` (`sklearn.Ridge`, the final estimator),
+  `library` (`scikit-learn 1.10.0`, from the loaded module), `params`
+  (the JSON scalars of `get_params(deep=False)`, and a CV estimator's
+  `alpha_` and `l1_ratio_`), `classes` for LogisticRegression and
+  `pipeline` (the steps' class names) for a pipeline.
+
 ### 10.2 dazsubset
 
 `dazsubset` (RFC 0089) writes a file of its finalists with
@@ -1305,6 +1385,20 @@ with `use_t` both ways, Poisson; Logit; Poisson) with and without
 the same fit: `Design` builds the fitted and the future design,
 `get_prediction` scores the future one, `adjustment` anchors it with the
 fit's last residual and `back_transform` takes it to the target's levels.
+
+Settled 2026-12-17 (Stage 8): the scikit-learn adapter's oracle is the
+estimator itself on new data, `predict` and LogisticRegression's
+`predict_proba[:, 1]`, to 1e-10 for the nine estimators alone, with and
+without `data`, and to 1e-12 for every scaler (and a chain of them)
+folded in front of five of them (D14); the folded coefficients equal
+those of the same estimator fitted on the unscaled columns. A
+time-series export is compared with `dazflow`'s projection of the same
+fit, the future design scored by the estimator's `predict`. scikit-learn
+is an oracle from 1.4.2; Stage 8 checked its attribute names on 1.10.0
+and 1.4.2. From 1.4 to at least 1.7 (not 1.10) its lbfgs solvers pass
+`iprint` to scipy, which scipy 1.17 deprecates, so the adapter tests
+ignore that one warning, raised inside the oracle's fit; raising the
+floor to dodge it would drop the oldest releases from the comparison.
 
 ## 13. New features
 

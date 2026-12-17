@@ -3,6 +3,9 @@
 An adapter reads what its library knows into a `Fitted` (the coefficients
 and their columns, the design matrix and target it was fitted on, the
 library's fitted values, the link and the uncertainty) and calls `export`.
+A library that keeps neither its design nor its target (scikit-learn) gives
+instead a function that predicts from a design, and `export` rebuilds the
+design from `data` and checks the coefficients against that function.
 `export` does the rest, the same for every library:
 
 - `terms` maps each column of the fitted design to a term (`columns`): a
@@ -21,7 +24,7 @@ reads one (`dazmodel._inputs`).
 
 import importlib.metadata
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,12 +82,13 @@ class Fitted:
     estimates
         The coefficients, one per column.
     exog
-        The fitted design, one row per observation and one column per term.
+        The fitted design, one row per observation and one column per term,
+        or None when the library does not keep it (then `predict` is given).
     endog
-        The target as it was fitted, one value per row.
+        The target as it was fitted, one value per row, or None.
     fitted
         The library's fitted values on the mean scale (g⁻¹ of the linear
-        predictor), one per row.
+        predictor), one per row, or None with `exog`.
     fitted_name
         What the library calls them, for messages (``fittedvalues``).
     link
@@ -97,9 +101,17 @@ class Fitted:
     rows
         The fit's row labels (a frame's index), or None.
     statistics
-        Numbers for the top of ``fit`` (``r2``, ``aic``).
+        Entries for the top of ``fit``: fit statistics (``r2``, ``aic``),
+        a classifier's ``classes``, a pipeline's steps.
     params
         ``fit.params``, or None.
+    predict
+        Without `exog`: the library's predictions on the mean scale from a
+        design (one column per term, in `columns` order), compared with
+        the coefficients' on the design `data` rebuilds.
+    constant
+        The column that is the library's intercept, which is the constant
+        whatever its values (scikit-learn's ``intercept_``), or None.
     """
 
     library: str
@@ -107,9 +119,9 @@ class Fitted:
     estimator: str
     columns: tuple[str, ...]
     estimates: np.ndarray
-    exog: np.ndarray
-    endog: np.ndarray
-    fitted: np.ndarray
+    exog: np.ndarray | None
+    endog: np.ndarray | None
+    fitted: np.ndarray | None
     fitted_name: str
     link: str
     uncertainty: dict | None
@@ -117,6 +129,8 @@ class Fitted:
     rows: Any = None
     statistics: dict = field(default_factory=dict)
     params: dict | None = None
+    predict: Callable[[np.ndarray], np.ndarray] | None = None
+    constant: str | None = None
 
 
 # --- terms and target -------------------------------------------------------------------------
@@ -260,8 +274,9 @@ def _column(name: str, given: Any, pointer: str) -> Column:
 def columns(terms: Any, fitted: Fitted) -> list[Column]:
     """Each column of the fitted design as a term, `terms` mapping some of them.
 
-    A column `terms` leaves out is the constant when every fitted value of it
-    is 1, and otherwise a series of its own name, with no chain and no lag.
+    A column `terms` leaves out is the constant when it is the library's
+    intercept or every fitted value of it is 1, and otherwise a series of its
+    own name, with no chain and no lag. The intercept cannot be mapped.
 
     Raises
     ------
@@ -291,8 +306,15 @@ def columns(terms: Any, fitted: Fitted) -> list[Column]:
     problems: list[tuple[str, str]] = []
     for j, name in enumerate(fitted.columns):
         pointer = f"/spec/terms/{j}"
+        if name == fitted.constant:
+            if name in terms:
+                problems.append(
+                    (pointer, f"column {name!r} is {fitted.library}'s intercept, the constant")
+                )
+            out.append(Column(name, "const"))
+            continue
         if name not in terms:
-            ones = bool(np.all(fitted.exog[:, j] == 1.0))
+            ones = fitted.exog is not None and bool(np.all(fitted.exog[:, j] == 1.0))
             out.append(Column(name, "const") if ones else Column(name, "series", series=name))
             continue
         try:
@@ -393,7 +415,12 @@ class _Data:
         return self.labels[i] if self.labels is not None else f"row {i}"
 
 
-def _read(data: Any, names: Sequence[str], target: str) -> _Data:
+def _read(data: Any, names: Sequence[str], target: str, *, always: bool = True) -> _Data:
+    """The columns `names` of `data`, and the target's when data has it.
+
+    With `always` false the target is read only with a time layer, whose gap
+    and smearing need it: a library that keeps no target compares none.
+    """
     frame = _inputs.is_frame(data)
     if not frame and not isinstance(data, Mapping):
         raise TypeError(
@@ -401,9 +428,10 @@ def _read(data: Any, names: Sequence[str], target: str) -> _Data:
             f"period for a time-series model) or a mapping of columns, not a {type(data).__name__}"
         )
     present = data.columns if frame else data
-    wanted = [*names, target] if target in present else list(names)
+    frequency = _frequency(data.index) if frame else None
+    read_target = target in present and (always or frequency is not None)
+    wanted = [*names, target] if read_target else list(names)
     found, n, index = _inputs.columns(data, wanted)
-    frequency = _frequency(index) if frame else None
     labels = first = None
     if frequency is not None:
         start = _periods.ordinal(_inputs._text(index[0]), frequency)
@@ -412,13 +440,27 @@ def _read(data: Any, names: Sequence[str], target: str) -> _Data:
     return _Data(found, n, index, frequency, labels, first)
 
 
-def _positions(fitted: Fitted, data: _Data) -> np.ndarray:
+def _positions(fitted: Fitted, data: _Data, need: int) -> np.ndarray:
     """The row of `data` each row of the fitted design came from, in the design's order.
 
     By the fit's row labels when it has them: periods with a time layer, a
     frame's index labels without one. Otherwise by position: with a time
     layer the fit is data's last periods, without one data has its rows.
+    A library that keeps no design was fitted on all of data's rows, from
+    the first period where every chain and lag (`need` levels) can be read.
     """
+    if fitted.exog is None:
+        if data.frequency is None:
+            if data.n == 0:
+                raise InputError("data has no rows: give the rows the model was fitted on")
+            return np.arange(data.n)
+        if data.n <= need:
+            raise InputError(
+                f"data has {data.n} periods and the chains and lags read {need} levels before "
+                "the first period fitted: give the periods the model was fitted on and the "
+                "levels before them"
+            )
+        return np.arange(need, data.n)
     nobs = fitted.exog.shape[0]
     rows = None if fitted.rows is None else list(fitted.rows)
     if data.frequency is not None:
@@ -489,8 +531,8 @@ def _through(chain: Chain, levels: np.ndarray, data: _Data, pos: np.ndarray, *, 
 
 
 def _rebuilt(cols: list[Column], fitted: Fitted, data: _Data, pos: np.ndarray) -> np.ndarray:
-    """The fitted design rebuilt from `data`, each column compared with the library's."""
-    x = np.empty(fitted.exog.shape)
+    """The fitted design rebuilt from `data`, each column compared with the library's (if kept)."""
+    x = np.empty((pos.size, len(cols)))
     first = int(pos.min())
     for j, c in enumerate(cols):
         pointer = f"/spec/terms/{j}"
@@ -516,6 +558,8 @@ def _rebuilt(cols: list[Column], fitted: Fitted, data: _Data, pos: np.ndarray) -
                     ]
                 )
             x[:, j] = values
+        if fitted.exog is None:
+            continue
         k = _first_differing(x[:, j], fitted.exog[:, j])
         if k is not None:
             raise ValidationError(
@@ -532,11 +576,15 @@ def _rebuilt(cols: list[Column], fitted: Fitted, data: _Data, pos: np.ndarray) -
     return x
 
 
-def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) -> None:
-    """The target's column, through its chain, is what the library fitted (when data has it)."""
+def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) -> np.ndarray | None:
+    """The target's column through its chain (when data has it), checked with what was fitted.
+
+    Returns the observed target at each row of `pos`, or None when data has
+    no target column. A library that keeps no target has nothing to compare.
+    """
     levels = data.columns.get(goal.series)
     if levels is None:
-        return
+        return None
     y = _through(goal.chain, levels, data, pos, lag=0, series=goal.series)
     through = f" through {str(goal.chain)!r}" if goal.chain else ""
     if y is None:
@@ -549,6 +597,8 @@ def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) ->
                 )
             ]
         )
+    if fitted.endog is None:
+        return y
     k = _first_differing(y, fitted.endog)
     if k is not None:
         raise ValidationError(
@@ -562,6 +612,7 @@ def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) ->
                 )
             ]
         )
+    return y
 
 
 def _link_scale(link: str, y: float) -> float:
@@ -624,24 +675,32 @@ def _version() -> str:
 def export(
     fitted: Fitted, *, name: Any = None, target: Any = None, terms: Any = None, data: Any = None
 ) -> Model:
-    """The model of design §10.1 from what an adapter read; see `from_statsmodels`."""
+    """The model of design §10.1 from what an adapter read; see `from_statsmodels`.
+
+    Without `fitted.exog` (a library that keeps no design), the design is
+    rebuilt from `data` alone, its rows all of data's (from the first period
+    every chain and lag can read, with a time layer), and `fitted.predict`
+    on it gives the fitted values the coefficients must reproduce.
+    """
     goal = target_of(target, fitted)
     cols = columns(terms, fitted)
     if name is None:
         name = goal.series
     drivers = list(dict.fromkeys(c.series for c in cols if c.type == "series"))
-    raw = None if data is None else _read(data, drivers, goal.series)
+    raw = (
+        None if data is None else _read(data, drivers, goal.series, always=fitted.endog is not None)
+    )
     time = raw is not None and raw.frequency is not None
     if not time:
         _refuse_history(cols, goal, data)
 
-    nobs = fitted.exog.shape[0]
     fit: dict[str, Any] = {
         "estimator": fitted.estimator,
         "library": fitted.library + (f" {fitted.version}" if fitted.version else ""),
-        "sample": {"n": nobs},
-        **fitted.statistics,
     }
+    if fitted.exog is not None:
+        fit["sample"] = {"n": fitted.exog.shape[0]}
+    fit.update(fitted.statistics)
     if fitted.params is not None:
         fit["params"] = fitted.params
     provenance = {"producer": f"dazmodel {_version()}"}
@@ -662,14 +721,21 @@ def export(
     if raw is None:
         return Model(name, spec_of(cols), fit=fit, provenance=provenance)
 
-    pos = _positions(fitted, raw)
+    reads = max([c.need for c in cols] + [goal.chain.consumed]) if time else 0
+    pos = _positions(fitted, raw, reads)
     first, last = int(pos.min()), int(pos.max())
+    nobs = int(pos.size)
     if time:
         cols = [_with_start(c, j, fitted, raw, pos) for j, c in enumerate(cols)]
     x = _rebuilt(cols, fitted, raw, pos)
-    _check_target(goal, fitted, raw, pos)
+    observed = _check_target(goal, fitted, raw, pos)
+    if fitted.endog is not None:
+        observed = fitted.endog
     mean = _inverse_link(fitted.link, x @ fitted.estimates)
-    k = _first_differing(mean, fitted.fitted)
+    theirs = fitted.fitted
+    if theirs is None:
+        theirs = np.asarray(fitted.predict(x), dtype=np.float64)
+    k = _first_differing(mean, theirs)
     if k is not None:
         raise ValidationError(
             [
@@ -677,10 +743,11 @@ def export(
                     "/spec/terms",
                     f"the fitted values rebuilt from data are {float(mean[k])!r} at "
                     f"{raw.where(int(pos[k]))}, where {fitted.library}'s {fitted.fitted_name} "
-                    f"are {float(fitted.fitted[k])!r}",
+                    f"are {float(theirs[k])!r}",
                 )
             ]
         )
+    fit["sample"] = {"n": nobs}
 
     need = {s: max(c.need for c in cols if c.series == s) for s in drivers}
     inputs: dict[str, Any] = {}
@@ -700,9 +767,15 @@ def export(
 
     frequency = raw.frequency
     origin = raw.labels[last]
+    if observed is None:
+        raise InputError(
+            f"the data has no column {goal.series!r}, the target, whose value at the origin "
+            f"{origin} the gap is taken from",
+            series=goal.series,
+        )
     at = int(np.argmax(pos))
-    eta = fitted.exog @ fitted.estimates
-    gap = _link_scale(fitted.link, float(fitted.endog[at])) - float(eta[at])
+    eta = (fitted.exog if fitted.exog is not None else x) @ fitted.estimates
+    gap = _link_scale(fitted.link, float(observed[at])) - float(eta[at])
     if not math.isfinite(gap):
         raise ValidationError(
             [
@@ -710,7 +783,7 @@ def export(
                     "/state/gap",
                     f"the gap at the origin {origin} is the observed target minus the fitted "
                     f"value on the {fitted.link} link's scale, and the observed "
-                    f"{goal.series!r} there is {float(fitted.endog[at])!r}, which has none",
+                    f"{goal.series!r} there is {float(observed[at])!r}, which has none",
                 )
             ]
         )
@@ -722,7 +795,7 @@ def export(
     }
     kind = _corrections.smearing_kind(goal.chain)
     if kind is not None:
-        residuals = fitted.endog - eta  # the fit's model-scale residuals
+        residuals = observed - eta  # the fit's model-scale residuals
         time_layer["smearing"] = (
             {"factor": float(np.mean(np.exp(residuals)))}
             if kind == "factor"
@@ -757,6 +830,16 @@ def _with_start(c: Column, j: int, fitted: Fitted, data: _Data, pos: np.ndarray)
     if c.type != "trend":
         return c
     pointer = f"/spec/terms/{j}"
+    if c.start is None and fitted.exog is None:
+        raise ValidationError(
+            [
+                (
+                    f"{pointer}/start",
+                    f"column {c.name!r} is a trend, and {fitted.library} keeps no design to "
+                    "find the period where it counts 1: give it as the trend's start",
+                )
+            ]
+        )
     if c.start is not None:
         if _periods.ordinal(c.start, data.frequency) is None:
             raise ValidationError(

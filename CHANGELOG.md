@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `dm.from_sklearn(est, *, name=None, target=None, features=None,
+  data=None)` exports scikit-learn's LinearRegression, Ridge, RidgeCV,
+  Lasso, LassoCV, ElasticNet, ElasticNetCV, binary LogisticRegression
+  (the probability of `classes_[1]`) and PoissonRegressor, alone or last
+  in a `Pipeline` after StandardScaler, MinMaxScaler, MaxAbsScaler or
+  RobustScaler, which are folded into the coefficients. It is recognised
+  by class without importing scikit-learn, has no intervals
+  (`uncertainty: null`), and refuses to export unless the coefficients
+  reproduce the estimator's `predict` (`predict_proba`) to 1e-10.
+  `features` names the columns of a fit on an array, or maps columns to
+  their series, chain and lag; `target` defaults to `name`. With `data`,
+  the frame it was fitted on, it writes `inputs.range`, `fit.sample` and
+  one check, and a frame indexed by period gives a time-series model.
+  Multiclass LogisticRegression, other pipeline steps, several targets
+  and float32 fits are refused with `UnsupportedError`.
+
 - `dm.from_statsmodels(res, *, name=None, target=None, terms=None,
   data=None)` exports the results of statsmodels' OLS, WLS, GLS, GLM
   (Gaussian with identity, Binomial with logit, Poisson with log), Logit
