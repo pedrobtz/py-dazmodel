@@ -21,8 +21,8 @@ may move in their last bits between oracle versions.
 | `case` | Its name, the file name without `.json`. |
 | `description` | What it checks. |
 | `file` | The file, relative to this directory; or `{"path": ..., "pad_to": n}`, the file with spaces appended up to n bytes. |
-| `model` | Optional: the model to predict with, by name. Without it, the file's single or selected model. |
-| `predict` | Optional: `data`, and optionally `levels`, `what` and `history`, as `predict` takes them. Arrays are of numbers, `null` standing for NaN. A time-series model's `data` maps scenario names, in order, to series. |
+| `model` | Optional: the model to predict with, by name. Without it, the file's single or selected model, or for a segmented file (design §5.6) each row's model by its key. |
+| `predict` | Optional: `data`, and optionally `levels`, `what` and `history`, as `predict` takes them. Arrays are of numbers, `null` standing for NaN; an array holding a string is a segmented set's key column, read as it is, `null` in it a missing key. A time-series model's `data` maps scenario names, in order, to series. |
 | `expect` | See below. |
 | `tolerance` | `relative` and `absolute`: numbers agree when \|got − expected\| ≤ relative · \|expected\| + absolute. A simulated `growth` target adds `monte_carlo`: `k` and the standard errors `mean`, `lower` and `upper` of the difference between two estimates from independent draws. Each number may then also differ by k times its standard error. |
 | `oracles` | The versions of the libraries the expected values came from. |

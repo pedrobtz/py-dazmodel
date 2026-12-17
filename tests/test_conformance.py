@@ -168,6 +168,14 @@ def test_inputs_are_arrays_with_null_as_nan_and_scalars_as_they_are():
     assert got["y"] == 3.0
 
 
+@pytest.mark.core
+def test_a_column_holding_a_string_is_a_key_column_with_null_as_missing():
+    got = conformance._arrays({"segment": ["sme", None, "retail"], "band": [1, None]})
+
+    assert got["segment"] == ["sme", None, "retail"]
+    assert got["band"].dtype == float and math.isnan(got["band"][1])
+
+
 # --- what the corpus covers -------------------------------------------------------------------
 
 
@@ -181,11 +189,15 @@ def _scored_specs():
         models = doc["models"]
         if "model" in case:
             models = [m for m in models if m["name"] == case["model"]]
+        elif doc.get("set", {}).get("kind") == "segmented":
+            pass  # every model scores some rows
         elif len(models) > 1:
             selected = doc["set"]["selected"]["id"]
             models = [m for m in models if m["id"] == selected]
-        (model,) = models
-        yield model["spec"], case
+        else:
+            (_,) = models
+        for model in models:
+            yield model["spec"], case
 
 
 @pytest.mark.core
@@ -238,6 +250,13 @@ REFUSALS = {
     "refuse-duplicate-id", "refuse-duplicate-term", "refuse-covariance-size",
     "refuse-asymmetric-covariance", "refuse-period-frequency", "refuse-set-not-in-file",
     "refuse-check-fails", "refuse-wrong-correction",
+    # Segmented sets (§5.6), and a set kind the reader does not know (§7.2).
+    "refuse-segmented-route-not-in-file", "refuse-segmented-fallback-not-in-file",
+    "refuse-segmented-key-missing-column", "refuse-segmented-key-extra-column",
+    "refuse-segmented-duplicate-key", "refuse-segmented-mixed-types",
+    "refuse-segmented-unreached-model", "refuse-segmented-boolean-key",
+    "refuse-segmented-by-repeated", "refuse-segmented-selected", "refuse-segmented-entries",
+    "refuse-routes-outside-segmented", "refuse-unknown-set-kind", "refuse-segmented-time-series",
 }  # fmt: skip
 LIMITS = {"load-depth-limit", "load-size-limit", "load-draws-limit", "load-models-limit"}
 
@@ -253,6 +272,37 @@ def test_the_corpus_has_every_refusal_of_section_7_and_each_limit_reached():
     errors = {_case(p.stem)["expect"].get("error") for p in CASES}
     assert errors == {None, "ValidationError", "UnsupportedError", "InputError",
                       "AmbiguousModelError"}  # fmt: skip
+
+
+@pytest.mark.core
+def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fallback():
+    seen = set()
+    for path in CASES:
+        case = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(case["file"], str) or "predict" not in case:
+            continue
+        doc = json.loads((CORPUS / case["file"]).read_text(encoding="utf-8"))
+        the_set = doc.get("set") or {}
+        if the_set.get("kind") != "segmented" or "model" in case:
+            continue
+        expect = case["expect"]
+        outcome = expect.get("error") or ("levels" if expect["prediction"]["levels"] else "mean")
+        fallback = the_set.get("fallback") is not None
+        seen.add((len(the_set["by"]), fallback, case["predict"].get("what", "mean"), outcome))
+        data = case["predict"]["data"]
+        if any(None in data[c] for c in the_set["by"] if isinstance(data[c][0], str)):
+            seen.add("missing key")
+
+    assert seen >= {
+        (1, False, "mean", "levels"),
+        (1, False, "mean", "mean"),
+        (1, False, "mean", "InputError"),
+        (1, True, "mean", "levels"),
+        (2, False, "mean", "levels"),
+        (2, False, "link", "levels"),
+        (2, False, "mean", "InputError"),
+        "missing key",
+    }
 
 
 @pytest.mark.core
@@ -337,4 +387,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 43
+    assert len(checked) == 48

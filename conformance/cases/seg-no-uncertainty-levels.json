@@ -1,0 +1,58 @@
+{
+ "case": "seg-no-uncertainty-levels",
+ "description": "levels asked of a segmented set with a model without uncertainty are refused",
+ "file": "files/seg-no-uncertainty.json",
+ "predict": {
+  "data": {
+   "segment": [
+    "sme",
+    "retail",
+    "retail",
+    "sme",
+    "retail",
+    "sme"
+   ],
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0,
+    1.1,
+    -0.4
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0,
+    38.0,
+    61.0
+   ]
+  },
+  "levels": [
+   0.9
+  ]
+ },
+ "expect": {
+  "models": [
+   [
+    "retail",
+    "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   ],
+   [
+    "sme_plain",
+    "sha256:8ba9d75457e039420997382485066c6d556ec5c8d051f79f7334ce7d9797d4ab"
+   ]
+  ],
+  "error": "InputError",
+  "series": null,
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

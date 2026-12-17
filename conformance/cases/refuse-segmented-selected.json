@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-selected",
+ "description": "a segmented set that selects a model",
+ "file": "files/refuse-segmented-selected.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/selected"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

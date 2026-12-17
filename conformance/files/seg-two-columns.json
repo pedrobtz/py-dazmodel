@@ -1,0 +1,216 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "north_1",
+   "id": "sha256:b4d620bc575ab8a9fd77a629bc9a07186d8d7b626de31872fa4ea2c047e3b38c",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "link": "logit",
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -3.0
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": 0.4
+     },
+     {
+      "name": "band",
+      "type": "series",
+      "series": "band",
+      "estimate": 0.1
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064
+       ]
+      ]
+     },
+     "df": 35.0,
+     "dist": "normal",
+     "family": "binomial"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.GLM"
+   }
+  },
+  {
+   "name": "south_1",
+   "id": "sha256:a505d2b7545d64b88164c88cd498f47befd9e25cb4cd8ea164f8d82f582aeb4e",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "link": "logit",
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -2.6
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": 0.3
+     },
+     {
+      "name": "band",
+      "type": "series",
+      "series": "band",
+      "estimate": 0.2
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064
+       ]
+      ]
+     },
+     "df": 35.0,
+     "dist": "normal",
+     "family": "binomial"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.GLM"
+   }
+  },
+  {
+   "name": "band_2",
+   "id": "sha256:6ccea93afd3d84f087a63cf8520b7179d855078abf4ced30f112d694bce83c56",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "link": "logit",
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -2.0
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": 0.5
+     },
+     {
+      "name": "band",
+      "type": "series",
+      "series": "band",
+      "estimate": -0.1
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064
+       ]
+      ]
+     },
+     "df": 35.0,
+     "dist": "normal",
+     "family": "binomial"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.GLM"
+   }
+  }
+ ],
+ "set": {
+  "kind": "segmented",
+  "by": [
+   "region",
+   "band"
+  ],
+  "routes": [
+   {
+    "key": {
+     "region": "north",
+     "band": 1
+    },
+    "id": "sha256:b4d620bc575ab8a9fd77a629bc9a07186d8d7b626de31872fa4ea2c047e3b38c"
+   },
+   {
+    "key": {
+     "region": "south",
+     "band": 1
+    },
+    "id": "sha256:a505d2b7545d64b88164c88cd498f47befd9e25cb4cd8ea164f8d82f582aeb4e"
+   },
+   {
+    "key": {
+     "region": "north",
+     "band": 2
+    },
+    "id": "sha256:6ccea93afd3d84f087a63cf8520b7179d855078abf4ced30f112d694bce83c56"
+   },
+   {
+    "key": {
+     "region": "south",
+     "band": 2
+    },
+    "id": "sha256:6ccea93afd3d84f087a63cf8520b7179d855078abf4ced30f112d694bce83c56"
+   }
+  ]
+ }
+}

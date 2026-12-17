@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-key-extra-column",
+ "description": "a key with a column set.by does not name",
+ "file": "files/refuse-segmented-key-extra-column.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/routes/0/key/band"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

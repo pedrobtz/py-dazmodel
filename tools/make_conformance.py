@@ -18,6 +18,8 @@ blocks the import):
   ``dazflow``'s linear rule; quantiles are scipy's;
 - ids: this script's own canonical form (design §7.1), checked against the
   ids design §11 stores;
+- segmented sets: each route's rows scored on their own by the oracle of
+  its model (statsmodels or scikit-learn), put back in the rows' order;
 - verdicts: each file that should load is valid under the published JSON
   Schema by ``jsonschema``, and each refusal that the schema states is
   invalid under it, each one it cannot state valid.
@@ -1544,12 +1546,316 @@ def refusals(corpus: Corpus) -> None:
                 corpus.file("load-default-written", pair), expect=loads(pair))  # fmt: skip
 
 
+# --- segmented sets (design §5.6, §8.7) -------------------------------------------------------
+
+SEG_TERMS = [
+    {"name": "const", "type": "const", "estimate": 0.0},
+    {"name": "x", "type": "series", "series": "x", "estimate": 0.0},
+    {"name": "log_income", "type": "series", "series": "income", "chain": [{"op": "log"}],
+     "estimate": 0.0},
+]  # fmt: skip
+SEG_MATRIX = [[0.09, -0.004, -0.02], [-0.004, 0.0025, 0.0005], [-0.02, 0.0005, 0.0064]]
+SEG_DATA = {
+    "segment": ["sme", "retail", "retail", "sme", "retail", "sme"],
+    "x": [0.5, -1.2, 2.0, 0.0, 1.1, -0.4],
+    "income": [32.0, 41.5, 27.25, 55.0, 38.0, 61.0],
+}
+SEG2_DATA = {
+    "region": ["north", "south", "north", "south", "north", "south", "north"],
+    "band": [1, 1, 2, 2, 1, 2, 2],
+    "x": [0.5, -1.2, 2.0, 0.0, 1.1, -0.4, 0.3],
+}
+
+
+def _seg_terms(b, *, third=("log_income", "income", [{"op": "log"}])) -> list[dict]:
+    name, series, ops = third
+    third_term = {"name": name, "type": "series", "series": series, "estimate": float(b[2])}
+    if ops:
+        third_term["chain"] = ops
+    return [
+        {"name": "const", "type": "const", "estimate": float(b[0])},
+        {"name": "x", "type": "series", "series": "x", "estimate": float(b[1])},
+        third_term,
+    ]
+
+
+def _rows(data: dict, positions) -> dict:
+    return {k: [v[i] for i in positions] for k, v in data.items()}
+
+
+def _routed(n: int, parts, levels) -> dict:
+    """Each segment's prediction, from its oracle on its rows alone, put back at their rows."""
+    out = {"mean": [None] * n, "levels": list(levels)}
+    if levels:
+        out["lower"] = [[None] * n for _ in levels]
+        out["upper"] = [[None] * n for _ in levels]
+    for positions, pred in parts:
+        for j, i in enumerate(positions):
+            out["mean"][i] = pred["mean"][j]
+            for k in range(len(levels)):
+                out["lower"][k][i] = pred["lower"][k][j]
+                out["upper"][k][i] = pred["upper"][k][j]
+    if any(v is None for v in out["mean"]):
+        raise AssertionError("a row no segment scored")
+    return out
+
+
+def _positions(column, value) -> list[int]:
+    return [i for i, v in enumerate(column) if v == value]
+
+
+def _seg_set(by, routes, fallback=None, **annotations) -> dict:
+    out = {"kind": "segmented", "by": list(by),
+           "routes": [{"key": dict(zip(by, key, strict=True)), "id": m["id"]}
+                      for key, m in routes]}  # fmt: skip
+    if fallback is not None:
+        out["fallback"] = fallback["id"]
+    out.update(annotations)
+    return out
+
+
+def segmented(corpus: Corpus) -> None:
+    oracles = ("statsmodels", "scipy")
+    levels = (0.8, 0.95)
+
+    def ols(name, b, sd, df):
+        uncertainty = {"covariance": {"type": "nonrobust", "matrix": SEG_MATRIX},
+                       "residual_sd": sd, "df": df, "dist": "t"}  # fmt: skip
+        spec = {"kind": "linear", "target": {"series": "pd"}, "terms": _seg_terms(b),
+                "uncertainty": uncertainty}  # fmt: skip
+        res = _statsmodels_results("OLS", use_t=True, params=np.asarray(b, dtype=np.float64),
+                                   cov=SEG_MATRIX, scale=sd**2, df=df)  # fmt: skip
+        return entry(name, spec, fit={"estimator": "statsmodels.OLS"}), res
+
+    def seg_exog(data):
+        return np.column_stack([np.ones(len(data["x"])), np.asarray(data["x"]),
+                                np.log(np.asarray(data["income"]))])  # fmt: skip
+
+    retail, retail_res = ols("retail", [0.4, 0.05, -0.02], 0.03, 38.0)
+    sme, sme_res = ols("sme", [0.9, -0.08, 0.04], 0.05, 21.0)
+    pooled, pooled_res = ols("pooled", [0.6, 0.01, 0.0], 0.04, 120.0)
+
+    def part(res, data, value, column="segment", *, kind="OLS", which="mean", exog=seg_exog):
+        positions = _positions(data[column], value)
+        rows = _rows(data, positions)
+        return positions, _statsmodels_prediction(res, exog(rows), levels, kind=kind, which=which)
+
+    # One key column: each segment's rows scored by its own OLS, put back in order.
+    doc = document(retail, sme, set_=_seg_set(["segment"], [(("retail",), retail),
+                                                            (("sme",), sme)]))  # fmt: skip
+    path = corpus.file("seg-one-column", doc)
+    n = len(SEG_DATA["x"])
+    corpus.case(
+        "seg-one-column",
+        "a segmented set by one column: each row scored by its segment's OLS, in the rows' order",
+        path,
+        predict={"data": SEG_DATA},
+        expect={**loads(doc), "prediction": _routed(n, [part(retail_res, SEG_DATA, "retail"),
+                                                        part(sme_res, SEG_DATA, "sme")], levels)},
+        oracles=oracles,
+    )  # fmt: skip
+    corpus.case(
+        "seg-one-column-model",
+        "a segmented file with a model named: every row scored by that model",
+        path,
+        model="sme",
+        predict={"data": SEG_DATA},
+        expect={**loads(doc), "prediction": _statsmodels_prediction(
+            sme_res, seg_exog(SEG_DATA), levels, kind="OLS")},
+        oracles=oracles,
+    )  # fmt: skip
+    for name, segment, series, what in [
+        ("seg-unmatched", ["retail", "corporate", "sme"], "segment",
+         "a key no route has, and no fallback"),
+        ("seg-missing-key", ["retail", None, "sme"], "segment",
+         "a missing key (null) counts as unmatched"),
+    ]:  # fmt: skip
+        corpus.case(
+            name,
+            f"{what}: an InputError naming the key column",
+            path,
+            predict={
+                "data": {"segment": segment, "x": [0.1, 0.2, 0.3], "income": [30.0, 40.0, 50.0]}
+            },
+            expect={**loads(doc), **refused("InputError", series=series, period=None)},
+        )
+
+    # The fallback scores the rows no route takes, unmatched and missing keys, in one call.
+    data = {"segment": ["sme", "corporate", "retail", None, "sme", "corporate"],
+            "x": [0.5, -1.2, 2.0, 0.0, 1.1, -0.4],
+            "income": [32.0, 41.5, 27.25, 55.0, 38.0, 61.0]}  # fmt: skip
+    doc = document(retail, sme, pooled, set_=_seg_set(
+        ["segment"], [(("retail",), retail), (("sme",), sme)], pooled))  # fmt: skip
+    path = corpus.file("seg-fallback", doc)
+    rest = [i for i, v in enumerate(data["segment"]) if v not in ("retail", "sme")]
+    corpus.case(
+        "seg-fallback",
+        "a fallback model scores the rows whose key no route has, or is missing",
+        path,
+        predict={"data": data},
+        expect={**loads(doc), "prediction": _routed(len(data["x"]), [
+            part(retail_res, data, "retail"), part(sme_res, data, "sme"),
+            (rest, _statsmodels_prediction(pooled_res, seg_exog(_rows(data, rest)), levels,
+                                           kind="OLS"))], levels)},
+        oracles=oracles,
+    )  # fmt: skip
+
+    # Two key columns, one an integer and an input of the models; one model on two routes;
+    # GLM binomial with a logit link, and what="link".
+    def glm(name, b):
+        uncertainty = {"covariance": {"type": "nonrobust", "matrix": SEG_MATRIX}, "df": 35.0,
+                       "dist": "normal", "family": "binomial"}  # fmt: skip
+        spec = {"kind": "linear", "target": {"series": "pd"}, "link": "logit",
+                "terms": _seg_terms(b, third=("band", "band", None)),
+                "uncertainty": uncertainty}  # fmt: skip
+        res = _statsmodels_results("GLM", family="binomial", use_t=False,
+                                   params=np.asarray(b, dtype=np.float64), cov=SEG_MATRIX,
+                                   df=35.0)  # fmt: skip
+        return entry(name, spec, fit={"estimator": "statsmodels.GLM"}), res
+
+    def band_exog(data):
+        return np.column_stack([np.ones(len(data["x"])), np.asarray(data["x"]),
+                                np.asarray(data["band"], dtype=np.float64)])  # fmt: skip
+
+    north, north_res = glm("north_1", [-3.0, 0.4, 0.1])
+    south, south_res = glm("south_1", [-2.6, 0.3, 0.2])
+    band2, band2_res = glm("band_2", [-2.0, 0.5, -0.1])
+    routes = [(("north", 1), north), (("south", 1), south), (("north", 2), band2),
+              (("south", 2), band2)]  # fmt: skip
+    doc = document(north, south, band2, set_=_seg_set(["region", "band"], routes))
+    path = corpus.file("seg-two-columns", doc)
+    keys = list(zip(SEG2_DATA["region"], SEG2_DATA["band"], strict=True))
+    for suffix, which in [("", "mean"), ("-link", "linear")]:
+        parts = []
+        for key, res in [(("north", 1), north_res), (("south", 1), south_res),
+                         (("north", 2), band2_res), (("south", 2), band2_res)]:  # fmt: skip
+            positions = [i for i, k in enumerate(keys) if k == key]
+            rows = _rows(SEG2_DATA, positions)
+            parts.append((positions, _statsmodels_prediction(
+                res, band_exog(rows), levels, kind="GLM", which=which)))  # fmt: skip
+        corpus.case(
+            f"seg-two-columns{suffix}",
+            "a segmented set by two columns, one an integer that the models also read, one "
+            "model on two routes: GLM binomial"
+            + (', what="link"' if which == "linear" else "") + ", each route's rows scored "
+            "on their own",
+            path,
+            predict={"data": SEG2_DATA, **({"what": "link"} if which == "linear" else {})},
+            expect={**loads(doc), "prediction": _routed(len(keys), parts, levels)},
+            oracles=oracles,
+        )  # fmt: skip
+    corpus.case(
+        "seg-two-columns-unmatched",
+        "with two key columns, an unmatched key's InputError names no one series",
+        path,
+        predict={"data": {"region": ["north", "east"], "band": [1, 1], "x": [0.1, 0.2]}},
+        expect={**loads(doc), **refused("InputError", series=None, period=None)},
+    )
+
+    # A model without uncertainty: the set has no intervals by default, and refuses levels.
+    est = _sklearn("linear", np.array([0.9, -0.08, 0.04]))
+    plain = entry("sme_plain", {"kind": "linear", "target": {"series": "pd"},
+                                "terms": _seg_terms([0.9, -0.08, 0.04])},
+                  fit={"estimator": "sklearn.LinearRegression"})  # fmt: skip
+    doc = document(retail, plain, set_=_seg_set(["segment"], [(("retail",), retail),
+                                                              (("sme",), plain)]))  # fmt: skip
+    path = corpus.file("seg-no-uncertainty", doc)
+    sme_rows = _positions(SEG_DATA["segment"], "sme")
+    retail_rows, retail_mean = part(retail_res, SEG_DATA, "retail")
+    mean = [None] * n
+    for j, i in enumerate(retail_rows):
+        mean[i] = retail_mean["mean"][j]
+    for j, v in enumerate(est.predict(seg_exog(_rows(SEG_DATA, sme_rows))[:, 1:])):
+        mean[sme_rows[j]] = float(v)
+    corpus.case(
+        "seg-no-uncertainty",
+        "a segmented set with a model without uncertainty: means only, statsmodels' and "
+        "scikit-learn's",
+        path,
+        predict={"data": SEG_DATA},
+        expect={**loads(doc), "prediction": {"mean": mean, "levels": []}},
+        oracles=("statsmodels", "scikit-learn", "scipy"),
+    )
+    corpus.case(
+        "seg-no-uncertainty-levels",
+        "levels asked of a segmented set with a model without uncertainty are refused",
+        path,
+        predict={"data": SEG_DATA, "levels": [0.9]},
+        expect={**loads(doc), **refused("InputError", series=None, period=None)},
+    )
+
+    # Loading: a route's annotation is kept, a null fallback is none.
+    base = document(retail, sme, set_=_seg_set(
+        ["segment"], [(("retail",), retail), (("sme",), sme)], x_note="ignored"))  # fmt: skip
+    base["set"]["routes"][1]["x_label"] = "small business"
+    base["set"]["fallback"] = None
+    corpus.case("load-segmented-annotations", "a segmented set's annotations and a null "
+                "fallback load", corpus.file("load-segmented-annotations", base),
+                expect=loads(base))  # fmt: skip
+
+    def refuse(name, description, edit, error, pointers=None, *, schema):
+        doc = json.loads(json.dumps(base))
+        edit(doc)
+        corpus.case(name, description, corpus.file(name, doc, schema=schema),
+                    expect=refused(error, pointers))  # fmt: skip
+
+    other = "sha256:" + "1" * 64
+    s = "set"
+    refuse("refuse-segmented-route-not-in-file", "a route whose id names no model of the file",
+           lambda d: d[s]["routes"][1].update(id=other) or d[s].update(fallback=d["models"][1]["id"]),
+           "ValidationError", ["/set/routes/1/id"], schema=True)  # fmt: skip
+    refuse("refuse-segmented-fallback-not-in-file", "a fallback that names no model of the file",
+           lambda d: d[s].update(fallback=other), "ValidationError", ["/set/fallback"],
+           schema=True)  # fmt: skip
+    refuse("refuse-segmented-key-missing-column", "a key without one of the set.by columns",
+           lambda d: d[s].update(by=["segment", "band"]) or [
+               r["key"].update(band=i) for i, r in enumerate(d[s]["routes"][1:])],
+           "ValidationError", ["/set/routes/0/key/band"], schema=True)  # fmt: skip
+    refuse("refuse-segmented-key-extra-column", "a key with a column set.by does not name",
+           lambda d: d[s]["routes"][0]["key"].update(band=1), "ValidationError",
+           ["/set/routes/0/key/band"], schema=True)  # fmt: skip
+    refuse("refuse-segmented-duplicate-key", "two routes with one key (JSON equality)",
+           lambda d: d[s]["routes"][1]["key"].update(segment="retail") or d[s].update(
+               fallback=d["models"][1]["id"]),
+           "ValidationError", ["/set/routes/1/key"], schema=True)  # fmt: skip
+    refuse("refuse-segmented-mixed-types", "a key column with strings and integers",
+           lambda d: d[s]["routes"][1]["key"].update(segment=2), "ValidationError",
+           ["/set/routes/1/key/segment"], schema=True)  # fmt: skip
+    refuse("refuse-segmented-unreached-model", "a model no route takes and not the fallback",
+           lambda d: d[s].update(routes=d[s]["routes"][:1]), "ValidationError", ["/models/1"],
+           schema=True)  # fmt: skip
+    refuse("refuse-segmented-boolean-key", "a key value that is a boolean",
+           lambda d: d[s]["routes"][0]["key"].update(segment=True), "ValidationError",
+           ["/set/routes/0/key/segment"], schema=False)  # fmt: skip
+    refuse("refuse-segmented-by-repeated", "set.by naming a column twice",
+           lambda d: d[s].update(by=["segment", "segment"]), "ValidationError", ["/set/by/1"],
+           schema=False)  # fmt: skip
+    refuse("refuse-segmented-selected", "a segmented set that selects a model",
+           lambda d: d[s].update(selected={"id": d["models"][0]["id"]}), "ValidationError",
+           ["/set/selected"], schema=False)  # fmt: skip
+    refuse("refuse-segmented-entries", "a segmented set with search entries",
+           lambda d: d[s].update(entries={}), "ValidationError", ["/set/entries"],
+           schema=False)  # fmt: skip
+    refuse("refuse-routes-outside-segmented", "routes in a set of another kind",
+           lambda d: d[s].update(kind="collection"), "ValidationError",
+           ["/set/by", "/set/fallback", "/set/routes"], schema=False)  # fmt: skip
+    refuse("refuse-unknown-set-kind", "a set kind this reader does not know",
+           lambda d: d[s].update(kind="stacked"), "ValidationError", ["/set/kind"],
+           schema=False)  # fmt: skip
+    timed = document(retail, _small()["models"][0], set_=None)
+    timed["set"] = _seg_set(["segment"], [(("retail",), retail), (("ts",), timed["models"][1])])
+    corpus.case("refuse-segmented-time-series", "a segmented set of a time-series model needs "
+                "a newer dazmodel", corpus.file("refuse-segmented-time-series", timed),
+                expect=refused("UnsupportedError"))  # fmt: skip
+
+
 def main(argv: list[str]) -> None:
     directory = Path(argv[1]) if len(argv) > 1 else ROOT / "conformance"
     corpus = Corpus()
     cross_sectional(corpus)
     time_series(corpus)
     refusals(corpus)
+    segmented(corpus)
     corpus.write(directory)
     print(f"{len(corpus.cases)} cases, {len(corpus.files)} files in {directory}")
 

@@ -3,7 +3,8 @@
 A conformance directory holds ``files/``, dazmodel/1 files valid or not,
 and ``cases/``, one JSON object per case, which `tools/make_conformance.py`
 in the repository writes from the oracles of design §12.1. A case names a
-file, optionally a model and a prediction to make, and what to expect: the
+file, optionally a model and a prediction to make (with no model, the set's:
+its default model, or a segmented set's routes), and what to expect: the
 models the file loads (names and ids, in order), or the error that refuses
 it, and then the prediction or the error that refuses it. An error is its
 class and, for a `ValidationError`, the JSON pointers of its problems (all
@@ -151,10 +152,16 @@ def _source(root: Path, file: Any) -> bytes:
 
 
 def _arrays(value: Any) -> Any:
-    """Lists as float arrays (null as NaN) and mappings of them, as `predict` reads them."""
+    """Lists as float arrays (null as NaN) and mappings of them, as `predict` reads them.
+
+    A list holding a string is a segmented set's key column: it stays a list,
+    null in it a missing key (None), as the design's §12 says.
+    """
     if isinstance(value, Mapping):
         return {k: _arrays(v) for k, v in value.items()}
     if isinstance(value, list):
+        if any(isinstance(v, str) for v in value):
+            return list(value)
         return np.array([math.nan if v is None else v for v in value], dtype=np.float64)
     return value
 

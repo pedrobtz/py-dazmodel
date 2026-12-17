@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-route-not-in-file",
+ "description": "a route whose id names no model of the file",
+ "file": "files/refuse-segmented-route-not-in-file.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/routes/1/id"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

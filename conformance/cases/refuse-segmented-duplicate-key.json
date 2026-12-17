@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-duplicate-key",
+ "description": "two routes with one key (JSON equality)",
+ "file": "files/refuse-segmented-duplicate-key.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/routes/1/key"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

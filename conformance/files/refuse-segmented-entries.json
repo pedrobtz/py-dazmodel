@@ -1,0 +1,153 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "retail",
+   "id": "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.4
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": 0.05
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "estimate": -0.02,
+      "chain": [
+       {
+        "op": "log"
+       }
+      ]
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064
+       ]
+      ]
+     },
+     "residual_sd": 0.03,
+     "df": 38.0,
+     "dist": "t"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.OLS"
+   }
+  },
+  {
+   "name": "sme",
+   "id": "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.9
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": -0.08
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "estimate": 0.04,
+      "chain": [
+       {
+        "op": "log"
+       }
+      ]
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064
+       ]
+      ]
+     },
+     "residual_sd": 0.05,
+     "df": 21.0,
+     "dist": "t"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.OLS"
+   }
+  }
+ ],
+ "set": {
+  "kind": "segmented",
+  "by": [
+   "segment"
+  ],
+  "routes": [
+   {
+    "key": {
+     "segment": "retail"
+    },
+    "id": "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   },
+   {
+    "key": {
+     "segment": "sme"
+    },
+    "id": "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2",
+    "x_label": "small business"
+   }
+  ],
+  "x_note": "ignored",
+  "fallback": null,
+  "entries": {}
+ }
+}
