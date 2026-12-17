@@ -17,10 +17,19 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from dazmodel import _periods
+from dazmodel import _json, _periods
 from dazmodel._errors import InputError
 
-__all__ = ["Scenario", "columns", "frame_periods", "history", "is_frame", "scenarios", "values"]
+__all__ = [
+    "Scenario",
+    "columns",
+    "frame_periods",
+    "history",
+    "is_frame",
+    "scenarios",
+    "unmasked",
+    "values",
+]
 
 #: History and ``state.anchor`` agree where both give a level: to this relative difference.
 AGREEMENT = 1e-12
@@ -31,8 +40,24 @@ def is_frame(data: Any) -> bool:
     return type(data).__module__.split(".")[0] == "pandas" and hasattr(data, "columns")
 
 
+def unmasked(x: Any) -> Any:
+    """`x`, or a NumPy masked array's data with each masked entry NaN (design §8.1).
+
+    ``np.asarray`` drops a mask and reads the data under it, a sentinel such as
+    -999 (#43). Masked entries are missing values instead, which the finite
+    checks then refuse, naming the series and the row or period. A masked array
+    that does not hold numbers keeps its fill values and is refused as such.
+    """
+    if not np.ma.isMaskedArray(x):
+        return x
+    if x.dtype.kind in "biuf":
+        return x.astype(np.float64).filled(np.nan)
+    return x.filled()
+
+
 def values(column: Any, name: str) -> np.ndarray:
-    """One column as a 1-D float array (a scalar is one row)."""
+    """One column as a 1-D float array (a scalar is one row; a masked entry NaN)."""
+    column = unmasked(column)
     kind = getattr(getattr(column, "dtype", None), "kind", None)
     if kind is not None and kind in "biuf" and hasattr(column, "to_numpy"):
         a = column.to_numpy(dtype=np.float64, na_value=np.nan)  # pandas' nullable dtypes too
@@ -111,7 +136,7 @@ def _text(label: Any) -> str:
     pandas from 3.1 prints the period of the year 998 as ``0998Q1``, earlier
     versions as ``998Q1``; a pandas ``Period`` is padded so both read alike.
     """
-    text = str(label)
+    text = _json.text(label)
     if type(label).__name__ == "Period":
         year = str(label.year)
         if len(year) < 4 and text.startswith(year):
@@ -244,6 +269,18 @@ def agreeing(anchor: np.ndarray, given: np.ndarray, series: str, origin: int, fr
     """Raise unless `given` (history) equals `anchor` where both have a level, to `AGREEMENT`."""
     k = min(anchor.shape[0], given.shape[0])
     a, g = anchor[anchor.shape[0] - k :], given[given.shape[0] - k :]
+    # A level that is not finite agrees with none (|a - inf| <= 1e-12 * inf would hold), and is
+    # refused as a non-finite input is (design §8.1); the anchor's levels are finite (§5.3).
+    bad = np.flatnonzero(~np.isfinite(g))
+    if bad.size:
+        i = int(bad[0])
+        period = _periods.label(origin - k + 1 + i, frequency)
+        raise InputError(
+            f"history holds a value that is not finite ({float(g[i])!r}) in series {series!r} "
+            f"at {period}",
+            series=series,
+            period=period,
+        )
     same = np.abs(a - g) <= AGREEMENT * np.maximum(np.abs(a), np.abs(g))
     if not same.all():
         i = int(np.flatnonzero(~same)[0])

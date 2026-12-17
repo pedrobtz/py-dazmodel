@@ -14,6 +14,7 @@ that encode exactly the model's standard error (D12).
 The `core` tests work the inputs, refusals and labels out by hand.
 """
 
+import enum
 import math
 import sys
 import warnings
@@ -416,6 +417,30 @@ def test_scoring_needs_no_pandas(monkeypatch):
     assert fc.mean.shape == (10,)
 
 
+class _Name(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    """Names as a common idiom writes them: ``str(_Name.BASE)`` is '_Name.BASE'."""
+
+    BASE = "base"
+    UNEMPLOYMENT = "unemployment"
+    Q2 = "2026Q2"
+
+
+@pytest.mark.core
+def test_a_str_subclass_scenario_name_or_period_is_labelled_by_its_value_issue_54():
+    model = _model("diff(lag=1)")
+    fc = model.predict({_Name.BASE: SCENARIOS["base"]})
+
+    assert (
+        fc.scenario == ("base",) * 5
+        and fc.to_dict() == model.predict({"base": SCENARIOS["base"]}).to_dict()
+    )
+    assert Prediction([1.0], scenario=[_Name.BASE], period=[_Name.Q2]).period == ("2026Q2",)
+    chain = dm.parse_chain("log")
+    with pytest.raises(InputError) as caught:
+        chain.forward([1.0, -1.0], series=_Name.UNEMPLOYMENT, periods=["2026Q1", _Name.Q2])
+    assert caught.value.period == "2026Q2" and "at 2026Q2" in str(caught.value)
+
+
 # --- history (core) ---------------------------------------------------------------------------
 
 
@@ -475,6 +500,20 @@ def test_history_agrees_with_the_anchor_to_a_relative_1e_12():
 
 
 @pytest.mark.core
+def test_the_agreement_tolerance_is_the_designs_relative_1e_12_issue_47():
+    # The values written out: the straddle above takes its limit from the constant itself.
+    assert AGREEMENT == 1e-12
+    model = _model()
+    a = HPI[-1]
+
+    for h in (a * (1 + 0.99e-12), a * (1 - 0.99e-12)):
+        model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], h]})
+    for h in (a * (1 + 1.01e-12), a * (1 - 1.01e-12)):
+        with pytest.raises(InputError, match="disagree"):
+            model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], h]})
+
+
+@pytest.mark.core
 def test_history_is_for_time_series_models_only():
     spec = {
         "kind": "linear",
@@ -506,6 +545,20 @@ def test_history_as_a_frame_ends_at_the_origin_without_gaps():
     assert caught.value.period == "2025Q3"
 
 
+@pytest.mark.oracle("pandas")
+def test_history_as_a_frame_one_period_past_the_origin_is_refused_naming_it_issue_48():
+    import pandas as pd
+
+    model = _model("diff(lag=1)")
+    index = pd.period_range("2024Q2", periods=8, freq="Q")  # 2024Q2 to 2026Q1, the origin 2025Q4
+    frame = pd.DataFrame({"unemployment": UNEMPLOYMENT, "hpi": HPI}, index=index)
+
+    with pytest.raises(InputError, match="ends at 2026Q1") as caught:
+        model.predict(SCENARIOS, history=frame)
+
+    assert caught.value.period == "2026Q1"
+
+
 # --- scenarios: what is refused ---------------------------------------------------------------
 
 
@@ -525,6 +578,41 @@ def test_a_non_finite_driver_is_refused_naming_series_and_period():
         _model().predict({"base": path})
 
     assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
+
+
+@pytest.mark.core
+def test_a_masked_driver_entry_is_refused_naming_series_and_period_issue_43():
+    """A masked entry is missing (§8.1), never the data under the mask (#43)."""
+    path = {
+        "unemployment": np.ma.masked_equal([4.2, -999.0, 4.5], -999.0),
+        "hpi": np.ma.masked_array([186.0, 187.0, 188.0], mask=False),
+    }
+
+    with pytest.raises(InputError, match=r"^scenario 'base': .*not finite") as caught:
+        _model().predict({"base": path})
+    assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
+
+
+@pytest.mark.core
+def test_a_masked_history_entry_is_refused_naming_series_and_period_issue_43():
+    model = _model("diff(lag=1)")
+    history = {"hpi": np.ma.masked_array(HPI, mask=[i == 6 for i in range(8)])}  # 2025Q3
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        model.predict(SCENARIOS, history=history)
+    assert caught.value.series == "hpi" and caught.value.period == "2025Q3"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan])
+def test_a_history_level_that_is_not_finite_is_refused_where_the_anchor_has_one(bad):
+    """Not an agreement with any anchor level (#49 item 7): |a - inf| <= 1e-12 * inf held."""
+    model = _model("diff(lag=1)")
+    history = {"hpi": [*HPI[-3:-1], bad]}  # shorter than the anchor, which is kept
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        model.predict(SCENARIOS, history=history)
+    assert caught.value.series == "hpi" and caught.value.period == ORIGIN
 
 
 @pytest.mark.core

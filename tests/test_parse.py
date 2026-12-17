@@ -207,6 +207,17 @@ def test_an_unpaired_surrogate_is_refused_at_its_pointer():
     assert "surrogate" in problem[1]
 
 
+def test_an_unpaired_surrogate_in_a_text_file_is_a_validation_error_issue_48():
+    # Not escaped: the character itself, which only a text file (a str) can hold.
+    text = _text("design-example").replace('"unit": "rate"', '"unit": "\ud800"', 1)
+
+    with pytest.raises(ValidationError) as caught:
+        dm.load(io.StringIO(text))
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "" and "not UTF-8" in message
+
+
 def test_non_ascii_text_loads():
     text = _text("design-example").replace('"unit": "rate"', '"unit": "taux, \\u00e9t\\u00e9 …"', 1)
 
@@ -310,6 +321,16 @@ def test_unknown_annotation_keys_load_and_are_kept():
 
 
 # --- ids --------------------------------------------------------------------------------------
+
+
+def test_an_id_wrong_for_its_spec_and_a_duplicate_is_one_problem_issue_48():
+    doc = example("design-example")
+    doc["models"][1]["id"] = doc["models"][0]["id"]
+
+    ((pointer, message),) = _problems(doc)
+
+    assert pointer == "/models/1/id"
+    assert message.startswith("does not match the spec, whose id is sha256:")
 
 
 def test_a_wrong_id_is_refused_naming_the_right_one():
@@ -461,6 +482,69 @@ def test_with_time_lags_differences_and_a_target_chain_load():
     assert term["lag"] == 2 and term["chain"] == [{"op": "growth", "lag": 4}]
     assert doc["models"][0]["spec"]["target"]["chain"][1] == {"op": "diff", "lag": 1}
     assert len(ModelSet.from_dict(doc)) == 2
+
+
+# With time, a term on the target's own series is refused until a lagged target is scored
+# from its projection (#37; design §5.3, 2026-12-17), as dazflow refuses such a driver.
+_TARGET_TERM = "/models/0/spec/terms/2/series"
+
+
+def _target_term(lag) -> dict:
+    doc = example("design-example")
+    term = doc["models"][0]["spec"]["terms"][2]
+    term["series"] = doc["models"][0]["spec"]["target"]["series"]
+    if lag is None:
+        term.pop("lag")
+    else:
+        term["lag"] = lag
+    return _refit(doc)
+
+
+@pytest.mark.parametrize("lag", [None, 0, 1, 2])
+def test_a_term_on_the_targets_own_series_is_refused_at_its_pointer_issue_45(lag):
+    doc = _target_term(lag)
+    entry = {k: v for k, v in doc["models"][0].items() if k != "checks"}
+
+    for problems in (
+        _problems(doc),
+        _problems(json.dumps(doc)),
+        _model_problems(lambda: dm.Model.from_dict(entry)),
+        _model_problems(lambda: dm.Model(entry["name"], entry["spec"], entry["state"])),
+    ):
+        ((pointer, message),) = [p for p in problems if p[0].endswith("/spec/terms/2/series")]
+        assert _TARGET_TERM.endswith(pointer)
+        assert "'default_rate' is the target's series" in message and "§5.3" in message
+
+
+def test_the_issues_lagged_target_is_refused_and_not_scored_from_the_scenario_issue_45():
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [
+            {"name": "c", "type": "const", "estimate": 1.0},
+            {"name": "y_lag1", "type": "series", "series": "y", "lag": 1, "estimate": 0.5},
+        ],
+        "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "none"},
+    }
+    state = {"origin": "2025Q4", "gap": 0.0, "anchor": {"y": [2.0]}}
+
+    problems = _model_problems(lambda: dm.Model("ar", spec, state))
+
+    assert [pointer for pointer, _ in problems] == ["/spec/terms/1/series"]
+
+
+def test_without_time_a_term_may_read_a_column_named_as_the_target_issue_45():
+    # Rows are independent without time: the column is the caller's data, not a projection.
+    spec = example("cross-section")["models"][1]["spec"]
+    spec["terms"][1]["series"] = spec["target"]["series"]
+
+    assert dm.Model("m", spec).id == dm.identity(spec)
+
+
+def _model_problems(build) -> list[tuple[str, str]]:
+    with pytest.raises(ValidationError) as caught:
+        build()
+    return list(caught.value.problems)
 
 
 @pytest.mark.parametrize(
@@ -799,6 +883,17 @@ def test_the_covariance_matrix_is_symmetric_to_its_tolerance():
         assert "/matrix/1/0" in message and "not symmetric" in message
 
 
+def test_the_symmetry_tolerance_is_the_designs_1e_10_issue_47():
+    # The values written out: the straddle above takes its limit from the constant itself.
+    assert SYMMETRY == 1e-10
+    for value in (7.92e-10, -7.92e-10):  # 0.99 of 1e-10 times sqrt(4 times 16)
+        assert len(ModelSet.from_dict(_symmetric_case(value))) == 2
+    for value in (8.08e-10, -8.08e-10):  # 1.01 of it
+        assert _pointers(_symmetric_case(value)) == [
+            "/models/0/spec/uncertainty/covariance/matrix/0/1"
+        ]
+
+
 def test_every_asymmetric_pair_is_reported_once():
     doc = example("design-example")
     matrix = doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"]
@@ -978,3 +1073,173 @@ def test_canonical_counts_the_depth_of_objects_as_of_arrays():
     assert caught.value.problems == (
         ("/a" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
     )
+
+
+# --- set.by (design §5.6, §7.3, #52) ----------------------------------------------------------
+
+BY_LIMIT = 64  # design §7.3, written out: `_limits.MAX_BY` must say the same
+
+
+def _by(n: int) -> tuple[list[dm.Model], dict]:
+    """One constant model, routed by a key of `n` columns, and the segmented document."""
+    m = dm.Model("a", {"kind": "linear", "target": {"series": "y"},
+                       "terms": [{"name": "const", "type": "const", "estimate": 1.0}]})  # fmt: skip
+    columns = [f"c{i}" for i in range(n)]
+    doc = {"schema": "dazmodel/1", "models": [m.to_dict()],
+           "set": {"kind": "segmented", "by": columns,
+                   "routes": [{"key": dict.fromkeys(columns, "v"), "id": m.id}]}}  # fmt: skip
+    return [m], doc
+
+
+def _every_way_in(n: int) -> list:
+    """`load`, `ModelSet.from_dict`, the constructor and `segmented()` on a key of `n` columns."""
+    models, doc = _by(n)
+    columns = doc["set"]["by"]
+    return [
+        lambda: _load_text(json.dumps(doc)),
+        lambda: ModelSet.from_dict(doc),
+        lambda: ModelSet(models, set=doc["set"]),
+        lambda: dm.segmented({("v",) * n: models[0]}, by=columns),
+    ]
+
+
+def test_the_by_limit_is_the_designs_issue_52():
+    from dazmodel import _limits
+
+    assert _limits.MAX_BY == BY_LIMIT
+
+
+@pytest.mark.parametrize("n", [BY_LIMIT - 1, BY_LIMIT])
+def test_by_up_to_the_limit_loads_by_every_way_in_issue_52(n):
+    for way in _every_way_in(n):
+        assert len(way().set["by"]) == n
+
+
+def test_by_past_the_limit_is_refused_at_set_by_by_every_way_in_issue_52():
+    for way in _every_way_in(BY_LIMIT + 1):
+        with pytest.raises(ValidationError) as caught:
+            way()
+        assert caught.value.problems == (
+            ("/set/by", f"has {BY_LIMIT + 1} items; at most {BY_LIMIT} allowed"),
+        )
+
+
+def test_a_long_by_is_refused_in_linear_time_issue_52():
+    """`uniqueItems` and the key checks were quadratic: 16,000 columns took 32 s (#52)."""
+    import time
+
+    _, doc = _by(200_000)
+    doc["set"]["by"][-1] = "c0"  # one repeated column, found too
+    text = json.dumps(doc)
+
+    start = time.perf_counter()
+    problems = _problems(text)
+    elapsed = time.perf_counter() - start
+
+    assert problems == [
+        ("/set/by", f"has 200000 items; at most {BY_LIMIT} allowed"),
+        ("/set/by/199999", '"c0" repeats /set/by/0'),
+    ]
+    assert elapsed < 20, f"{elapsed:.1f} s: quadratic in the columns"
+
+
+# --- a simulated check's draws times periods (design §7.3, §8.6, #42) -------------------------
+
+SIMULATED_LIMIT = 4_000_000  # design §7.3, written out: `_limits.MAX_SIMULATED` must say the same
+
+
+def _growth_entry(draws: int, periods: int, *, driver: bool = False, unread: int = 0) -> dict:
+    """A `growth` model whose check simulates `draws` paths of `periods` (sigma 0: each is 1.0).
+
+    With `driver`, the model reads a series x, which the check gives for `periods`, and an
+    `unread` column of another length that the model does not read.
+    """
+    terms = [{"name": "c", "type": "const", "estimate": 0.0}]
+    if driver:
+        terms.append({"name": "x", "type": "series", "series": "x", "estimate": 0.0})
+    k = len(terms)
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y", "chain": [{"op": "growth", "lag": 1}]},
+        "terms": terms,
+        "uncertainty": {"covariance": {"type": "nonrobust", "matrix": [[0.0] * k] * k},
+                        "dist": "normal", "residual_sd": 0.0},
+        "time": {"frequency": "M", "anchoring": {"rule": "none"}, "correction": "simulation",
+                 "draws": draws, "seed": 0},
+    }  # fmt: skip
+    check_input = {"x" if driver else "w": [0.0] * periods}
+    if unread:
+        check_input["note"] = [0.0] * unread
+    return {
+        "name": "m",
+        "id": dm.identity(spec),
+        "spec": spec,
+        "state": {"origin": "2025-12", "gap": 0.0, "anchor": {"y": [1.0]}},
+        "checks": [{"origin": "2025-12", "input": check_input, "mean": [1.0] * periods}],
+    }
+
+
+def _ways_in(entry: dict) -> list:
+    """`load`, `ModelSet.from_dict`, `Model(...)` and `Model.from_dict`, with the base pointer."""
+    doc = {"schema": "dazmodel/1", "models": [entry]}
+    parts = {k: v for k, v in entry.items() if k not in ("name", "id", "spec", "state")}
+    return [
+        ("/models/0", lambda: _load_text(json.dumps(doc))[0]),
+        ("/models/0", lambda: ModelSet.from_dict(doc)[0]),
+        ("", lambda: dm.Model(entry["name"], entry["spec"], entry["state"], **parts)),
+        ("", lambda: dm.Model.from_dict(entry)),
+    ]
+
+
+def test_the_simulated_check_limit_is_the_designs_issue_42():
+    from dazmodel import _limits
+
+    assert _limits.MAX_SIMULATED == SIMULATED_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("draws", "periods", "options"),
+    [
+        (173_913, 23, {}),  # the limit - 1
+        (1_000_000, 4, {}),  # the limit
+        (800_000, 5, {"driver": True, "unread": 50}),  # the limit: only the series read count
+    ],
+)
+def test_a_simulated_check_up_to_the_limit_is_rescored_by_every_way_in_issue_42(
+    draws, periods, options
+):
+    assert draws * periods == SIMULATED_LIMIT - (draws == 173_913)
+    for _, way in _ways_in(_growth_entry(draws, periods, **options)):
+        assert way().checks[0]["mean"] == (1.0,) * periods
+
+
+@pytest.mark.parametrize(
+    ("draws", "periods", "options"),
+    [
+        (97_561, 41, {}),  # the limit + 1
+        (1_000_000, 1_000, {}),  # #42's 4 KB check, which needed some 30 GiB
+        (1_000_000, 5, {"driver": True}),
+    ],
+)
+def test_a_simulated_check_past_the_limit_is_refused_before_simulating_issue_42(
+    draws, periods, options
+):
+    import tracemalloc
+
+    for base, way in _ways_in(_growth_entry(draws, periods, **options)):
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValidationError) as caught:
+                way()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert caught.value.problems == (
+            (
+                f"{base}/checks/0/input",
+                f"model 'm': the check simulates {draws} draws of {periods} periods, "
+                f"{draws * periods} values; a reader rescores at most {SIMULATED_LIMIT} "
+                "(§7.3)",
+            ),
+        )
+        assert peak < 32 * 2**20, f"{peak / 2**20:.0f} MiB: the check was simulated"

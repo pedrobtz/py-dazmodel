@@ -91,7 +91,7 @@ def _parts(est: Any) -> tuple[Any, list[tuple[str, Any]], list[str] | None]:
         )
     scalers = []
     for name, step in steps[:-1]:
-        if step is None or (isinstance(step, str) and step == "passthrough"):
+        if _skipped(step):
             continue
         if not _is(step, _PREPROCESSING, SCALERS) or getattr(step, "clip", False):
             what = "a MinMaxScaler with clip=True" if getattr(step, "clip", False) else None
@@ -170,9 +170,26 @@ def _params(final: Any) -> dict[str, Any]:
     return out
 
 
+def _skipped(step: Any) -> bool:
+    return step is None or (isinstance(step, str) and step == "passthrough")
+
+
+def _fitted_names(est: Any) -> Any:
+    """`feature_names_in_` of the step that saw the caller's columns, or None.
+
+    A Pipeline delegates the attribute to its first step, which has none when
+    it is ``"passthrough"`` or None; the first step that is neither (a scaler,
+    else the final estimator) was fitted on the caller's columns. A later step
+    is not asked: it saw what the earlier ones gave it, not the caller's input.
+    """
+    if _is(est, _PIPELINE, ("Pipeline",)):
+        est = next((step for _, step in est.steps if not _skipped(step)), None)
+    return getattr(est, "feature_names_in_", None)
+
+
 def _names(est: Any, features: Any, p: int) -> tuple[list[str], Any]:
     """The fitted design's feature columns, and the mapping of them to terms (or None)."""
-    fitted_names = getattr(est, "feature_names_in_", None)
+    fitted_names = _fitted_names(est)
     known = None if fitted_names is None else [str(c) for c in fitted_names]
     if features is None:
         if known is None:

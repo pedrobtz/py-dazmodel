@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-by-length",
+ "description": "set.by of 65 columns",
+ "file": "files/refuse-segmented-by-length.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/by"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

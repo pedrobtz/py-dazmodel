@@ -279,6 +279,20 @@ the Stage 2 note left to scoring, so a file that loads scores.
   (§8.5), naming it, which is the only place an indefinite matrix does
   harm.
 
+Settled 2026-12-17 (Stage 15, review, #45), by the coordinator: **with
+`time`, no `series` term reads the target's own series.** The reader
+refuses one at `/spec/terms/<k>/series`, whatever its lag or chain, and
+both adapters refuse such a fit at that pointer, since every export
+passes the reader. A model with `time` projects its target, but `predict`
+would read such a term from the scenario's column of the target: the
+caller's path of the target, not the model's projection, so a forecast
+from horizon 2 on would be conditional on the answer it gives. `dazflow`
+refuses a driver that is the target, so no projection of its would
+agree. Refusing is the reversible choice; scoring a lagged target
+recursively from the projected levels belongs to #37 after 0.1.0 (D18).
+Without `time` rows are independent and a column named as the target is
+the caller's data, so the rule does not apply.
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -399,7 +413,9 @@ choice the reversible one where there was a doubt.
   an integer the same number, so the integral float 3.0 (a pandas
   integer column with a missing value holds floats) matches 3, and 3.5
   matches nothing; a boolean matches nothing (`true` is not 1), nor does
-  any other value. A value that is None, NaN or pandas' NA or NaT is
+  any other value: a number is a Python or NumPy integer or float, so a
+  `Fraction` or a `Decimal`, which JSON does not hold, matches nothing
+  either (settled 2026-12-17, Stage 15, review, #55). A value that is None, NaN or pandas' NA or NaT is
   missing and, as the owner decided, matches no route. Reason: JSON
   equality is what the id hashes (§7.1) and any language implements; one
   type per column lets a CSV cell be read without guessing (§9); floats,
@@ -427,13 +443,24 @@ choice the reversible one where there was a doubt.
   meaning for scenarios of periods, and how scenarios would be routed is
   not designed. A later version can allow it without refusing any file
   that loads now.
-- **The set id** also hashes `by` as written, the routes, and the
-  fallback when it is an id. The routes are hashed as their `key` and
-  `id` alone, sorted by the bytes of their canonical form (§7.1), so
-  neither the routes' order in the file nor a route's annotation changes
-  the id, and `null` and an absent fallback give one id. Reason: the
-  routing decides every prediction, so the id an extracted model cites
-  names it; the order of the routes decides nothing.
+- **The set id** also hashes `by`, the routes, and the fallback when it
+  is an id. The routes are hashed as their `key` and `id` alone, sorted
+  by the bytes of their canonical form (§7.1), so neither the routes'
+  order in the file nor a route's annotation changes the id, and `null`
+  and an absent fallback give one id. Reason: the routing decides every
+  prediction, so the id an extracted model cites names it; the order of
+  the routes decides nothing.
+  Settled 2026-12-17 (Stage 15, review, #55), by the coordinator: **no
+  order that routes no row differently reaches a segmented set's id.**
+  Its model ids are hashed sorted, not in file order, and `by` sorted by
+  code point, not as written: `segmented()` writes the models in the
+  order its mapping first names them, so two mappings of one routing in
+  another order gave two ids, and `by=["region", "band"]` and
+  `["band", "region"]` with the same keys did too. A key is an object by
+  column, so `by`'s order carries no meaning in the file; it only orders
+  the values of `segmented()`'s tuple keys and of messages, neither of
+  which the id names. Other kinds keep the model ids in file order, which
+  a search's ranking may follow.
 - **Members are models.** Lookup, extraction (`m.save` writes
   `provenance.set`, the id unchanged) and the rescoring of each model's
   `checks` on its own input (§8.6) are as in any set; the set has no
@@ -596,6 +623,15 @@ left out are different specs, so `"lag": 0` or `"chain": []` and no
 `lag` or `chain` give different ids; both are legal. A producer should
 always omit defaults or always write them; the adapters omit them.
 
+Settled 2026-12-17 (Stage 15, review, #54): **a string is its value.** A
+`str` subclass that overrides `__str__`, such as a `(str, Enum)` member
+(`str(Segment.SME)` is `'Segment.SME'` where `Segment.SME == "sme"`), is
+read as the string it equals wherever a value becomes JSON or text: in
+what `Model`, `ModelSet` and `segmented()` are given (keys too), in a
+routing key, and in a prediction's scenario, period and note labels.
+Reason: `json` writes it and `canonical()` hashes it so, and `identity(spec)`
+must equal `Model(name, spec).id` for any producer.
+
 The data fingerprint is not in the id (D5): an identical equation is the
 same model whatever data produced it, and `provenance.data` records the
 data.
@@ -637,10 +673,12 @@ tested at limit − 1, limit and limit + 1:
 
 | Limit | Value | Reason |
 | --- | --- | --- |
-| File size | 64 MiB (67,108,864 bytes) | A 1,000-term covariance matrix is about 25 MB; a search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. |
+| File size | 64 MiB (67,108,864 bytes) | A search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. Settled 2026-12-17 (Stage 15, review, #46): `save` refuses, before writing anything, a file larger than the limit, naming its size, so the package never writes a file its reader refuses; by every way out (a path, a binary or text file, `Model.save`, a model extracted from a set). As `save` lays a file out, one number a line 16 spaces in, a 1,000-term covariance matrix of full-precision doubles is about 38 MiB (39.8 MB), not the 25 MB first estimated, and the ceiling is near 1,290 terms. Writing a matrix row a line would shrink it by some 40%, a change of `save`'s layout (§9) left for later. |
 | Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
 | `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
+| Values a simulated check draws, `draws` × the check's periods | 4,000,000 | Settled 2026-12-17 (Stage 15, review, #42). Rescoring a `simulation` model's check (§8.6) draws `standard_normal((draws, H))` and takes the paths through the chain's inverse, about 36 bytes a value at the peak: 140 MiB here, where a 4 KB check of 1,000 periods at the most draws needed some 30 GiB. The adapters' check is 4 periods at 2,000 draws, and 4 periods at the most draws reach the limit. H is the check's periods as `predict` counts them: the series the terms read, or every column when they read none. A check past it is refused at `.../checks/<k>/input` before anything is drawn, by every way in, naming the draws, the periods and the limit. Simulating in chunks would bound the memory but not the time. |
 | Models in a file | 1,000 | Finalists and segments (D7) are tens to hundreds. In the schema as `maxItems`; `ModelSet` applies it too. |
+| Key columns of a segmented set, `set.by` | 64 | Settled 2026-12-17 (Stage 15, review, #52). A segment is named by a few columns (a region, a band), and every route's key holds all of them, so a longer `by` is not a routing but a file built to be slow. In the schema as `maxItems`, so every way in refuses it at `/set/by`. `uniqueItems` groups the items by their JSON value and the key checks look columns up in a set, so both are linear in the columns; they were quadratic (16,000 columns took 32 s). |
 
 Strict parsing refuses, besides duplicate keys and `NaN`, `Infinity` and
 `-Infinity`: a number that overflows binary64 (`1e400`, which Python
@@ -723,6 +761,20 @@ Settled 2026-12-17 (Stage 5), with a time layer:
   unemployment is outside its fitted range [3.4, 7.0] at 2 periods,
   first at 2026Q4 (7.6)`. Without a time layer the note counts rows and
   names the first one's position.
+
+Settled 2026-12-17 (Stage 15, review):
+
+- **A masked entry is missing** (#43). A NumPy masked array, in `data`,
+  a scenario, `history` or a chain's own input (§6), is read with each
+  masked entry as NaN, so it is refused as any missing value is, naming
+  its series and row or period; `np.asarray` would drop the mask and
+  score the data under it, often a sentinel such as −999. Reason: masked
+  arrays are NumPy's missing values, the package's one dependency, and
+  pandas' missing values are already refused.
+- **A history level that is not finite** is refused where the anchor
+  has a level too (#49, item 7), naming the series and period: NaN agreed
+  with nothing and an infinity with every level (|a − ∞| ≤ 1e-12 · ∞), so
+  an infinite level was taken as agreeing.
 
 ### 8.2 The linear predictor and the link
 
@@ -959,7 +1011,9 @@ Settled 2026-12-17 (Stage 6):
   is checked: intervals follow from the stored covariance by §8.5.
   A `simulation` check is rescored with the stored `draws` and `seed`, so
   in NumPy's stream (§8.4); a reader without it can verify the other
-  corrections only.
+  corrections only. One whose `draws` × periods passes §7.3's limit is
+  refused at `.../checks/<k>/input` without being rescored (2026-12-17,
+  #42).
 - **AR errors.** A model with `spec.errors` that has checks is refused at
   `.../checks` as needing a newer `dazmodel`, since 0.1 does not score AR
   errors (§4): a file that loads has had its checks rescored, so 0.1
@@ -978,6 +1032,13 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   columns are read as they are, not as numbers, and give the rows; a
   missing key column, or key columns of different lengths, is an
   `InputError` naming it. A key column may also be a model's input.
+  Settled 2026-12-17 (Stage 15, review, #51): a mapping's columns are
+  arrays whatever their array type, as `Model.predict` reads them: a
+  pandas Series, Index or array (`StringArray`, `IntegerArray`,
+  `Categorical`, the `values` of a string column in pandas 3) through its
+  own `to_numpy` and `take`, anything else through `np.asarray`; only a
+  string, a number, None or a 0-d array is one row. Before, such a column
+  was taken for one value, so a one-row mapping went to the fallback.
 - **Routing.** A row's key is its values in the `by` columns, matched as
   §5.6 says; the route of that key gives its model, and a row no route
   takes goes to the fallback. Each route's rows, in `data`'s order, are
@@ -1160,6 +1221,9 @@ names, model ids, unknown annotations) follow in code point order, so
 the bytes depend on the values only. An integral float in an integer
 field (`"lag": 1.0`) is written as an integer. The file is UTF-8 (not
 `\u` escapes), indented by two spaces, with a final newline.
+Settled 2026-12-17 (Stage 15, review, #46): `save` refuses a file larger
+than `load` reads (§7.3) with a `ValidationError` at the root, naming its
+size, before anything is written, so a saved file always loads.
 
 The command line covers the same: `dazmodel show models.json` (the
 table), `dazmodel validate models.json` and
@@ -1194,7 +1258,14 @@ CSV is long, with a `scenario` column for time-series models.
     and exits with 0. A `DazmodelError`, a file that cannot be opened,
     or a CSV it refuses (below) writes `dazmodel: error: <message>` on
     stderr and exits with 1; the message is the library's own. A usage
-    error exits with 2, as argparse does.
+    error exits with 2, as argparse does. Settled 2026-12-17 (Stage 15,
+    review, #53), by the coordinator: `predict` writes each of the
+    prediction's notes to stderr after the CSV, in `Prediction.notes`'
+    order, one `dazmodel: note: <note>` line each, and still exits with
+    0; stdout is unchanged. A fallback that scores rows (D17, §8.7) and a
+    value outside its fitted range (§8.1) are then seen in a batch job,
+    as the library shows them. Whether a note should fail the command (a
+    `--strict` flag) is left to the owner.
   - **`show FILE`** prints the number of models and the selected one,
     then `ModelSet.table()` aligned in columns. Ids are cut to 19
     characters, terms are counted and numbers are printed with `.6g`.
@@ -1439,6 +1510,14 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   `ValidationError` at `/spec/target`. Reason: §9's
   `dm.from_sklearn(clf, name="churn")` stays valid, and no argument is
   added to §10.1's signature.
+  Settled 2026-12-17 (Stage 15, review, #44): a `Pipeline`'s
+  `feature_names_in_` are those of its first step that is not
+  `"passthrough"` or `None` (a scaler, else the final estimator): that
+  step saw the caller's columns. scikit-learn delegates the attribute to
+  the first step, which has none when it is a passthrough, so a pipeline
+  fitted on a frame read as one fitted on an array and a swapped
+  `features` list exported unchecked. A later step is not asked, since it
+  saw what the earlier ones gave it.
 - **With `data`.** The design is rebuilt from `data` alone: its rows are
   all of `data`'s (with a time layer, its periods from the first one
   every chain, lag and the target chain can read), which is why `data`
@@ -1803,6 +1882,9 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   matching and a rule that is data in the file keep the routing
   reproducible in any language; time-series members, other key types and
   models no route reaches are refused for now, each reversible.
+- **D18, a lagged target** (2026-12-17, Stage 15, #45): with `time`, a
+  term on the target's own series is refused (§5.3), as `dazflow`
+  refuses such a driver, until recursive scoring (#37) is designed.
 
 ## 16. Roadmap
 

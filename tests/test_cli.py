@@ -141,8 +141,9 @@ def test_predict_writes_quoted_scenario_names_and_every_level_as_pandas_does(
 
     code, out, err = _run(capsys, "predict", file, path, "--model", name)
 
-    assert (code, err) == (0, "")
-    assert out == _frame_csv(model.predict(scenarios))
+    expected = model.predict(scenarios)
+    assert (code, err) == (0, "".join(f"dazmodel: note: {n}\n" for n in expected.notes))
+    assert out == _frame_csv(expected)
     assert '"base, ""q"""' in out
 
 
@@ -269,9 +270,10 @@ def test_predict_routes_a_segmented_files_rows_as_the_library_routes_a_frame(cap
 
     code, out, err = _run(capsys, "predict", SEGMENTED, path)
 
-    assert (code, err) == (0, "")
-    assert out == _frame_csv(expected)
+    # The library's notes, the fallback's last, each on a line of stderr (design §9, #53).
     assert expected.notes[-1].startswith("2 rows have no route")
+    assert (code, err) == (0, "".join(f"dazmodel: note: {n}\n" for n in expected.notes))
+    assert out == _frame_csv(expected)
 
 
 @pytest.mark.core
@@ -290,6 +292,51 @@ def test_predict_on_a_segmented_file_writes_the_librarys_numbers_bit_for_bit(cap
     header, *lines = _rows(out)
     assert (code, header) == (0, ["mean"])
     assert [float(line[0]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+
+
+def _fallback_file(tmp_path) -> Path:
+    file = tmp_path / "fallback.json"
+    dm.segmented({"retail": _flat("retail", 1.0, None), "sme": _flat("sme", 2.0, None)},
+                 by="segment", fallback=_flat("pooled", 9.0, None)).save(file)  # fmt: skip
+    return file
+
+
+@pytest.mark.core
+def test_predict_writes_the_fallbacks_note_to_stderr_and_exits_0_issue_53(capsys, tmp_path):
+    file = _fallback_file(tmp_path)
+    path = _csv(tmp_path, "segment,x\nretail,0\nSME,0\ncorporate,0\n")
+
+    code, out, err = _run(capsys, "predict", file, path)
+
+    assert (code, out) == (0, "mean\n1.0\n9.0\n9.0\n")
+    assert err == (
+        "dazmodel: note: 2 rows have no route and are scored by the fallback model 'pooled': "
+        "segment = 'SME' (1 row, at position 1), segment = 'corporate' (1 row, at position 2)\n"
+    )
+    library = dm.load(file).predict({"segment": ["retail", "SME", "corporate"]})
+    assert err == "".join(f"dazmodel: note: {n}\n" for n in library.notes)
+
+
+@pytest.mark.core
+def test_predict_writes_nothing_to_stderr_when_every_key_is_routed_issue_53(capsys, tmp_path):
+    file = _fallback_file(tmp_path)
+    path = _csv(tmp_path, "segment,x\nretail,0\nsme,0\n")
+
+    assert _run(capsys, "predict", file, path) == (0, "mean\n1.0\n2.0\n", "")
+
+
+@pytest.mark.core
+def test_predict_writes_one_models_out_of_range_notes_to_stderr_issue_53(capsys, tmp_path):
+    file = tmp_path / "ranged.json"
+    dm.Model("m", _flat("m", 1.0).spec, inputs={"ltv": {"range": [0.0, 1.0]}}).save(file)
+    path = _csv(tmp_path, "ltv\n0.5\n3.0\n")
+    library = dm.load(file).predict({"ltv": [0.5, 3.0]})
+
+    code, out, err = _run(capsys, "predict", file, path)
+
+    assert library.notes, "a value outside the fitted range is noted (design §8.1)"
+    assert (code, out) == (0, "mean\n1.25\n2.5\n")
+    assert err == "".join(f"dazmodel: note: {n}\n" for n in library.notes)
 
 
 @pytest.mark.core
@@ -585,6 +632,26 @@ def test_a_csv_that_is_not_utf8_is_refused(capsys, tmp_path):
 
     _refused(capsys, f"{path} is not UTF-8 text: invalid continuation byte at byte 7",
              "predict", DESIGN, path, "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_a_row_longer_than_the_header_is_refused_not_cut_issue_48(capsys, tmp_path):
+    path = _csv(tmp_path, "customer,tenure\nc1,12,99\n")
+
+    _refused(capsys, f"{path}: line 2 has 3 fields, but the header names 2", "predict", DESIGN,
+             path, "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_a_byte_order_mark_before_a_column_the_model_reads_is_not_part_of_its_name_issue_48(
+    capsys, tmp_path
+):
+    marked = tmp_path / "bom.csv"
+    marked.write_bytes(b"\xef\xbb\xbf" + b"tenure\n12\n")
+
+    assert _run(capsys, "predict", DESIGN, marked, "--model", "churn") == _run(
+        capsys, "predict", DESIGN, _csv(tmp_path, "tenure\n12\n"), "--model", "churn"
+    )
 
 
 @pytest.mark.core

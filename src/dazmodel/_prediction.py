@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from dazmodel._json import text
+
 __all__ = ["Prediction"]
 
 
@@ -103,12 +105,12 @@ class Prediction:
         put(self, "_lower", lower)
         put(self, "_upper", upper)
         put(self, "_origin", origin)
-        put(self, "_notes", tuple(str(n) for n in notes))
+        put(self, "_notes", tuple(text(n) for n in notes))
         put(self, "_index", index)
         if (scenario is None) != (period is None):
             raise ValueError("scenario and period are given together, or neither")
         if scenario is not None:
-            scenario, period = tuple(str(s) for s in scenario), tuple(str(p) for p in period)
+            scenario, period = tuple(text(s) for s in scenario), tuple(text(p) for p in period)
             if len(scenario) != mean.shape[0] or len(period) != mean.shape[0]:
                 raise ValueError(f"scenario and period need one label per row ({mean.shape[0]})")
         put(self, "_scenario", scenario)

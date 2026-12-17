@@ -96,18 +96,16 @@ def test_churn_is_a_logistic_regression_without_intervals():
     assert len(entry["checks"]) == 1
 
 
-def _written(capsys, *argv) -> list[list[str]]:
+def _written(capsys, *argv, notes=()) -> list[list[str]]:
+    """The CSV `dazmodel` writes; its stderr holds the prediction's notes, one line each (#53)."""
     assert main([str(a) for a in argv]) == 0
     out, err = capsys.readouterr()
-    assert err == ""
+    assert err == "".join(f"dazmodel: note: {n}\n" for n in notes)
     return list(csv.reader(out.splitlines()))
 
 
 @pytest.mark.core
 def test_the_command_line_scores_the_example_scenarios_as_predict_does(capsys):
-    rows = _written(
-        capsys, "predict", MODELS, EXAMPLES / "scenarios.csv", "--model", "default_rate"
-    )
     with open(EXAMPLES / "scenarios.csv", newline="") as f:
         given = list(csv.DictReader(f))
     names = list(dict.fromkeys(r["scenario"] for r in given))
@@ -116,6 +114,10 @@ def test_the_command_line_scores_the_example_scenarios_as_predict_does(capsys):
         for n in names
     }
     pred = dm.load(MODELS)["default_rate"].predict(paths)
+    rows = _written(
+        capsys, "predict", MODELS, EXAMPLES / "scenarios.csv", "--model", "default_rate",
+        notes=pred.notes,
+    )  # fmt: skip
 
     assert rows[0] == [
         "scenario",
@@ -138,13 +140,14 @@ def test_the_command_line_scores_the_example_scenarios_as_predict_does(capsys):
 
 @pytest.mark.core
 def test_the_command_line_scores_the_example_customers_as_predict_does(capsys):
-    rows = _written(capsys, "predict", MODELS, EXAMPLES / "customers.csv", "--model", "churn")
     with open(EXAMPLES / "customers.csv", newline="") as f:
         tenure = [float(r["tenure"]) for r in csv.DictReader(f)]
+    pred = dm.load(MODELS)["churn"].predict({"tenure": tenure})
 
-    assert rows == [["mean"]] + [
-        [repr(float(v))] for v in dm.load(MODELS)["churn"].predict({"tenure": tenure}).mean
-    ]
+    rows = _written(capsys, "predict", MODELS, EXAMPLES / "customers.csv", "--model", "churn",
+                    notes=pred.notes)  # fmt: skip
+
+    assert rows == [["mean"]] + [[repr(float(v))] for v in pred.mean]
 
 
 def _numbers_close(ours, theirs, where="") -> list[str]:

@@ -22,10 +22,19 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _corrections, _equation, _json, _periods, _predict, _schema, _segmented
+from dazmodel import (
+    _corrections,
+    _equation,
+    _inputs,
+    _json,
+    _periods,
+    _predict,
+    _schema,
+    _segmented,
+)
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
-from dazmodel._limits import CHECK, MAX_MODELS, SYMMETRY
+from dazmodel._limits import CHECK, MAX_BYTES, MAX_MODELS, MAX_SIMULATED, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
@@ -188,6 +197,21 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
         else:
             seen[name] = k
 
+    # With time, the target is projected: a term on it would read the caller's path of the
+    # target, not the projection, so it is refused until a lagged target is scored (§5.3).
+    target = spec.get("target")
+    own = target.get("series") if isinstance(target, Mapping) else None
+    if isinstance(spec.get("time"), Mapping) and isinstance(own, str):
+        for k, term in enumerate(terms):
+            if isinstance(term, Mapping) and term.get("series") == own:
+                out.append(
+                    (
+                        f"{base}/spec/terms/{k}/series",
+                        f"{own!r} is the target's series: a model with spec.time projects it, "
+                        "and no term reads it, lagged or not (§5.3)",
+                    )
+                )
+
     uncertainty = spec.get("uncertainty")
     covariance = uncertainty.get("covariance") if isinstance(uncertainty, Mapping) else None
     matrix = covariance.get("matrix") if isinstance(covariance, Mapping) else None
@@ -290,6 +314,20 @@ def _number(x: Any) -> bool:
     return isinstance(x, int | float) and not isinstance(x, bool)
 
 
+def _simulated(model: "Model", data: Mapping[str, Any]) -> tuple[int, int] | None:
+    """The draws and periods rescoring a check simulates, or None for no simulation (§7.3).
+
+    The periods are the scenario's, as `_inputs.columns` counts them: the
+    series the terms read, or every column when they read none.
+    """
+    time = model.spec.get("time")
+    if time is None or time["correction"] != "simulation":
+        return None
+    read = {t["series"] for t in model.spec["terms"] if t["type"] == "series"}
+    columns = [v for k, v in data.items() if k in read] if read else list(data.values())
+    return int(time["draws"]), max((_inputs._rows(v) for v in columns), default=1)
+
+
 def _check_problems(model: "Model", base: str) -> list[Problem]:
     """Each of `model`'s checks rescored with `predict` (design §8.6).
 
@@ -315,6 +353,17 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
     for k, check in enumerate(checks):
         where = f"{base}/checks/{k}"
         data = _thaw(check["input"])
+        simulated = _simulated(model, data)
+        if simulated is not None and simulated[0] * simulated[1] > MAX_SIMULATED:
+            draws, periods = simulated
+            out.append(
+                (
+                    f"{where}/input",
+                    f"model {name!r}: the check simulates {draws} draws of {periods} periods, "
+                    f"{draws * periods} values; a reader rescores at most {MAX_SIMULATED} (§7.3)",
+                )
+            )
+            continue  # refused before anything is drawn: memory grows with draws times periods
         if model.state is not None:
             data = {_CHECK_SCENARIO: data}
         try:
@@ -806,6 +855,12 @@ class Model:
         ----------
         path_or_file
             A path, or a file object open for writing (binary or text).
+
+        Raises
+        ------
+        ValidationError
+            When the file would be larger than `load` reads (64 MiB, design
+            §7.3), before anything is written.
         """
         if self._set_id is None:
             ModelSet([self]).save(path_or_file)
@@ -1016,10 +1071,12 @@ class ModelSet(Sequence[Model]):
         ``"sha256:"`` and the hex SHA-256 of the canonical form of
         ``{"dazmodel": 1, "models": [<model ids in file order>],
         "set": {"kind": ..., "entries": ..., "search": ..., "incumbent": ...}}``,
-        keys the ``set`` block lacks left out. ``selected``,
-        ``full_results`` and unknown keys are not in it, so `select` keeps
-        it; it is what a model extracted with `Model.save` cites in
-        ``provenance.set``.
+        keys the ``set`` block lacks left out. A segmented set adds its
+        ``by``, ``routes`` and ``fallback``, and hashes its model ids and
+        ``by`` sorted, so no order that routes no row differently changes
+        it. ``selected``, ``full_results`` and unknown keys are not in it,
+        so `select` keeps it; it is what a model extracted with
+        `Model.save` cites in ``provenance.set``.
         """
         return self._id
 
@@ -1302,11 +1359,23 @@ class ModelSet(Sequence[Model]):
         Raises
         ------
         ValidationError
-            When the set has no model: a file holds at least one.
+            When the set has no model: a file holds at least one; or when the
+            file would be larger than `load` reads (64 MiB, design §7.3), before
+            anything is written.
         """
         if not self._models:
             raise ValidationError([("/models", "a file needs at least one model")])
         data = _json.dumps(self.to_dict())
+        if len(data) > MAX_BYTES:
+            raise ValidationError(
+                [
+                    (
+                        "",
+                        f"the file would be {len(data)} bytes, larger than {MAX_BYTES} bytes "
+                        "(64 MiB), the reader's limit: load would refuse it (§7.3)",
+                    )
+                ]
+            )
         if isinstance(path_or_file, str) or hasattr(path_or_file, "__fspath__"):
             with open(path_or_file, "wb") as f:
                 f.write(data)

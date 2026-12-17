@@ -1,0 +1,18 @@
+{
+ "case": "refuse-simulated-check",
+ "description": "a check of 97561 draws of 41 periods, 4000001 values, refused before it is simulated",
+ "file": "files/refuse-simulated-check.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/checks/0/input"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

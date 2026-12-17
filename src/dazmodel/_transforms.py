@@ -27,7 +27,8 @@ from typing import Any, ClassVar
 import numpy as np
 
 from dazmodel._errors import InputError, ValidationError
-from dazmodel._json import plain
+from dazmodel._inputs import unmasked
+from dazmodel._json import plain, text
 from dazmodel._schema import problems, shaped
 
 __all__ = ["Chain", "Operation", "parse_chain"]
@@ -63,7 +64,7 @@ class _Where:
 def _labels(periods: Any, n: int, what: str) -> list[str] | None:
     if periods is None:
         return None
-    labels = [str(p) for p in periods]
+    labels = [text(p) for p in periods]
     if len(labels) != n:
         raise InputError(f"{len(labels)} periods given for {n} values; periods label {what}")
     return labels
@@ -71,7 +72,7 @@ def _labels(periods: Any, n: int, what: str) -> list[str] | None:
 
 def _array(x: Any, what: str) -> np.ndarray:
     try:
-        a = np.asarray(x)
+        a = np.asarray(unmasked(x))  # a masked entry is NaN, refused as not finite (#43)
     except ValueError:  # ragged nesting
         raise InputError(f"{what} is not an array of numbers: its rows differ in length") from None
     if a.dtype.kind not in "biuf":

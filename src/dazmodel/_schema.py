@@ -103,6 +103,25 @@ def _equal(a: Any, b: Any) -> bool:
     return a is None and b is None
 
 
+def _hashed(x: Any) -> Any:
+    """`x` as a hashable value equal for two JSON values exactly when `_equal` says so.
+
+    Numbers compare by value (1 is 1.0: both are below 2^53, so exactly binary64),
+    and a boolean is never a number; arrays keep their order, objects do not.
+    """
+    if isinstance(x, bool):
+        return ("boolean", x)
+    if _is_number(x):
+        return ("number", x)
+    if isinstance(x, str):
+        return ("string", x)
+    if isinstance(x, list | tuple):
+        return ("array", tuple(_hashed(v) for v in x))
+    if isinstance(x, Mapping):
+        return ("object", frozenset((k, _hashed(v)) for k, v in x.items()))
+    return ("null",)
+
+
 def _show(x: Any) -> str:
     text = json.dumps(x, ensure_ascii=False, default=repr)
     return text if len(text) <= 60 else text[:57] + "..."
@@ -156,10 +175,11 @@ def _check(x: Any, schema: Any, pointer: str, out: list[Problem]) -> None:
         if "maxItems" in schema and len(x) > schema["maxItems"]:
             add(pointer, f"has {_count(len(x), 'item')}; at most {schema['maxItems']} allowed")
         if schema.get("uniqueItems") is True:
+            first: dict[Any, int] = {}  # each item by its JSON value: linear, not quadratic (#52)
             for j, item in enumerate(x):
-                first = next((i for i in range(j) if _equal(x[i], item)), None)
-                if first is not None:
-                    add(f"{pointer}/{j}", f"{_show(item)} repeats {pointer}/{first}")
+                i = first.setdefault(_hashed(item), j)
+                if i != j:
+                    add(f"{pointer}/{j}", f"{_show(item)} repeats {pointer}/{i}")
         prefix = schema.get("prefixItems", [])
         for i, item in enumerate(x):
             if i < len(prefix):

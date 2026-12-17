@@ -1,0 +1,18 @@
+{
+ "case": "refuse-target-term",
+ "description": "with spec.time, a term on the target's own series (§5.3)",
+ "file": "files/refuse-target-term.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/terms/1/series"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

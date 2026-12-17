@@ -1,0 +1,23 @@
+{
+ "case": "load-simulated-check-limit",
+ "description": "a check of 1000000 draws of 4 periods, 4000000 values, is rescored and loads",
+ "file": "files/load-simulated-check-limit.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:6b2a98042ec8b60f4bec0f8dd81baf93717292de41d12ebc7161438a3cc6a71b"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "dazflow": "0.1.0",
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "scipy": "1.18.1"
+ }
+}

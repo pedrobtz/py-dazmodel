@@ -18,7 +18,6 @@ their type's name, so pandas is never imported here.
 """
 
 import math
-import numbers
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -27,6 +26,7 @@ import numpy as np
 from dazmodel import _inputs, _predict
 from dazmodel._errors import InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical
+from dazmodel._json import text
 from dazmodel._prediction import Prediction
 
 __all__ = ["KIND", "block", "is_segmented", "predict", "problems", "refuse_time"]
@@ -72,12 +72,13 @@ def token(value: Any) -> Token:
     if value is None or _pandas_missing(value):
         return None
     if isinstance(value, str):
-        return ("s", str(value))
+        return ("s", text(value))  # its value, as JSON compares it, whatever its __str__ (#54)
     if isinstance(value, bool | np.bool_):  # true is not 1
         return ("x", repr(bool(value)))
-    if isinstance(value, numbers.Integral):
+    # Python's and NumPy's numbers only: a Fraction or a Decimal is no JSON value (#55).
+    if isinstance(value, int | np.integer):
         return ("i", int(value))
-    if isinstance(value, numbers.Real):
+    if isinstance(value, float | np.floating):
         number = float(value)
         if math.isnan(number):
             return None
@@ -106,39 +107,79 @@ def _sequence(column: Any) -> bool:
     return isinstance(column, Sequence) and not isinstance(column, str | bytes)
 
 
+def _pandas(column: Any) -> bool:
+    """A pandas Series, Index or array (an ExtensionArray, a Categorical), not a scalar."""
+    return (
+        not isinstance(column, np.ndarray)
+        and hasattr(column, "to_numpy")
+        and hasattr(column, "__len__")
+    )
+
+
+def _scalar(column: Any) -> bool:
+    """One row: a string, a number, None or a 0-d array (design §9, a scalar is one row)."""
+    if isinstance(column, str | bytes):
+        return True
+    try:
+        return np.shape(column) == ()
+    except ValueError:  # ragged nesting: a sequence of rows
+        return False
+
+
 def _values(column: Any, name: str) -> list:
-    """A key column's values as Python objects, one per row (a scalar is one row)."""
-    if hasattr(column, "iloc"):  # a pandas Series: its values, NA and NaT included
-        column = column.to_numpy()
-    if isinstance(column, np.ndarray):
-        if column.ndim == 0:
-            return [column[()]]
-        if column.ndim > 1:
-            raise InputError(
-                f"column {name!r} is not one column: its shape is {column.shape}", series=name
-            )
-        # tolist() gives Python values, but turns datetimes into integers: those stay NumPy's.
-        return column.tolist() if column.dtype.kind in "biufUSO" else list(column)
-    return list(column) if _sequence(column) else [column]
+    """A key column's values as Python objects, one per row (a scalar is one row).
+
+    Read as an array, as `_inputs` reads a column (#51): a pandas object through
+    its ``to_numpy`` (NA and NaT included), anything else through
+    ``np.asarray(column, dtype=object)``, so a string, a number or None is a
+    0-d array, one row, and any array-like gives its rows.
+    """
+    if _pandas(column):
+        column = np.asarray(column.to_numpy())
+    elif not isinstance(column, np.ndarray):
+        try:
+            column = np.asarray(column, dtype=object)
+        except ValueError:  # pragma: no cover - NumPy builds ragged object arrays
+            raise InputError(f"column {name!r} is not one column", series=name) from None
+    if column.ndim == 0:
+        return [column[()]]
+    if column.ndim > 1:
+        raise InputError(
+            f"column {name!r} is not one column: its shape is {column.shape}", series=name
+        )
+    # tolist() gives Python values, but turns datetimes into integers: those stay NumPy's.
+    return column.tolist() if column.dtype.kind in "biufUSO" else list(column)
 
 
 def _length(column: Any) -> int:
-    if hasattr(column, "iloc"):
+    """The rows of an input column, as `_inputs.columns` counts them (a scalar is one row)."""
+    if _scalar(column):
+        return 1
+    try:
+        return np.shape(column)[0]
+    except ValueError:  # ragged: its rows are its items
         return len(column)
-    if isinstance(column, np.ndarray):
-        return 1 if column.ndim == 0 else column.shape[0]
-    return len(column) if _sequence(column) else 1
 
 
 def _take(column: Any, positions: np.ndarray) -> Any:
-    """`column` at `positions`, as `predict` reads a column (a scalar is its only row)."""
+    """`column` at `positions`, as `predict` reads a column (a scalar is its only row).
+
+    A pandas object keeps its type (`predict` reads a nullable array's NA as
+    missing); a masked array its mask; any other array-like gives the rows
+    of ``np.asarray(column)``, which is how `predict` would read it (#51).
+    """
     if hasattr(column, "iloc"):
         return column.iloc[positions]
+    if _pandas(column) and hasattr(column, "take"):
+        return column.take(positions)
+    if _scalar(column):
+        return column
     if isinstance(column, np.ndarray):
-        return column if column.ndim == 0 else column[positions]
-    if _sequence(column):
+        return column[positions]
+    try:
+        return np.asarray(column)[positions]
+    except (ValueError, IndexError):  # ragged: its rows as they are, refused by `predict`
         return [column[i] for i in positions.tolist()]
-    return column
 
 
 def _keys(data: Any, by: Sequence[str], frame: bool) -> tuple[list[tuple[Token, ...]], int]:
@@ -193,6 +234,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
     by = the_set.get("by")
     if _under("/set/by", found) or not isinstance(by, list):
         by = None  # the schema has refused the columns: the keys are not checked against them
+    columns = frozenset(by or ())  # membership in linear time (#52)
     routes = the_set.get("routes")
     routes = routes if isinstance(routes, list) else []
     seen: dict[bytes, int] = {}
@@ -213,7 +255,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                     (f"{here}/key/{_escape(column)}", f"{column!r} is required: set.by names it")
                 )
         for column in key:
-            if column not in by:
+            if column not in columns:
                 out.append(
                     (
                         f"{here}/key/{_escape(column)}",
@@ -233,7 +275,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                         f"{first[0]}: one key column's values are all strings or all integers",
                     )
                 )
-        if set(key) == set(by) and not _under(f"{here}/key", found):
+        if key.keys() == columns and not _under(f"{here}/key", found):
             try:
                 text = canonical(dict(key))
             except ValidationError:  # pragma: no cover - the schema has refused such a value

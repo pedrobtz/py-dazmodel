@@ -20,25 +20,31 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
 - `canonical(obj)` gives the canonical JSON bytes that ids hash (sorted
   keys, ASCII, every number as binary64 hex). `identity(spec_or_model)`
   gives a model's `sha256:` id, computed from its `spec` alone, so
-  re-anchoring or annotating a model keeps its id. `ModelSet.id` is the
-  set's id, and recording a choice does not change it.
+  re-anchoring or annotating a model keeps its id. A `str` subclass (a
+  `(str, Enum)` member) is hashed and written as its value. `ModelSet.id`
+  is the set's id, and recording a choice does not change it; a
+  segmented set's id does not depend on the order of its models or of
+  its `by` columns.
 - `load(path_or_file)` reads a file into a `ModelSet`. It refuses a bad
   file with one `ValidationError` that lists every problem by JSON
   pointer: schema violations, duplicate keys, `NaN` and `Infinity`,
   numbers beyond binary64, integers of 2^53 or more, unknown keys in
   `spec` and `state` ("this model needs a newer dazmodel"), a wrong id,
   two models of one spec, a name that reads as an id, a covariance that
-  is not symmetric, and a `time.correction` other than the one the
-  target chain takes. A model without a time layer may not have lags,
-  differencing in a term's chain or a target chain. The limits are 64
-  MiB, 64 levels of nesting, 1,000 models and 1,000,000 `draws`. Unknown
-  keys elsewhere are kept. A `dazmodel/2` file raises `UnsupportedError`.
+  is not symmetric, a `time.correction` other than the one the target
+  chain takes, and, in a time-series model, a term on the target's own
+  series. A model without a time layer may not have lags, differencing
+  in a term's chain or a target chain. The limits are 64 MiB, 64 levels
+  of nesting, 1,000 models, 1,000,000 `draws`, 64 `set.by` columns and
+  4,000,000 values drawn to rescore one simulated check. Unknown keys
+  elsewhere are kept. A `dazmodel/2` file raises `UnsupportedError`.
 - `load` also rescores each model's stored `checks` and refuses a model
   whose mean differs by more than 1e-10 × max(1, |mean|).
 - `Model` and `ModelSet` are immutable, and are validated however they
   are made (constructors, `from_dict`, `load`). `to_dict()` and `save()`
   write the same bytes for the same values: keys in schema order,
-  shortest round-trip numbers.
+  shortest round-trip numbers. `save` refuses, before writing anything,
+  a file larger than `load` reads.
 - The errors are `DazmodelError` and its subclasses `ValidationError`
   (with `problems`), `UnsupportedError`, `InputError` (with `series` and
   `period`) and `AmbiguousModelError`.
@@ -76,8 +82,9 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   `levels` or the seed; only `growth` uses random numbers. `history`,
   the levels up to the origin, must agree with `state.anchor`.
 - Missing drivers, gaps in the periods, non-finite or overflowing
-  values, and a `history` that disagrees with the anchor are
-  `InputError`s that name the series and the period. Values outside an
+  values (a masked entry of a NumPy masked array is missing), and a
+  `history` that disagrees with the anchor or holds a level that is not
+  finite are `InputError`s that name the series and the period. Values outside an
   input's fitted range are scored, with a note.
 
 ### Model sets
@@ -92,7 +99,9 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   a tuple of them for several columns). Its `predict` scores each row
   with its segment's model and returns one `Prediction` in the rows'
   order, equal number for number to each segment's rows scored on their
-  own. A row whose key has no route, or is missing, is an `InputError`
+  own. Its columns may be of any array type (NumPy, a pandas Series,
+  array, Categorical or Index, a masked array). A row whose key has no
+  route, or is missing, is an `InputError`
   naming the keys, unless the set has a `fallback` model, which scores
   those rows and adds a note. The file holds the routes (`by`, `routes`,
   `fallback`), which the set's id hashes; `load` refuses a route to a
@@ -119,7 +128,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   ElasticNet, ElasticNetCV, binary LogisticRegression and
   PoissonRegressor, alone or after StandardScaler, MinMaxScaler,
   MaxAbsScaler or RobustScaler in a `Pipeline`. The scalers are folded
-  into the coefficients, and the model has no intervals.
+  into the coefficients, and the model has no intervals. A pipeline's
+  feature names are those of its first step that is not `"passthrough"`.
 - Both recognise their objects by class, without importing the library.
   They refuse to export unless the file reproduces the library's fitted
   values to 1e-10. With `data`, the frame the model was fitted on, they
@@ -137,12 +147,14 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   On a segmented file, `predict` routes the CSV's rows without
   `--model`, and `show` lists the routes.
 - A refusal writes `dazmodel: error: <message>` on stderr and exits
-  with 1. The command needs only NumPy, also runs as `python -m
+  with 1. `predict` writes each of the prediction's notes (rows a
+  fallback scored, values outside their fitted range) on stderr as
+  `dazmodel: note: <note>`, and exits with 0. The command needs only NumPy, also runs as `python -m
   dazmodel`, and has `--version`.
 
 ### Conformance cases, examples and documentation
 
-- 137 conformance cases, in `conformance/` in the repository and the
+- 142 conformance cases, in `conformance/` in the repository and the
   sdist: files, inputs and expected outputs that another reader of the
   format must reproduce to a relative 1e-12. They cover every operation,
   lag, link, anchoring rule, correction and refusal of the format, and

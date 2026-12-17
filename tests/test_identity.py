@@ -6,6 +6,7 @@ canonical form shows as a changed id here.
 """
 
 import copy
+import enum
 import hashlib
 import json
 import math
@@ -235,3 +236,32 @@ def test_refusals_point_into_the_argument_given():
 def test_identity_is_exported():
     assert dm.identity is identity
     assert "identity" in dm.__all__
+
+
+class _Series(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    """Series names as a common idiom writes them: ``str(_Series.RATE)`` is '_Series.RATE'."""
+
+    RATE = "rate"
+    CONST = "const"
+
+
+class _Op(enum.StrEnum):
+    LOG = "log"
+
+
+def test_a_spec_of_str_subclasses_has_the_id_of_their_values_issue_54():
+    """The id hashes a string's value (§7.1): a (str, Enum) member is the string it equals."""
+    members = {"kind": "linear", "target": {"series": _Series.RATE},
+               "terms": [{"name": _Series.CONST, "type": "const", "estimate": 1.0},
+                         {"name": "x", "type": "series", "series": "x",
+                          "chain": [{"op": _Op.LOG}], "estimate": 2.0}]}  # fmt: skip
+    values = json.loads(json.dumps(members))
+
+    model = dm.Model("m", members)
+    assert identity(members) == identity(values) == model.id
+    assert model.spec["target"]["series"] == "rate"
+    assert type(model.spec["target"]["series"]) is str
+    assert model.to_dict()["spec"] == values
+    keyed = dm.Model("m", values, inputs={_Series.RATE: {"unit": _Series.CONST}})
+    assert keyed.inputs == {"rate": {"unit": "const"}}
+    assert [type(k) for k in keyed.inputs] == [str]

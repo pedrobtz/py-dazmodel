@@ -12,6 +12,9 @@ tests/test_cli.py.
 """
 
 import copy
+import decimal
+import enum
+import fractions
 import hashlib
 import io
 import json
@@ -33,8 +36,9 @@ except ImportError:  # pragma: no cover - only in the core-only environment
 
 COVARIANCE = [[1e-4, -2e-5, 1e-6], [-2e-5, 4e-5, 0.0], [1e-6, 0.0, 9e-6]]
 
-# tests/files/segmented.json's set id, computed once with hashlib over §5.6's document.
-SEGMENTED_SET_ID = "sha256:a16188f1786436d2b78a4055b6647934c59af8c7a266859fa6204548ed8650fc"
+# tests/files/segmented.json's set id, computed once with hashlib over §5.6's document
+# (`_set_id` below, run apart from the package; the models and `by` sorted since #55).
+SEGMENTED_SET_ID = "sha256:4a1231438640860f746e82fc577cae8eab8f5a902539a5bf4b9708b8802303d9"
 
 
 def model(name, b, *, link=None, uncertainty=True, series=("ltv", "band"), inputs=None,
@@ -279,6 +283,70 @@ def test_pandas_missing_values_and_nullable_columns_route_as_their_values():
         by_name.predict(strings)
 
 
+def _pandas_column(form: str, column):
+    """`column`, a frame's column, as one of the array-likes a mapping may hold (#51)."""
+    import pandas as pd
+
+    return {
+        "values": lambda: column.values,  # a StringArray in pandas 3, an ndarray before
+        "array": lambda: column.array,
+        "categorical": lambda: pd.Categorical(column),
+        "index": lambda: pd.Index(column),
+        "Int64": lambda: pd.array(column, dtype="Int64"),
+        "numpy": lambda: column.to_numpy(),
+    }[form]()
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize("n", [1, 7])
+@pytest.mark.parametrize("fallback", [None, POOLED], ids=["no-fallback", "fallback"])
+@pytest.mark.parametrize("form", ["values", "array", "categorical", "index", "Int64"])
+def test_a_mappings_pandas_arrays_route_as_the_frame_does_issue_51(form, fallback, n):
+    """A mapping's key and input columns are read as arrays, whatever their array type (#51)."""
+    import pandas as pd
+
+    if form == "Int64":
+        by, keys, routes = "band", [2, 1, 1, 2, 3, 1, 2], {1: RETAIL, 2: SME}
+    else:
+        by, keys = "segment", ["sme", "retail", "retail", "sme", "corp", "retail", "sme"]
+        routes = {"retail": RETAIL, "sme": SME}
+    rng = np.random.default_rng(n)
+    df = pd.DataFrame({"segment": ["sme", "retail", "retail", "sme", "corp", "retail", "sme"],
+                       "band": [2, 1, 1, 2, 3, 1, 2], "ltv": rng.uniform(0.2, 1.1, size=7)})[:n]  # fmt: skip
+    df[by] = keys[:n]
+    if fallback is None:
+        df = df[df[by] != keys[4]]  # every key routed
+    df = df.reset_index(drop=True)
+    seg = dm.segmented(routes, by=by, fallback=fallback)
+    data = {c: _pandas_column("numpy", df[c]) for c in df}
+    data[by] = _pandas_column(form, df[by])
+    data["ltv"] = pd.array(df["ltv"], dtype="Float64")
+
+    expected = seg.predict(df)
+    got = seg.predict(data)
+
+    assert_same(got, {"mean": expected.mean, "lower": expected.lower, "upper": expected.upper})
+    assert got.notes == expected.notes
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize("form", ["values", "array", "categorical", "index"])
+def test_models_that_read_no_column_count_a_pandas_key_columns_rows_issue_51(form):
+    import pandas as pd
+
+    def flat(name, b):
+        return dm.Model(name, {"kind": "linear", "target": {"series": "pd"},
+                               "terms": [{"name": "const", "type": "const", "estimate": b}]})  # fmt: skip
+
+    seg = dm.segmented({"a": flat("a", 1.0), "b": flat("b", 2.0)}, by="s", fallback=flat("c", 9.0))
+    frame = pd.DataFrame({"s": ["a", "b", "x", "a"]})
+
+    got = seg.predict({"s": _pandas_column(form, frame["s"])})
+
+    assert got.mean.tolist() == seg.predict(frame).mean.tolist() == [1.0, 2.0, 9.0, 1.0]
+    assert got.notes == seg.predict(frame).notes
+
+
 @pytest.mark.core
 @pytest.mark.parametrize(
     ("value", "matches"),
@@ -296,6 +364,26 @@ def test_pandas_missing_values_and_nullable_columns_route_as_their_values():
     ],
 )
 def test_an_integer_key_matches_numbers_equal_to_it_and_nothing_else(value, matches):
+    _matches_one(value, matches)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    "value",
+    [
+        fractions.Fraction(1, 1),
+        fractions.Fraction(3, 2),
+        decimal.Decimal(1),
+        decimal.Decimal("1.0"),
+    ],
+    ids=repr,
+)
+def test_a_number_that_is_not_a_json_value_matches_nothing_issue_55(value):
+    # Neither a Fraction nor a Decimal is a JSON number: both match no key, alike (#55 item 6).
+    _matches_one(value, False)
+
+
+def _matches_one(value, matches):
     one, other = (
         model("one", [0.1, 0.2], series=("ltv",)),
         model("other", [0.3, 0.4], series=("ltv",)),
@@ -318,6 +406,40 @@ def test_a_string_key_matches_the_same_string_only(value, matches):
     p = seg.predict({"segment": np.array([value], dtype=object), "ltv": [0.5], "band": [1]})
 
     assert (p.notes == ()) is matches
+
+
+class _Segment(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    """Segment labels as a common idiom writes them: ``str(_Segment.SME)`` is '_Segment.SME'."""
+
+    RETAIL = "retail"
+    SME = "sme"
+
+
+class _StrSegment(enum.StrEnum):
+    RETAIL = "retail"
+    SME = "sme"
+
+
+class _Column(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    SEGMENT = "segment"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("kind", [_Segment, _StrSegment], ids=["str-enum", "StrEnum"])
+def test_str_subclass_keys_are_written_and_matched_by_their_value_issue_54(kind):
+    """A string is its value (§5.6, as JSON and the id read it), whatever its __str__ says."""
+    seg = dm.segmented({kind.RETAIL: RETAIL, kind.SME: SME}, by=_Column.SEGMENT)
+    data = rows()
+
+    the_set = seg.to_dict()["set"]
+    assert the_set["by"] == ["segment"] and type(the_set["by"][0]) is str
+    assert [r["key"] for r in the_set["routes"]] == [{"segment": "retail"}, {"segment": "sme"}]
+    assert all(type(r["key"]["segment"]) is str for r in the_set["routes"])
+    assert seg == dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    expected = oracle({"retail": RETAIL, "sme": SME}, data, ["segment"])
+    assert_same(seg.predict(data), expected)
+    members = {**data, "segment": [kind(s) for s in data["segment"]]}
+    assert_same(seg.predict(members), expected)
 
 
 @pytest.mark.oracle("pandas")
@@ -498,6 +620,24 @@ def test_a_models_error_names_the_model_its_key_and_the_position_in_the_data():
     with pytest.raises(InputError, match="at position 2") as info:
         logged.predict({"segment": ["a", "b", "b"], "ltv": [-1.0, 1.0, -1.0], "band": [1] * 3})
     assert info.value.period is None  # a position is not a period
+
+
+@pytest.mark.core
+def test_a_masked_input_entry_is_missing_and_a_masked_key_unmatched_issue_43():
+    """A masked entry is missing (§8.1) in an input as in a key: never the data under the mask."""
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    ltv = np.ma.masked_equal([0.5, 0.4, -999.0, 0.6], -999.0)
+    data = {"segment": ["sme", "retail", "retail", "sme"], "ltv": ltv, "band": [1, 1, 1, 2]}
+
+    with pytest.raises(InputError, match=r"^model 'retail' .*not finite.* position 2$") as info:
+        seg.predict(data)
+    assert info.value.series == "ltv"
+    keys = np.ma.masked_array(["sme", "retail", "retail", "sme"], mask=[0, 0, 1, 0])
+    data = {"segment": keys, "ltv": [0.5, 0.4, 0.3, 0.6], "band": [1, 1, 1, 2]}
+    assert seg.predict(data).notes[-1] == (
+        "1 row has no route and is scored by the fallback model 'pooled': segment missing "
+        "(1 row, at position 2)"
+    )
 
 
 @pytest.mark.core
@@ -791,13 +931,15 @@ def _canonical(value) -> str:
 
 
 def _set_id(doc: dict) -> str:
+    """§5.6's set id of a segmented set: the model ids and `by` sorted, as sets (#55)."""
     the_set = doc["set"]
-    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent", "by") if k in the_set}
+    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent") if k in the_set}
+    body["by"] = sorted(the_set["by"])
     routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
     body["routes"] = sorted(routes, key=_canonical)
     if the_set.get("fallback") is not None:
         body["fallback"] = the_set["fallback"]
-    document = {"dazmodel": 1, "models": [m["id"] for m in doc["models"]], "set": body}
+    document = {"dazmodel": 1, "models": sorted(m["id"] for m in doc["models"]), "set": body}
     return "sha256:" + hashlib.sha256(_canonical(document).encode("ascii")).hexdigest()
 
 
@@ -824,6 +966,26 @@ def test_the_set_id_does_not_change_with_the_routes_order_or_annotations():
 
 
 @pytest.mark.core
+def test_the_set_id_does_not_change_with_the_models_or_the_by_columns_order_issue_55():
+    """Neither the models' order nor `by`'s routes a row differently (§5.6, 2026-12-17)."""
+    base = dm.load(FILES / "segmented.json").id
+    for edit in (
+        lambda d: d["models"].reverse(),
+        lambda d: d["set"]["by"].reverse(),
+        lambda d: d["models"].insert(0, d["models"].pop()) or d["set"]["routes"].reverse(),
+    ):
+        doc = segmented_doc()
+        edit(doc)
+        assert ModelSet.from_dict(doc).id == _set_id(doc) == base
+    one = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    other = dm.segmented({"sme": SME, "retail": RETAIL}, by="segment", fallback=POOLED)
+    assert one.names != other.names and one.id == other.id
+    two = dm.segmented({("north", 1): RETAIL, ("south", 2): SME}, by=["region", "band"])
+    swapped = dm.segmented({(1, "north"): RETAIL, (2, "south"): SME}, by=["band", "region"])
+    assert two.set["routes"] == swapped.set["routes"] and two.id == swapped.id
+
+
+@pytest.mark.core
 def test_null_and_absent_fallbacks_are_one_set_id():
     seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
     the_set = seg.to_dict()["set"]
@@ -838,7 +1000,6 @@ def test_null_and_absent_fallbacks_are_one_set_id():
     [
         lambda s, d: s["routes"][0]["key"].update(band=3),
         lambda s, d: s["routes"].__setitem__(3, {**s["routes"][3], "id": d["models"][1]["id"]}),
-        lambda s, d: s.update(by=["band", "region"]),
         lambda s, d: s.update(fallback=None) or s["routes"].append(
             {"key": {"region": "east", "band": 1}, "id": d["models"][3]["id"]}),
         lambda s, d: s["routes"].append(
