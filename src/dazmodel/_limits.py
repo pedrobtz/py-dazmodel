@@ -7,6 +7,7 @@ __all__ = [
     "MAX_DEPTH",
     "MAX_DRAWS",
     "MAX_MODELS",
+    "MAX_SIMULATED",
     "PARITY",
     "SYMMETRY",
 ]
@@ -22,6 +23,11 @@ MAX_MODELS = 1000
 
 # `spec.time.draws`; the schema's maximum states the same number.
 MAX_DRAWS = 1_000_000
+
+# The values a reader simulates to rescore one check of a `simulation` model, its draws times
+# the check's periods (design §7.3, §8.6): about 36 bytes each at the peak, so some 140 MiB.
+# The adapters' check is 4 periods at 2,000 draws; 4 periods at the most draws reach it.
+MAX_SIMULATED = 4_000_000
 
 # A segmented set's key columns, `set.by`; the schema's `maxItems` states the same number. A
 # segment is named by a few columns (a region, a band); a key holds every one of them.

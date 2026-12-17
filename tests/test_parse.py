@@ -1046,3 +1046,105 @@ def test_a_long_by_is_refused_in_linear_time_issue_52():
         ("/set/by/199999", '"c0" repeats /set/by/0'),
     ]
     assert elapsed < 20, f"{elapsed:.1f} s: quadratic in the columns"
+
+
+# --- a simulated check's draws times periods (design §7.3, §8.6, #42) -------------------------
+
+SIMULATED_LIMIT = 4_000_000  # design §7.3, written out: `_limits.MAX_SIMULATED` must say the same
+
+
+def _growth_entry(draws: int, periods: int, *, driver: bool = False, unread: int = 0) -> dict:
+    """A `growth` model whose check simulates `draws` paths of `periods` (sigma 0: each is 1.0).
+
+    With `driver`, the model reads a series x, which the check gives for `periods`, and an
+    `unread` column of another length that the model does not read.
+    """
+    terms = [{"name": "c", "type": "const", "estimate": 0.0}]
+    if driver:
+        terms.append({"name": "x", "type": "series", "series": "x", "estimate": 0.0})
+    k = len(terms)
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y", "chain": [{"op": "growth", "lag": 1}]},
+        "terms": terms,
+        "uncertainty": {"covariance": {"type": "nonrobust", "matrix": [[0.0] * k] * k},
+                        "dist": "normal", "residual_sd": 0.0},
+        "time": {"frequency": "M", "anchoring": {"rule": "none"}, "correction": "simulation",
+                 "draws": draws, "seed": 0},
+    }  # fmt: skip
+    check_input = {"x" if driver else "w": [0.0] * periods}
+    if unread:
+        check_input["note"] = [0.0] * unread
+    return {
+        "name": "m",
+        "id": dm.identity(spec),
+        "spec": spec,
+        "state": {"origin": "2025-12", "gap": 0.0, "anchor": {"y": [1.0]}},
+        "checks": [{"origin": "2025-12", "input": check_input, "mean": [1.0] * periods}],
+    }
+
+
+def _ways_in(entry: dict) -> list:
+    """`load`, `ModelSet.from_dict`, `Model(...)` and `Model.from_dict`, with the base pointer."""
+    doc = {"schema": "dazmodel/1", "models": [entry]}
+    parts = {k: v for k, v in entry.items() if k not in ("name", "id", "spec", "state")}
+    return [
+        ("/models/0", lambda: _load_text(json.dumps(doc))[0]),
+        ("/models/0", lambda: ModelSet.from_dict(doc)[0]),
+        ("", lambda: dm.Model(entry["name"], entry["spec"], entry["state"], **parts)),
+        ("", lambda: dm.Model.from_dict(entry)),
+    ]
+
+
+def test_the_simulated_check_limit_is_the_designs_issue_42():
+    from dazmodel import _limits
+
+    assert _limits.MAX_SIMULATED == SIMULATED_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("draws", "periods", "options"),
+    [
+        (173_913, 23, {}),  # the limit - 1
+        (1_000_000, 4, {}),  # the limit
+        (800_000, 5, {"driver": True, "unread": 50}),  # the limit: only the series read count
+    ],
+)
+def test_a_simulated_check_up_to_the_limit_is_rescored_by_every_way_in_issue_42(
+    draws, periods, options
+):
+    assert draws * periods == SIMULATED_LIMIT - (draws == 173_913)
+    for _, way in _ways_in(_growth_entry(draws, periods, **options)):
+        assert way().checks[0]["mean"] == (1.0,) * periods
+
+
+@pytest.mark.parametrize(
+    ("draws", "periods", "options"),
+    [
+        (97_561, 41, {}),  # the limit + 1
+        (1_000_000, 1_000, {}),  # #42's 4 KB check, which needed some 30 GiB
+        (1_000_000, 5, {"driver": True}),
+    ],
+)
+def test_a_simulated_check_past_the_limit_is_refused_before_simulating_issue_42(
+    draws, periods, options
+):
+    import tracemalloc
+
+    for base, way in _ways_in(_growth_entry(draws, periods, **options)):
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValidationError) as caught:
+                way()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert caught.value.problems == (
+            (
+                f"{base}/checks/0/input",
+                f"model 'm': the check simulates {draws} draws of {periods} periods, "
+                f"{draws * periods} values; a reader rescores at most {SIMULATED_LIMIT} "
+                "(§7.3)",
+            ),
+        )
+        assert peak < 32 * 2**20, f"{peak / 2**20:.0f} MiB: the check was simulated"

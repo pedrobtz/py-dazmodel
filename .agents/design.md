@@ -660,6 +660,7 @@ tested at limit − 1, limit and limit + 1:
 | File size | 64 MiB (67,108,864 bytes) | A 1,000-term covariance matrix is about 25 MB; a search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. |
 | Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
 | `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
+| Values a simulated check draws, `draws` × the check's periods | 4,000,000 | Settled 2026-12-17 (Stage 15, review, #42). Rescoring a `simulation` model's check (§8.6) draws `standard_normal((draws, H))` and takes the paths through the chain's inverse, about 36 bytes a value at the peak: 140 MiB here, where a 4 KB check of 1,000 periods at the most draws needed some 30 GiB. The adapters' check is 4 periods at 2,000 draws, and 4 periods at the most draws reach the limit. H is the check's periods as `predict` counts them: the series the terms read, or every column when they read none. A check past it is refused at `.../checks/<k>/input` before anything is drawn, by every way in, naming the draws, the periods and the limit. Simulating in chunks would bound the memory but not the time. |
 | Models in a file | 1,000 | Finalists and segments (D7) are tens to hundreds. In the schema as `maxItems`; `ModelSet` applies it too. |
 | Key columns of a segmented set, `set.by` | 64 | Settled 2026-12-17 (Stage 15, review, #52). A segment is named by a few columns (a region, a band), and every route's key holds all of them, so a longer `by` is not a routing but a file built to be slow. In the schema as `maxItems`, so every way in refuses it at `/set/by`. `uniqueItems` groups the items by their JSON value and the key checks look columns up in a set, so both are linear in the columns; they were quadratic (16,000 columns took 32 s). |
 
@@ -994,7 +995,9 @@ Settled 2026-12-17 (Stage 6):
   is checked: intervals follow from the stored covariance by §8.5.
   A `simulation` check is rescored with the stored `draws` and `seed`, so
   in NumPy's stream (§8.4); a reader without it can verify the other
-  corrections only.
+  corrections only. One whose `draws` × periods passes §7.3's limit is
+  refused at `.../checks/<k>/input` without being rescored (2026-12-17,
+  #42).
 - **AR errors.** A model with `spec.errors` that has checks is refused at
   `.../checks` as needing a newer `dazmodel`, since 0.1 does not score AR
   errors (§4): a file that loads has had its checks rescored, so 0.1

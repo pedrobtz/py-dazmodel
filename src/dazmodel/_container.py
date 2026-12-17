@@ -22,10 +22,19 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _corrections, _equation, _json, _periods, _predict, _schema, _segmented
+from dazmodel import (
+    _corrections,
+    _equation,
+    _inputs,
+    _json,
+    _periods,
+    _predict,
+    _schema,
+    _segmented,
+)
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
-from dazmodel._limits import CHECK, MAX_MODELS, SYMMETRY
+from dazmodel._limits import CHECK, MAX_MODELS, MAX_SIMULATED, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
@@ -290,6 +299,20 @@ def _number(x: Any) -> bool:
     return isinstance(x, int | float) and not isinstance(x, bool)
 
 
+def _simulated(model: "Model", data: Mapping[str, Any]) -> tuple[int, int] | None:
+    """The draws and periods rescoring a check simulates, or None for no simulation (§7.3).
+
+    The periods are the scenario's, as `_inputs.columns` counts them: the
+    series the terms read, or every column when they read none.
+    """
+    time = model.spec.get("time")
+    if time is None or time["correction"] != "simulation":
+        return None
+    read = {t["series"] for t in model.spec["terms"] if t["type"] == "series"}
+    columns = [v for k, v in data.items() if k in read] if read else list(data.values())
+    return int(time["draws"]), max((_inputs._rows(v) for v in columns), default=1)
+
+
 def _check_problems(model: "Model", base: str) -> list[Problem]:
     """Each of `model`'s checks rescored with `predict` (design §8.6).
 
@@ -315,6 +338,17 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
     for k, check in enumerate(checks):
         where = f"{base}/checks/{k}"
         data = _thaw(check["input"])
+        simulated = _simulated(model, data)
+        if simulated is not None and simulated[0] * simulated[1] > MAX_SIMULATED:
+            draws, periods = simulated
+            out.append(
+                (
+                    f"{where}/input",
+                    f"model {name!r}: the check simulates {draws} draws of {periods} periods, "
+                    f"{draws * periods} values; a reader rescores at most {MAX_SIMULATED} (§7.3)",
+                )
+            )
+            continue  # refused before anything is drawn: memory grows with draws times periods
         if model.state is not None:
             data = {_CHECK_SCENARIO: data}
         try:
