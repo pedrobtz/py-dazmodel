@@ -622,6 +622,8 @@ def test_a_frame_whose_periods_are_not_those_after_the_origin_is_refused(index, 
         ("M", "2025-12", "2026-01"),
         ("Y", "2025", "2026"),
         ("Q", "0999Q1", "0999Q2"),
+        ("M", "0999-12", "1000-01"),
+        ("Y", "0998", "0999"),
     ],
 )
 def test_periods_count_and_print_as_pandas_does(frequency, text, after):
@@ -639,8 +641,12 @@ def test_periods_count_and_print_as_pandas_does(frequency, text, after):
 def test_period_labels_equal_pandas_periods(frequency):
     import pandas as pd
 
-    index = pd.period_range("1999-01", periods=40, freq=frequency)
+    index = pd.period_range("0998-01", periods=40, freq=frequency).append(
+        pd.period_range("1999-01", periods=40, freq=frequency)
+    )
 
-    labels = _periods.labels(_periods.ordinal(str(index[0]), frequency), 40, frequency)
+    labels = [
+        _periods.labels(_periods.ordinal(str(index[k]), frequency), 40, frequency) for k in (0, 40)
+    ]
 
-    assert labels == [str(p) for p in index]
+    assert labels[0] + labels[1] == [str(p) for p in index]
