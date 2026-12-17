@@ -445,6 +445,46 @@ def test_the_fitted_values_must_be_reproduced_too():
 
 @pytest.mark.oracle("statsmodels")
 @pytest.mark.parametrize(
+    ("intercept", "slope", "factor", "loads"),
+    [
+        (0.3, 1e4, 0.99, True),
+        (0.3, 1e4, 1.01, False),
+        (1e4, 1e5, 0.99, True),
+        (1e4, 1e5, 1.01, False),
+    ],
+    ids=["absolute, within", "absolute, past", "relative, within", "relative, past"],
+)
+def test_the_fitted_values_parity_holds_to_1e_10_absolute_below_1_and_relative_above(
+    intercept, slope, factor, loads
+):
+    # The column at row 0 is 0.0 in the fitted design; moved by delta, well within the
+    # column's own tolerance, it moves the fitted value there by slope * delta, which is
+    # `factor` times 1e-10 · max(1, |fitted value|) (the gap #13 of Stage 7).
+    import statsmodels.api as sm
+
+    rng = np.random.default_rng(5)
+    x = rng.normal(size=30)
+    x[0] = 0.0
+    y = intercept + slope * x + rng.normal(size=30)
+    res = sm.OLS(y, sm.add_constant(x)).fit()
+    theirs = float(res.fittedvalues[0])
+    delta = factor * 1e-10 * max(1.0, abs(theirs)) / abs(float(res.params[1]))
+    assert delta < 0.5e-10  # the column alone is within its tolerance
+    data = {"x": x.copy(), "y": y}
+    data["x"][0] = delta
+
+    call = lambda: dm.from_statsmodels(res, target="y", terms={"x1": "x"}, data=data)  # noqa: E731
+
+    if loads:
+        assert call().spec["terms"][1]["estimate"] == res.params[1]
+    else:
+        with pytest.raises(ValidationError) as caught:
+            call()
+        assert [p for p, _ in caught.value.problems] == ["/spec/terms"]
+
+
+@pytest.mark.oracle("statsmodels")
+@pytest.mark.parametrize(
     ("path", "delta", "loads"),
     [
         ("column", 0.99e-10, True),

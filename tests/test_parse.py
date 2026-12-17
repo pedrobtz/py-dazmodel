@@ -609,6 +609,20 @@ def test_trend_starts_and_check_origins_are_of_the_models_frequency():
     ]
 
 
+@pytest.mark.parametrize("frequency", [[], ["Q"], {"Q": 1}, None, 4, "W"])
+def test_29_a_frequency_that_is_not_one_is_refused_by_the_schema_not_a_type_error(frequency):
+    def wrong(doc):
+        doc["models"][0]["spec"]["time"]["frequency"] = frequency
+
+    for read in (ModelSet.from_dict, lambda doc: dm.load(io.BytesIO(json.dumps(doc).encode()))):
+        doc = example("time-series")
+        wrong(doc)
+        with pytest.raises(ValidationError) as caught:
+            read(doc)
+
+        assert "/models/0/spec/time/frequency" in [p for p, _ in caught.value.problems]
+
+
 def test_set_entries_and_the_selected_model_are_models_of_the_file():
     doc = example("search")
     other = "sha256:" + "1" * 64
@@ -712,6 +726,10 @@ def test_a_target_chain_section_8_4_has_no_correction_for_is_refused(chain):
 
         assert pointer == "/models/0/spec/target/chain"
         assert "§8.4 assigns no correction" in message and str(dm.Chain(chain)) in message
+        assert (
+            "a target chain is at most one of log, logit and boxcox followed by differences "
+            "(diff, seasonal_diff; logdiff counts as log then diff), or a chain with a growth"
+        ) in message
 
 
 def test_a_log_target_smears_by_a_factor_and_a_boxcox_target_over_residuals():
@@ -937,4 +955,24 @@ def test_canonical_takes_nesting_up_to_the_limit_and_refuses_one_more():
         dm.canonical(_deep_list(MAX_DEPTH + 1))
     assert caught.value.problems == (
         ("/0" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
+    )
+
+
+def _deep_object(depth: int) -> dict:
+    out: dict = {}
+    for _ in range(depth - 1):
+        out = {"a": out}
+    return out
+
+
+def test_canonical_counts_the_depth_of_objects_as_of_arrays():
+    # Mutation testing (Stage 11): only arrays were nested to the limit.
+    assert dm.canonical(_deep_object(MAX_DEPTH)) == b'{"a":' * (MAX_DEPTH - 1) + b"{}" + b"}" * (
+        MAX_DEPTH - 1
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        dm.canonical(_deep_object(MAX_DEPTH + 1))
+    assert caught.value.problems == (
+        ("/a" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
     )

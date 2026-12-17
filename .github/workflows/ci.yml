@@ -9,8 +9,9 @@ name: CI
 #   full:  ruff, pytest on Ubuntu and Windows x Python 3.12-3.14 and macOS x
 #          3.12 and 3.14, lowest direct dependencies, NumPy only (the package
 #          without pandas or any oracle, `pytest -m core`), and sdist + wheel
-#          with twine check. Pushes to main, manual runs, and pull requests
-#          labelled `full-ci`.
+#          with twine check, and the fuzz tests' reach (`fuzz-reach`). Pushes to
+#          main, manual runs, and pull requests labelled `full-ci`.
+# Mutation testing is .github/workflows/mutation.yml, on a schedule.
 # A pull request that changes only Markdown (README.md aside, as its code is
 # tested) or .agents/ skips every job after `changes`. The filter is a job, not
 # `paths-ignore`, so the checks still report (as skipped) and a required check
@@ -149,6 +150,30 @@ jobs:
           uv run --resolution lowest-direct --isolated --all-extras python -c
           "import numpy, pandas, scipy, statsmodels, sklearn;
           print({m.__name__: m.__version__ for m in (numpy, pandas, scipy, statsmodels, sklearn)})"
+
+  # The reach of the reader's fuzz tests (.agents/assurance.md, fuzz-reach): branch
+  # coverage of the strict parser and the schema validator from the hypothesis tests
+  # alone, at the full profile, must not fall below the floor reached at Stage 11. A
+  # strategy that stops producing some input would otherwise leave branches unfuzzed
+  # while the tests stay green.
+  fuzz-reach:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.profile == 'full'
+    name: fuzz reach (the reader's hypothesis tests alone)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - run: >-
+          uv run --frozen --all-extras pytest -m hypothesis -p no:randomly
+          tests/test_fuzz.py tests/test_schema.py --cov=dazmodel --cov-branch --cov-report=
+        env:
+          HYPOTHESIS_PROFILE: full
+      - run: >-
+          uv run --frozen --all-extras coverage report --show-missing
+          --include='*/dazmodel/_json.py,*/dazmodel/_schema.py' --fail-under=87
 
   core:
     needs: changes

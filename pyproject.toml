@@ -64,6 +64,35 @@ dev = [
     "jsonschema>=4.21",
     "dazflow>=0.1.0",
     "great-docs>=0.17.0",
+    "mutmut>=3.8.1",
+]
+
+# Mutation testing (design §12, roadmap Stage 11): `uv run --all-extras mutmut run`,
+# then `mutmut results`. It runs on a schedule (.github/workflows/mutation.yml)
+# and never gates a pull request. mutmut copies the package into mutants/ and
+# runs the oracle tests of the mutated modules in file order, under hypothesis'
+# derandomised `mutation` profile, against every mutant. test_parse.py holds the
+# canonical form's depth limit and §8.4's table of target chains; test_modelset.py
+# the set id.
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = [
+    "src/dazmodel/_ids.py",
+    "src/dazmodel/_transforms.py",
+    "src/dazmodel/_corrections.py",
+    "src/dazmodel/_quantile.py",
+]
+pytest_add_cli_args = ["-p", "no:randomly", "-p", "no:cacheprovider", "-p", "no:xdist", "-q"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_canonical.py",
+    "tests/test_identity.py",
+    "tests/test_transforms.py",
+    "tests/test_corrections.py",
+    "tests/test_tquantile.py",
+    "tests/test_predict_time.py",
+    "tests/test_predict_linear.py",
+    "tests/test_parse.py",
+    "tests/test_modelset.py",
 ]
 
 [tool.ruff]

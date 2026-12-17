@@ -61,7 +61,7 @@ checks something the stage introduces and later stages build on.
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | [#26](https://github.com/pedrobtz/py-dazmodel/pull/26) | 2026-12-17 |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | [#27](https://github.com/pedrobtz/py-dazmodel/pull/27) | 2026-12-17 |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | [#28](https://github.com/pedrobtz/py-dazmodel/pull/28) | 2026-12-17 |
-| 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | | |
+| 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | [#31](https://github.com/pedrobtz/py-dazmodel/pull/31) | 2026-12-17 |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | | |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | | |
 | 14 | [Review](#stage-14--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | | |
@@ -749,6 +749,16 @@ and their gaps are filed.
   a reason.
 
 **Design.** [§12](design.md#12-testing-and-conformance).
+
+Done 2026-12-17. The hypothesis `full` profile was already in the full
+profile's test jobs (Stage 0); Stage 11 adds `tests/test_fuzz.py`, the
+full profile's `fuzz-reach` job, `.github/workflows/mutation.yml` and the
+tests the survivors asked for, and fixes the one defect the fuzz test
+found (#29, a `TypeError` out of `load`). As a `quick` stage, the
+`fuzz-reach` job ran locally with the same commands, not on GitHub; its
+first run on GitHub is Stage 12's. No `gap` was left to move under After
+0.1.0: the one open `gap #13` row (the fitted values' parity) is now
+straddled.
 
 ## Stage 12 — Full CI
 

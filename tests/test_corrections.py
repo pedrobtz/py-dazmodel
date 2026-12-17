@@ -18,6 +18,7 @@ The `core` tests work the same numbers by hand with NumPy.
 """
 
 import math
+import re
 from statistics import NormalDist
 
 import numpy as np
@@ -186,6 +187,26 @@ def test_growth_paths_are_simulated_in_dazflows_draw_order():
     np.testing.assert_allclose(mean, paths.mean(axis=0), rtol=1e-14)
     np.testing.assert_allclose(lower[0], np.quantile(paths, 0.05, axis=0), rtol=1e-14)
     np.testing.assert_allclose(upper[0], np.quantile(paths, 0.95, axis=0), rtol=1e-14)
+
+
+@pytest.mark.core
+def test_a_simulated_path_with_no_level_names_the_series_and_period():
+    # Mutation testing (Stage 11): nothing checked that a simulated path's error names them.
+    # exp(800) overflows, so the inverse of log has no finite level at the first horizon.
+    with pytest.raises(InputError, match="the inverse of log gives a level") as caught:
+        back_transform(
+            np.array([800.0]),
+            np.array([0.1]),
+            parse_chain("growth(lag=1), log"),
+            np.array([9.0, 2.0]),
+            _time("simulation", draws=10, seed=1),
+            (),
+            (),
+            series="y",
+            periods=["2025Q4", "2026Q1"],
+        )
+
+    assert (caught.value.series, caught.value.period) == ("y", "2026Q1")
 
 
 @pytest.mark.core
@@ -541,3 +562,109 @@ if hypothesis is not None:
             other = dict(extra, seed=extra["seed"] + 1)
             reseeded, *_ = _ours(chain, z, sigma, anchor, correction, **other)
             assert not np.array_equal(reseeded, alone)
+
+
+# --- what mutation testing found unasserted (Stage 11) ----------------------------------------
+
+P = ["2025Q4", "2026Q1", "2026Q2"]
+
+
+def _refused(chain_text, z, sigma, anchor, correction, periods, **extra):
+    with pytest.raises(InputError) as caught:
+        back_transform(
+            np.asarray(z, dtype=float),
+            None if sigma is None else np.asarray(sigma, dtype=float),
+            parse_chain(chain_text),
+            np.asarray(anchor, dtype=float),
+            _time(correction, **extra),
+            (),
+            (),
+            series="y",
+            periods=periods,
+        )
+    return caught.value
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("chain_text", "z", "sigma", "anchor", "correction", "extra", "periods", "message"),
+    [
+        ("log, diff", [0.1], [0.1], [-1.0], "closed_form", {}, P[:2],
+         "log is not defined for -1.0 in series 'y' at 2025Q4: values must be greater than 0"),
+        ("diff", [1e308, 1e308], [0.1, 0.1], [1e308], "none", {}, P,
+         "the inverse of diff gives a level that is not finite (inf) in series 'y' at 2026Q1"),
+        ("log", [800.0], None, [], "smearing", {"smearing": {"factor": 1.0}}, P[1:2],
+         "the inverse of log gives a level that is not finite (inf) in series 'y' at 2026Q1"),
+        ("boxcox(lmbda=0.01)", [3e5], [1.0], [], "quadrature", {}, P[1:2],
+         "the inverse of boxcox gives a level that is not finite (inf) in series 'y' at 2026Q1"),
+        # Some nodes past the domain's edge and some past overflow: the edge's branch.
+        ("boxcox(lmbda=0.01)", [1.5e5], [2e4], [], "quadrature", {}, P[1:2],
+         "the inverse of boxcox gives a level that is not finite (inf) in series 'y' at 2026Q1"),
+    ],
+    ids=["the anchor through the head", "the tail's inverse", "the head's inverse",
+         "the quadrature", "the quadrature past the edge"],
+)  # fmt: skip
+def test_a_level_that_cannot_be_computed_names_the_series_and_period(
+    chain_text, z, sigma, anchor, correction, extra, periods, message
+):
+    err = _refused(chain_text, z, sigma, anchor, correction, periods, **extra)
+
+    assert str(err) == message
+    assert (err.series, err.period) == ("y", re.search(r"at (\d{4}Q\d)", message)[1])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("periods", "at", "period"), [(P[1:3], "2026Q2", "2026Q2"), (None, "horizon 2", None)]
+)
+def test_the_pole_of_a_boxcox_quadrature_is_named_with_its_place(periods, at, period):
+    err = _refused("boxcox(lmbda=-0.5)", [0.5, 1.5], [0.1, 0.1], [], "quadrature", periods)
+
+    assert str(err) == (
+        f"the mean of series 'y' at {at} is not defined: its normal spread on the model's scale "
+        "reaches the pole of boxcox(lmbda=-0.5) at 2.0"
+    )
+    assert (err.series, err.period) == ("y", period)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("chain_text", "z", "anchor", "periods", "at"),
+    [
+        ("boxcox(lmbda=1.0), diff(lag=1)", [0.5], [1.0], P[:2], "2026Q1"),
+        ("boxcox(lmbda=0.5)", [-1.5], [], None, "horizon 1"),
+    ],
+)
+def test_a_boxcox_quadrature_past_its_edge_counts_zero_for_any_positive_lmbda(
+    chain_text, z, anchor, periods, at
+):
+    # lmbda 1 too: its level 1 + u ends at u = -1 (6 and 5 spreads below the centres here).
+    lmbda = parse_chain(chain_text)[0]["lmbda"]
+    mean, _, _, notes = back_transform(
+        np.asarray(z),
+        np.array([0.25 if periods else 0.1]),
+        parse_chain(chain_text),
+        np.asarray(anchor, dtype=float),
+        _time("quadrature"),
+        (),
+        (),
+        series="y",
+        periods=periods,
+    )
+
+    centre = z[0] + (anchor[0] ** lmbda - 1) / lmbda if anchor else z[0]
+    u = centre + (0.25 if periods else 0.1) * NODES
+    level = np.where(lmbda * u + 1 > 0, np.abs(lmbda * u + 1) ** (1 / lmbda), 0.0)
+    assert mean[0] == pytest.approx((WEIGHTS * level).sum(), rel=1e-15)
+    assert notes == [
+        f"y at {at}: the quadrature reaches below the domain of boxcox(lmbda={lmbda!r}), "
+        "where the level is counted as 0"
+    ]
+
+
+@pytest.mark.core
+def test_a_closed_form_mean_is_the_lognormal_mean_to_the_last_bit():
+    # The quadrature of exp agrees to 2e-15 at a spread of 5; the closed form is exact.
+    mean, _, _, _ = _ours("log, diff(lag=1)", [0.1], [5.0], [1.0], "closed_form")
+
+    assert mean[0] == np.exp(0.1 + 5.0**2 / 2)

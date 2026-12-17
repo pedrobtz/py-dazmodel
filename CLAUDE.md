@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 10): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 11): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -62,7 +62,10 @@ and `Model.equation()`; the `dazmodel` command (`show`, `validate`,
 and its runner; `examples/models.json`, written by both adapters; the
 documentation site (`docs/great-docs.yml`, `README.md` as its home page,
 `docs/user_guide/get-started.qmd` with output pasted from a real run, numpy
-docstrings), built by `.github/workflows/docs.yml`. The roadmap in
+docstrings), built by `.github/workflows/docs.yml`; the assurance of
+Stage 11: every row of `.agents/assurance.md` filled, the reader fuzzed
+(`tests/test_fuzz.py`) with its reach measured, and mutation testing
+(`.github/workflows/mutation.yml`). The roadmap in
 `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
@@ -95,6 +98,8 @@ uv add --dev '<pkg>>=<lowest>'                # a dev-group tool
 uv run --resolution lowest-direct --isolated --all-extras --python 3.12 pytest
 git checkout uv.lock          # the run above rewrites uv.lock in lowest-direct mode
 HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
+uv run --all-extras mutmut run   # mutation testing ([tool.mutmut]; about 5 min on 6 cores), then
+uv run mutmut results            # the survivors; `mutmut show <name>` prints one's diff
 uv run dazmodel show examples/models.json      # also validate FILE, predict FILE CSV [--model NAME]
 uv run dazmodel predict examples/models.json examples/scenarios.csv --model default_rate
 uv run python -m dazmodel.conformance          # run conformance/ (or a DIRECTORY)
@@ -103,6 +108,14 @@ uv run python tools/make_examples.py           # rewrite examples/ through the a
 uv run great-docs build       # the site into docs/_site (great-docs is in the dev group)
 uv run great-docs preview     # serve it locally
 ```
+
+mutmut copies the package into `mutants/` (ignored) and forks one
+process per mutant. Run it with `HYPOTHESIS_PROFILE=mutation`, as the
+workflow does, so a test gives the same verdict against every mutant. On
+macOS, set `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` and
+`VECLIB_MAXIMUM_THREADS=1` too: without them a forked child that calls
+scipy can crash, and mutmut reports the mutant as `segfault`. Linux, where
+the workflow runs, needs neither.
 
 The site build needs Quarto 1.11.9 on `PATH` (the `Docs` workflow installs
 it; Positron ships one under `Contents/Resources/app/quarto/bin`). The
@@ -131,8 +144,21 @@ lowest direct dependencies, NumPy only, package; the package job also
 runs the installed wheel's `dazmodel` on `examples/` and its conformance
 runner on `conformance/`). Its `changes` job skips
 every other job when a pull request touches only `*.md` files (other
-than `README.md`, whose code is tested) or `.agents/`. Labels:
-`full-ci`, `ci:docs`, `stage`.
+than `README.md`, whose code is tested) or `.agents/`. The full profile's
+test jobs run hypothesis' `full` profile, and its `fuzz-reach` job fails
+when the branch coverage of `_json.py` and `_schema.py` reached by the
+hypothesis tests of `tests/test_fuzz.py` and `tests/test_schema.py`
+alone falls below the floor set at Stage 11. Labels: `full-ci`,
+`ci:docs`, `stage`, `mutation`, `gap`.
+
+Mutation (`.github/workflows/mutation.yml`): mutmut on `_ids.py`,
+`_transforms.py`, `_corrections.py` and `_quantile.py` against the test
+modules `[tool.mutmut]` lists, weekly, on dispatch and on a pull request
+labelled `mutation` (never otherwise, so it costs nothing per pull
+request). It gates nothing: the survivors are in the job summary and an
+artefact, to be read. `.agents/assurance.md` (Mutation) lists the
+equivalent survivors with their reasons; a new survivor that marks a
+missing oracle gets a test, or an issue labelled `gap`.
 
 Docs (`.github/workflows/docs.yml`): builds the site with the locked
 great-docs on Quarto 1.11.9 and fails on a docstring griffe misreads or a
@@ -317,6 +343,14 @@ of `docs/user_guide/get-started.qmd` on a copy of `examples/` and compares
 what each prints with the output block pasted after it (numbers to a
 relative 1e-9), runs the `dazmodel` lines of its `sh` blocks the same
 way, and runs the README's Python block without pandas (`core`).
+`tests/test_fuzz.py` fuzzes the reader: arbitrary bytes into `load`
+(only a `DazmodelError` may come out), JSON text near and far from
+valid into `parse` against Python's `json` with design §7.3's rules
+applied apart from the package, and mutated generated files through
+`ModelSet.from_dict` and `load` against `jsonschema`'s verdict (a file it
+refuses must not load); it also checks the hypothesis profiles the
+workflows rely on. Tests that mutation testing showed missing say so in
+a comment (`Mutation testing (Stage 11)`).
 `tests/test_docs.py` checks that every name in the public `__all__`s is
 in a `docs/great-docs.yml` reference group and that every public function,
 method and class documents each parameter (`core`). A module with
