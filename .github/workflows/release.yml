@@ -1,0 +1,208 @@
+name: Release
+
+# Publishing (roadmap Stage 13), by trusted publishing: no token is stored
+# anywhere. Each index needs a trusted publisher for this repository, this
+# workflow (release.yml) and the environment named below (pypi / testpypi).
+#   tag v*:            build, then publish to PyPI (environment `pypi`). The tag
+#                      must equal `v` + the version in pyproject.toml. After the
+#                      publish, the GitHub release for the tag is made (or
+#                      updated) with the version's CHANGELOG.md section as its
+#                      notes and the wheel and sdist attached.
+#   workflow_dispatch: build, publish to TestPyPI (environment `testpypi`), then
+#                      install that version from TestPyPI into a clean
+#                      environment and run `dazmodel --version`, `dazmodel
+#                      validate` and `dazmodel predict` on examples/models.json.
+#                      A dispatch never publishes to PyPI. TestPyPI keeps a
+#                      version's files for ever, so a version is dispatched once,
+#                      on the release commit.
+#   pull_request:      only when this file changes, the build alone (a dry run).
+# Every event checks that CHANGELOG.md has a section for the version.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+# One release at a time per ref; a publish is never cancelled half-way.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON_DOWNLOADS: automatic
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - id: version
+        name: Version in pyproject.toml
+        shell: bash
+        run: |
+          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "Version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag names the version
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match version $VERSION in pyproject.toml"
+            exit 1
+          fi
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The section under `## <version>` up to the next `## ` heading.
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section for $VERSION"
+            exit 1
+          fi
+          {
+            echo
+            echo "---"
+            echo
+            echo "Install: \`pip install dazmodel==$VERSION\`. On PyPI: https://pypi.org/project/dazmodel/$VERSION/ · Documentation: https://pedrobtz.github.io/py-dazmodel/"
+          } >> release-notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+      - run: uv build
+      - run: uv run --frozen --only-group dev twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dazmodel/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # The GitHub release for the tag, made only once PyPI has the version. A
+  # rerun updates the notes and replaces the files rather than failing.
+  github-release:
+    needs: [build, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Create or update the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "dazmodel $VERSION" --notes-file release-notes.md
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "dazmodel $VERSION" --notes-file release-notes.md
+          fi
+
+  testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/dazmodel/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  # The uploaded package, installed from TestPyPI into a clean environment and
+  # used from outside the checkout, validates and scores the example file. Its
+  # dependencies come from PyPI alone, so a package of the same name on TestPyPI
+  # cannot stand in for one; `pip check` then confirms they are what it requires.
+  testpypi-install:
+    needs: [build, testpypi]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - name: Install dazmodel from TestPyPI, then validate and score the example
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          uv venv --seed --python 3.13 "$RUNNER_TEMP/env"
+          bin="$RUNNER_TEMP/env/bin"
+          "$bin/python" -c "import tomllib; print('\n'.join(tomllib.load(open('$GITHUB_WORKSPACE/pyproject.toml', 'rb'))['project']['dependencies']))" > requirements.txt
+          cat requirements.txt
+          "$bin/python" -m pip install --no-cache-dir -r requirements.txt
+          # TestPyPI's index can take a minute to list a new upload.
+          for attempt in 1 2 3 4 5 6; do
+            if "$bin/python" -m pip install --no-cache-dir --no-deps \
+                --index-url https://test.pypi.org/simple/ "dazmodel==$VERSION"; then
+              break
+            fi
+            if [ "$attempt" = 6 ]; then exit 1; fi
+            sleep 30
+          done
+          "$bin/python" -m pip check
+          printed=$("$bin/dazmodel" --version)
+          echo "$printed"
+          if [ "$printed" != "dazmodel $VERSION" ]; then
+            echo "::error::dazmodel --version printed '$printed', not 'dazmodel $VERSION'"
+            exit 1
+          fi
+          examples="$GITHUB_WORKSPACE/examples"
+          "$bin/dazmodel" validate "$examples/models.json"
+          "$bin/dazmodel" predict "$examples/models.json" "$examples/scenarios.csv" --model default_rate
+          "$bin/dazmodel" predict "$examples/models.json" "$examples/customers.csv" --model churn
