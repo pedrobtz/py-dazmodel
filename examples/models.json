@@ -1,0 +1,265 @@
+{
+  "schema": "dazmodel/1",
+  "models": [
+    {
+      "name": "default_rate",
+      "id": "sha256:88cce3374320554890351bb6b53603e5f5ecec119b418cadb85b59e2b4740676",
+      "spec": {
+        "kind": "linear",
+        "target": {
+          "series": "default_rate",
+          "chain": [
+            {
+              "op": "logit"
+            },
+            {
+              "op": "diff",
+              "lag": 1
+            }
+          ]
+        },
+        "terms": [
+          {
+            "name": "const",
+            "type": "const",
+            "estimate": 0.03690596071565535
+          },
+          {
+            "name": "d_unemp",
+            "type": "series",
+            "series": "unemployment",
+            "chain": [
+              {
+                "op": "diff",
+                "lag": 1
+              }
+            ],
+            "estimate": 0.2072717023600958
+          },
+          {
+            "name": "hpi_g4_l2",
+            "type": "series",
+            "series": "hpi",
+            "chain": [
+              {
+                "op": "growth",
+                "lag": 4
+              }
+            ],
+            "lag": 2,
+            "estimate": -1.8511896601229516
+          }
+        ],
+        "uncertainty": {
+          "covariance": {
+            "type": "HAC",
+            "maxlags": 3,
+            "matrix": [
+              [
+                7.411369083593036e-05,
+                -1.5768489552892729e-06,
+                -0.0010844666402253932
+              ],
+              [
+                -1.5768489552892722e-06,
+                0.00010321618958831074,
+                0.0005832535646308242
+              ],
+              [
+                -0.0010844666402253934,
+                0.0005832535646308242,
+                0.04623828489847058
+              ]
+            ]
+          },
+          "residual_sd": 0.06906342544953496,
+          "df": 81.0,
+          "dist": "normal"
+        },
+        "time": {
+          "frequency": "Q",
+          "anchoring": {
+            "rule": "decay",
+            "decay": 0.5
+          },
+          "correction": "quadrature"
+        }
+      },
+      "state": {
+        "origin": "2025Q4",
+        "gap": -0.010212015945524254,
+        "anchor": {
+          "default_rate": [
+            0.02140000000000002
+          ],
+          "hpi": [
+            181.2,
+            182.0,
+            183.5,
+            184.1,
+            184.9,
+            185.6
+          ],
+          "unemployment": [
+            4.1
+          ]
+        }
+      },
+      "inputs": {
+        "default_rate": {
+          "unit": "rate"
+        },
+        "hpi": {
+          "unit": "index",
+          "range": [
+            118.00110392620783,
+            185.6
+          ],
+          "expected_sign": -1
+        },
+        "unemployment": {
+          "unit": "%",
+          "range": [
+            3.3858465163008447,
+            10.194871656382121
+          ],
+          "expected_sign": 1
+        }
+      },
+      "fit": {
+        "estimator": "statsmodels.OLS",
+        "library": "statsmodels 0.15.0",
+        "params": {
+          "cov_kwds": {
+            "adjust_df": false,
+            "maxlags": 3,
+            "use_correction": false,
+            "use_t": false
+          },
+          "cov_type": "HAC"
+        },
+        "sample": {
+          "start": "2005Q1",
+          "end": "2025Q4",
+          "n": 84
+        },
+        "aic": -207.69184637914674,
+        "bic": -200.3993959826168,
+        "llf": 106.84592318957337,
+        "r2": 0.838074611869192,
+        "r2_adj": 0.834076454137567,
+        "scale": 0.004769756734823473
+      },
+      "provenance": {
+        "producer": "dazmodel 0.1.0"
+      },
+      "checks": [
+        {
+          "origin": "2025Q4",
+          "input": {
+            "hpi": [
+              185.6,
+              185.6,
+              185.6,
+              185.6
+            ],
+            "unemployment": [
+              4.1,
+              4.1,
+              4.1,
+              4.1
+            ]
+          },
+          "mean": [
+            0.021322780250505997,
+            0.02132365852441782,
+            0.021675978682439263,
+            0.02217959988099637
+          ]
+        }
+      ]
+    },
+    {
+      "name": "churn",
+      "id": "sha256:4b0534f8c25bdb5f8319492bfe3044aa8abab59d85d898f3d58ed6ee4f4b3d2f",
+      "spec": {
+        "kind": "linear",
+        "target": {
+          "series": "churned"
+        },
+        "terms": [
+          {
+            "name": "const",
+            "type": "const",
+            "estimate": -1.1313607417933549
+          },
+          {
+            "name": "tenure",
+            "type": "series",
+            "series": "tenure",
+            "estimate": -0.0346353442184734
+          }
+        ],
+        "link": "logit",
+        "uncertainty": null
+      },
+      "inputs": {
+        "tenure": {
+          "range": [
+            1.0,
+            72.0
+          ]
+        }
+      },
+      "fit": {
+        "estimator": "sklearn.LogisticRegression",
+        "library": "scikit-learn 1.10.0",
+        "params": {
+          "C": "deprecated",
+          "alpha": 1.0,
+          "class_weight": null,
+          "dual": "deprecated",
+          "fit_intercept": true,
+          "intercept_scaling": "deprecated",
+          "l1_ratio": 0.0,
+          "max_iter": 10000,
+          "random_state": null,
+          "solver": "auto",
+          "tol": 1e-12,
+          "verbose": 0,
+          "warm_start": false
+        },
+        "sample": {
+          "n": 2000
+        },
+        "classes": [
+          0,
+          1
+        ]
+      },
+      "provenance": {
+        "producer": "dazmodel 0.1.0"
+      },
+      "checks": [
+        {
+          "input": {
+            "tenure": [
+              45.0,
+              65.0,
+              56.0,
+              17.0,
+              22.0
+            ]
+          },
+          "mean": [
+            0.0635689213529001,
+            0.03284185941471703,
+            0.04432199366451972,
+            0.15185035056360985,
+            0.13086430529225784
+          ]
+        }
+      ]
+    }
+  ]
+}
