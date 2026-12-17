@@ -32,8 +32,9 @@ classifiers = [
 dazmodel = "dazmodel._cli:main"
 
 [project.urls]
-Homepage = "https://github.com/pedrobtz/py-dazmodel"
+Homepage = "https://pedrobtz.github.io/py-dazmodel/"
 Documentation = "https://pedrobtz.github.io/py-dazmodel/"
+Source = "https://github.com/pedrobtz/py-dazmodel"
 Issues = "https://github.com/pedrobtz/py-dazmodel/issues"
 Changelog = "https://github.com/pedrobtz/py-dazmodel/blob/main/CHANGELOG.md"
 

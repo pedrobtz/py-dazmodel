@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 14): version 0.1.0, not yet published.
+As of 2026-12-17 (Stage 15): version 0.1.0, not yet published.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
@@ -72,7 +72,9 @@ README installation from PyPI, and `.github/workflows/release.yml`
 (Stage 13); segmented sets (`segmented`, a set of kind `segmented` whose
 `predict` routes each row to its segment's model, with an optional
 fallback; the CLI routes a segmented file's rows, Stage 14). Stage 15
-(Review) is left before the release (#17).
+(Review, #16): the critical review's required findings are fixed in #57,
+and the packaging review is in its own pull request; once the Review
+closes, only the release (#17) is left.
 
 ## Versions and dependents
 
