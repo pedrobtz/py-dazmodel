@@ -490,10 +490,10 @@ def test_a_model_with_ar_errors_is_not_scored_yet():
 
 
 @pytest.mark.core
-def test_a_model_with_a_time_layer_is_not_scored_by_this_path():
+def test_a_model_with_a_time_layer_takes_scenarios_not_flat_columns():
     model = Model.from_dict(example("design-example")["models"][0])
 
-    with pytest.raises(UnsupportedError, match="time"):
+    with pytest.raises(TypeError, match="scenario"):
         model.predict({"unemployment": [4.0], "hpi": [190.0]})
 
 
@@ -546,10 +546,13 @@ def test_to_dict_is_plain_json():
     out = fc.to_dict()
 
     assert json.loads(json.dumps(out)) == out
-    assert list(out) == ["mean", "levels", "lower", "upper", "origin", "notes"]
+    assert list(out) == [
+        "mean", "levels", "lower", "upper", "origin", "notes", "scenario", "period",
+    ]  # fmt: skip
     assert out["mean"] == fc.mean.tolist()
     assert out["lower"] == fc.lower.tolist() and out["levels"] == [0.8, 0.95]
     assert out["origin"] is None and out["notes"] == []
+    assert out["scenario"] is None and out["period"] is None
     no_bounds = Model.from_dict(example("design-example")["models"][1]).predict({"tenure": 3})
     assert no_bounds.to_dict()["lower"] is None
 

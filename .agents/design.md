@@ -240,6 +240,34 @@ back-transformation (§8.4) needs a correction that lives in `time`;
 refusing it now is the reversible choice, and a cross-sectional log
 target is a GLM log link.
 
+Settled 2026-12-17 (Stage 5): the reader, after the schema, checks what
+the Stage 2 note left to scoring, so a file that loads scores.
+
+- **The correction is the one §8.4 assigns to the target chain.** Any
+  other `time.correction` is refused at `/spec/time/correction`, naming
+  the one the chain takes; a target chain §8.4 has no correction for
+  (two stateless operations, or one after a difference) is refused at
+  `/spec/target/chain`. `smearing` stores `{"factor": f}` for a `log`
+  target and `{"residuals": [...]}` for a `boxcox` one, refused otherwise
+  at `/spec/time/smearing`. `closed_form`, `quadrature` and `simulation`
+  integrate over the model-scale standard error, so they need
+  `uncertainty` to be an object, not `null` or absent.
+- **The covariance matrix is symmetric**, to
+  |Σij − Σji| ≤ 1e-10 · sqrt(|Σii| · |Σjj|) (`_limits.SYMMETRY`); each
+  pair that is not is one problem at `.../matrix/i/j`, i < j. The
+  tolerance is in correlation units, so it does not depend on the terms'
+  scales; JSON keeps a fitted matrix's numbers exactly, so a file that
+  fails it was not written from one covariance. Its size, one row and
+  column per term, was already checked (Stage 2).
+- **Positive semi-definiteness is not checked.** A fitted covariance is
+  semi-definite only up to rounding, and singular when terms are
+  collinear, so a test needs a tolerance with no natural value; an
+  eigenvalue test runs through LAPACK, whose last bits differ by
+  platform, so a file at the edge would load on one machine and not on
+  another. `predict` already refuses a row whose x′Σx + s² is negative
+  (§8.5), naming it, which is the only place an indefinite matrix does
+  harm.
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -257,6 +285,11 @@ Settled 2026-12-16 (Stage 2): `origin`, `gap` and `anchor` are all
 required (`anchor` may be `{}`); each anchor is a non-empty array of
 numbers; `origin`, a trend's `start` and a check's `origin` must be
 periods of `spec.time.frequency`.
+
+Settled 2026-12-17 (Stage 5): a year has four digits, `0998Q1`, as
+pandas prints it from 3.1. Earlier pandas prints `998Q1`, so a pandas
+`Period` in a frame's index is read with its year padded to four digits,
+and the labels of a prediction are the same on every pandas.
 
 ### 5.5 Annotations
 
@@ -543,6 +576,40 @@ lag is 0 and the target has no chain; the reader refuses anything else
 prediction would depend on how the rows are ordered and a one-row
 `check` could never be rescored.
 
+Settled 2026-12-17 (Stage 5), with a time layer:
+
+- **`data`** maps scenario names (strings) to a frame or a mapping of
+  driver names to arrays, in levels. A mapping's arrays are positional:
+  the first value is the period after the origin. A frame is read by its
+  index, a `PeriodIndex` or labels that print as periods of
+  `time.frequency`, which must be consecutive and start at the period
+  after the origin; a label that is not such a period, a repeated or
+  missing period and a wrong start are `InputError`s naming the period.
+  The scenario's columns have one length; columns the terms do not read
+  are not looked at. A frame or a flat mapping of columns passed as
+  `data` is a `TypeError` that says to write `{"base": columns}`; no
+  scenario, or a scenario with no period, is an `InputError`. Every error
+  inside a scenario starts with `scenario '<name>': ` and keeps its
+  series and period. A gap is in a frame's index, which its columns
+  share, so that error names the period and the scenario, and its
+  `series` is `None`.
+- **`history`** is `None`, a mapping of series to levels up to the
+  origin (oldest first, ending at the origin, of any length) or a frame
+  whose consecutive periods end at the origin. Where it and
+  `state.anchor` both give a level they agree to a relative 1e-12
+  (`_inputs.AGREEMENT`: |a − h| ≤ 1e-12 · max(|a|, |h|)), else an
+  `InputError` naming the series and the earliest period that differs; a
+  level recomputed or read back from text differs in its last bits, a
+  larger difference is another series. The longer of the two is used.
+  A series with fewer levels than its chain and lag read is an
+  `InputError` naming it, the origin and what reads them. `history`
+  given to a model without a time layer is an `InputError`.
+- **Out of range.** A value outside `inputs.<series>.range` is scored
+  and gives one note per series (and scenario): `scenario 'adverse':
+  unemployment is outside its fitted range [3.4, 7.0] at 2 periods,
+  first at 2026Q4 (7.6)`. Without a time layer the note counts rows and
+  names the first one's position.
+
 ### 8.2 The linear predictor and the link
 
 η = Σ estimate × term value, with the constant and trend as terms.
@@ -563,11 +630,24 @@ link scale. A model with `errors` is read but raises `UnsupportedError`
 from `predict` until 0.2 scores it. A non-finite η, mean or bound (an
 exp that overflows) is an `InputError` naming the row's position.
 
+Settled 2026-12-17 (Stage 5), with a time layer, as `dazflow`'s
+`Design.future` builds its term matrix: a `trend` term's value at period
+p is p − start + 1, counted in periods (1 at its start); a `series` term
+reads its levels up to the origin (§8.1) then the scenario's path,
+through its chain, and its value at p is the chain's at p − lag. A
+non-finite value is an `InputError` naming the period.
+
 ### 8.3 Anchoring
 
 Horizon h adds to the mean and both bounds, on the model's scale, the
 gap (`carry`), gap × (1 − decay)^h (`decay`, `dazflow`'s default, with
 decay 0.5), or nothing (`none`).
+
+Settled 2026-12-17 (Stage 5), as `dazflow` does (`adjustment`, then
+`back_transform`): h counts from 1 at the period after the origin, and
+the anchoring is added to the model-scale mean before it goes back to
+the target's levels, so under a nonlinear chain it moves the centre of
+the normal variable of §8.4, not the levels.
 
 ### 8.4 Back to the target's levels
 
@@ -598,6 +678,77 @@ their Monte Carlo error. It replaces simulation because simulation made
 point forecasts depend on the seed and, through `dazflow`'s reading of
 the sd from the widest interval, on the requested levels, and because a
 reader in another language cannot reproduce NumPy's random stream (D12).
+
+Settled 2026-12-17 (Stage 5). Where the table left a number open,
+`dazmodel` does what `dazflow` does; each point is tested against it.
+
+- **The table as a rule** (`_corrections.assigned`, which the reader
+  applies, §5.3). Write `logdiff(lag=k)` as `log` then `diff(lag=k)`.
+  A chain is a *head* of at most one of `log`, `logit`, `boxcox`
+  followed by a *tail* of `diff` and `seasonal_diff`, or it contains a
+  `growth`. No head: `none`. `log` alone: `smearing` by a factor. `log`
+  and a tail (so a lone `logdiff`): `closed_form`. `boxcox` alone:
+  `smearing` over residuals. `boxcox` and a tail, and `logit` with or
+  without one: `quadrature`. A `growth` anywhere: `simulation`. Any other
+  chain is refused at load.
+- **The normal variable.** z_h is the anchored model-scale mean at
+  horizon h (§8.3) and σ_h its standard error, sqrt(x_h′Σx_h + s²)
+  (§8.5), kept as computed and never read back from an interval (D12).
+  The centre c_h is z cumulated through the tail from the anchor's last
+  levels taken through the head; the spread is
+  S_h = sqrt(Σ_j L_hj² σ_j²), L the tail's linear part (its inverse
+  applied to unit impulses with a zero history): errors are independent
+  across horizons, as in `dazflow`'s linear rule. The bounds are
+  head⁻¹(c ∓ q·S), q the quantile of `uncertainty.dist` (§8.5); a bound
+  outside the head's domain is an `InputError`, as in `dazflow`. The
+  means below integrate over a normal variable, and `simulation` draws
+  standard normals, whatever `dist` is, as `dazflow` draws them: `dist`
+  sets only the quantile of the bounds.
+- **Smearing.** A `log` target's mean is exp(c)·f, with f the stored
+  factor: adapters store Duan's f = mean(exp(e)) over the fit's
+  model-scale residuals e. A `boxcox` target's mean is
+  mean over e of boxcox⁻¹(c + e), the stored residuals being the fit's
+  model-scale residuals, as `dazflow` smears. Neither uses S, so they
+  need no `uncertainty` unless intervals are asked for.
+- **Closed form.** exp(c + S²/2), the lognormal mean.
+- **Quadrature.** Σ_i v_i g(c + S·t_i), g the head's inverse and
+  (t_i, v_i) the 40 nodes and weights of the probabilists' Gauss-Hermite
+  rule (E f(Z) for a standard normal Z), stored as constants correctly
+  rounded from 80-digit values. They equal NumPy's `hermgauss(40)`
+  scaled by √2 and 1/√π to 1e-15 and 1e-13, and integrate the normal
+  moments up to degree 79. Against `scipy.integrate.quad` the `logit`
+  mean is within a relative 2e-15 for S ≤ 1, 1.4e-10 at S = 1.5 and
+  4.4e-8 at S = 2 (with S = 2, a 50% rate's band of two standard
+  errors runs from 2% to 98%); conformance cases at 1e-12 stay
+  within S ≤ 1. A `boxcox(lmbda)` level
+  exists only where lmbda·u + 1 > 0, and the integrand is not smooth at
+  that edge, so the mean is within 1e-15 of `quad` over the domain when
+  the edge is 10 S or more from the centre (lmbda 0.3, 0.7, −0.3, −0.5)
+  and loses digits nearer (1.2e-9 at 8 S for lmbda −0.3). The outermost
+  nodes lie 11.45 S from the centre. Nodes past the edge: for
+  lmbda > 0 the level tends to 0 there, so they count as 0 and the
+  prediction carries a note naming the series and period; for
+  lmbda < 0 the level has a pole at the edge and the mean does not
+  exist, an `InputError` naming the series and the first such period.
+- **The draw order of `simulation`**, `dazflow`'s `_simulate`: for each
+  scenario a new generator,
+  `eps = numpy.random.default_rng(seed).standard_normal((draws, H))`,
+  H the scenario's number of periods, so every scenario of the same
+  length gets the same draws. Row d is path d on the model's scale,
+  z + σ ⊙ eps[d] (σ per horizon, not cumulated: the chain's inverse
+  cumulates), taken through the whole target chain's inverse with the
+  anchor. The mean is the mean of the paths; the bounds at a level are
+  `numpy.quantile(paths, [(1 − level)/2, (1 + level)/2], axis=0)`, NumPy's
+  default linear method. The mean depends on `seed` and `draws`, never on
+  `levels` or the global random state. `dazflow` reads σ from the widest
+  interval, so its forecast equals this one when its intervals encode σ
+  exactly; the tests give it one that does.
+- **No uncertainty.** `none` and `smearing` score without
+  `uncertainty`; the other three need it (§5.3). `what="link"` returns
+  z with bounds z ∓ q·σ, horizon by horizon, on the model's scale.
+- Mean reversion and AR errors are not scored yet: a file
+  with `errors` raises `UnsupportedError` from `predict` (§8.2), and
+  `reversion` is refused at load as newer (§5.3).
 
 ### 8.5 Intervals
 
@@ -749,6 +900,18 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   as `dazflow`'s `lower_{level:g}` for every level up to six digits),
   indexed like the input frame; `to_dict()` gives `mean`, `levels`,
   `lower`, `upper`, `origin` and `notes` as plain JSON.
+
+- Settled 2026-12-17 (Stage 5), prediction with a time layer:
+  `Model.predict(data, *, levels=None, history=None, what="mean")`,
+  `data` and `history` as §8.1 gives them. The rows are each scenario's
+  periods after the origin, in order, scenario after scenario (in
+  `data`'s order). `Prediction` gains `scenario` and `period`, one label
+  per row as tuples of strings (both `None` without a time layer, and
+  given together or not at all to the constructor); `origin` is
+  `state.origin`. `frame()` starts with the columns `scenario` and
+  `period`, on a `RangeIndex`; `to_dict()` adds the keys `scenario` and
+  `period` after `notes`. A time-series model scores without pandas when
+  its scenarios and history are mappings.
 
 `ms.predict` never returns a type that varies with the number of models
 (D15). `save` writes deterministically: keys in schema order, numbers in
@@ -912,6 +1075,18 @@ statsmodels from 0.14.5. Before 1.17, scipy's `t.ppf` (`stdtrit`, before
 it moved to Boost) is accurate to about 1e-11, not 1e-12:
 `t.ppf(0.75, 1)` is 1 + 1.3e-11 where the answer is 1. statsmodels
 before 0.14.5 does not import with scipy 1.17.
+
+Settled 2026-12-17 (Stage 5): `dazflow` is the time-series oracle piece
+by piece, on the same model and data: `Design.future` builds the term
+matrix from the drivers' levels, `adjustment` the anchoring and
+`back_transform` the levels, to 1e-10. Only x′Σx + s² and its quantile
+are computed in the tests. `dazflow` reads σ back from the widest
+interval (`_sigma`), so the forecast it is given has bounds
+z ± q·σ with exactly the model's σ: for `growth`, q is the normal
+quantile its `_sigma` inverts, so its draws are the model's. The Monte
+Carlo comparison of quadrature and closed forms uses 100,000 of its
+draws (2,000 for a lone `logdiff`, which it inverts path by path) and
+four Monte Carlo standard errors, the standard deviation from `quad`.
 
 ## 13. New features
 

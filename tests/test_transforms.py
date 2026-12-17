@@ -489,6 +489,10 @@ def test_a_chain_is_built_from_a_loaded_models_spec_and_goes_back_into_one():
                 "estimate": 0.2,
             },
         ],
+        "uncertainty": {
+            "covariance": {"type": "nonrobust", "matrix": [[0.01, 0.0], [0.0, 0.04]]},
+            "dist": "normal",
+        },
         "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "closed_form"},
     }
     state = {"origin": "2020Q4", "gap": 0.0, "anchor": {"y": [1.0], "x": [1.0] * 5}}
@@ -677,9 +681,28 @@ def _theirs_inverse(c, y, anchor):
         return np.asarray(y, dtype=float)
     pd, transforms = _dazflow()
     history = _series(pd, anchor)
-    return transforms.inverse(
-        _series(pd, y, start=len(anchor)), [str(o) for o in c], history
-    ).to_numpy()
+    with np.errstate(over="ignore"):  # dazflow passes an overflow on, with NumPy's warning
+        return transforms.inverse(
+            _series(pd, y, start=len(anchor)), [str(o) for o in c], history
+        ).to_numpy()
+
+
+@pytest.mark.oracle("dazflow", "pandas")
+def test_an_inverse_dazflow_lets_overflow_is_refused():
+    """The case the full profile's hypothesis 6.100 found on the lowest dependencies (Stage 5).
+
+    log(0.9375) is negative, so growth turns the anchor into -25.96 and its inverse
+    multiplies the level by -24.96 each period: exp of 1003.6 overflows. `dazflow` passes
+    the inf on with NumPy's overflow warning; `dazmodel` refuses it (design §6).
+    """
+    c = dm.parse_chain("log, growth(lag=1), diff(lag=1)")
+
+    theirs = _theirs_inverse(c, [0.0, 0.0], [0.9375, 5.0])
+
+    assert np.isinf(theirs[-1])
+    with pytest.raises(InputError, match="not finite") as info:
+        c.inverse([0.0, 0.0], [0.9375, 5.0], series="s", periods=QUARTERS[:4])
+    assert info.value.period == QUARTERS[3]
 
 
 @pytest.mark.oracle("dazflow", "pandas")
@@ -719,6 +742,40 @@ def test_seasonal_diff_of_period_one_is_accepted_where_dazflow_refuses_it():
         chain({"op": "seasonal_diff", "period": 1}).forward(x).tolist()
         == chain({"op": "diff", "lag": 1}).forward(x).tolist()
     )
+
+
+def _well_conditioned(c, levels, *, relative=1e-6):
+    """False when a growth divides by an intermediate value near zero relative to its series.
+
+    Such a denominator is the cancellation of nearly equal values (a difference
+    before the growth), and the levels cannot be recovered from the quotient in
+    binary64, whatever the inverse does.
+    """
+    a = np.asarray(levels, dtype=float)
+    for o in c:
+        if o["op"] == "growth" and a.shape[-1] > o.consumed:
+            before = a[: a.shape[-1] - o.consumed]
+            if np.abs(before).min() < relative * max(1.0, np.abs(a).max()):
+                return False
+        a = Chain([o]).forward(a)
+    return True
+
+
+@pytest.mark.core
+def test_a_cancelled_growth_denominator_is_ill_conditioned():
+    """The case the full run's hypothesis 6.100 found (after Stage 4): not a transform bug.
+
+    diff(lag=3) turns 99.99999999999999 and 100 into 1.42e-14, growth divides by it
+    (7.0e15), and the round trip gives 3.0 for the level 2.0. The round-trip
+    property therefore leaves such cases out.
+    """
+    c = dm.parse_chain("diff(lag=3), growth(lag=3), seasonal_diff(period=2)")
+    levels = [99.99999999999999, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0]
+    y = c.forward(levels)
+
+    assert not _well_conditioned(c, levels)
+    assert y[-1] > 1e15
+    assert _well_conditioned(c, [9.0, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0])
 
 
 if hypothesis is not None:
@@ -820,7 +877,7 @@ if hypothesis is not None:
                 c.inverse(y, anchor, series="s", periods=periods)
             assert info.value.period == err.period
             return
-        assume(np.isfinite(theirs).all())
+        assume(np.isfinite(theirs).all())  # an overflow: test_an_inverse_dazflow_lets_overflow_...
 
         ours = c.inverse(y, anchor)
         np.testing.assert_allclose(ours, theirs, rtol=1e-12, atol=1e-12)
@@ -835,6 +892,9 @@ if hypothesis is not None:
             y = c.forward(levels)
         except InputError:
             assume(False)
+        # Only well-conditioned cases: a growth denominator that cancelled to near zero
+        # cannot be inverted in binary64 (test_a_cancelled_growth_denominator_is_ill_conditioned).
+        assume(_well_conditioned(c, levels))
 
         assert y.shape == (len(levels) - c.consumed,)
         back = c.inverse(y[-horizon:], anchor)

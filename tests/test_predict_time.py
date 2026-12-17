@@ -1,0 +1,665 @@
+"""Time-series scoring (design §8.1, §8.3, §8.4): scenario paths in levels, back to levels.
+
+The oracle is `dazflow`'s forecast step, piece by piece, fed the same model
+and data: its `Design.future` builds the term matrix from the drivers'
+levels (chains, lags, trend), its `adjustment` the anchoring, and its
+`back_transform` takes the anchored model-scale forecast back to the
+target's levels. Only x'Σx + s² and the quantile are computed in the test
+(NumPy and scipy). Means and bounds agree to 1e-10 for linear chains,
+smearing and simulated `growth` with the same draws and seed. `dazflow`
+reads the standard deviation of a simulation from the widest interval
+(`_sigma`), so for `growth` the forecast it gets has normal-quantile bounds
+that encode exactly the model's standard error (D12).
+
+The `core` tests work the inputs, refusals and labels out by hand.
+"""
+
+import math
+import sys
+
+import numpy as np
+import pytest
+from _documents import example
+
+import dazmodel as dm
+from dazmodel import InputError, Model, Prediction, UnsupportedError, _periods
+from dazmodel._corrections import assigned
+from dazmodel._inputs import AGREEMENT
+
+ORIGIN = "2025Q4"
+HISTORY_PERIODS = [f"{y}Q{q}" for y in (2024, 2025) for q in (1, 2, 3, 4)]
+FUTURE = ["2026Q1", "2026Q2", "2026Q3", "2026Q4", "2027Q1"]
+
+# Levels up to the origin, oldest first (2024Q1..2025Q4).
+UNEMPLOYMENT = [4.4, 4.3, 4.1, 4.0, 4.2, 4.1, 4.3, 4.1]
+HPI = [176.0, 178.5, 179.0, 181.2, 182.0, 183.5, 184.1, 184.9]
+SCENARIOS = {
+    "base": {"unemployment": [4.2, 4.4, 4.5, 4.5, 4.4], "hpi": [186.0, 187.1, 188.0, 189.4, 190.2]},
+    "adverse": {
+        "unemployment": [4.9, 5.8, 6.9, 7.6, 8.0],
+        "hpi": [183.0, 179.0, 174.5, 171.0, 169.8],
+    },
+}
+TERMS = [
+    {"name": "const", "type": "const", "estimate": 0.02},
+    {"name": "d_unemp", "type": "series", "series": "unemployment",
+     "chain": [{"op": "diff", "lag": 1}], "estimate": 0.031},
+    {"name": "hpi_g4_l2", "type": "series", "series": "hpi",
+     "chain": [{"op": "growth", "lag": 4}], "lag": 2, "estimate": -0.42},
+    {"name": "trend", "type": "trend", "start": "2020Q1", "estimate": 0.0015},
+]  # fmt: skip
+MATRIX = [
+    [4e-05, -1e-06, 2e-06, -1e-07],
+    [-1e-06, 6e-05, -3e-06, 0.0],
+    [2e-06, -3e-06, 0.011, 1e-08],
+    [-1e-07, 0.0, 1e-08, 4e-09],
+]
+TARGET_LEVELS = {
+    "": [0.031],
+    "diff(lag=1)": [0.029, 0.031],
+    "seasonal_diff(period=4), diff(lag=1)": [0.03, 0.031, 0.029, 0.03, 0.032],
+    "log": [0.031],
+    "boxcox(lmbda=0.5)": [0.031],
+    "growth(lag=1)": [0.031],
+    "growth(lag=4)": [0.03, 0.031, 0.029, 0.03],
+}
+RESIDUALS = [-0.004, 0.002, 0.003, -0.001, 0.0005]
+
+
+def _spec(chain_text="", *, dist="t", anchoring=None, correction=None, smearing=None, **time):
+    chain = dm.parse_chain(chain_text)
+    uncertainty = {
+        "covariance": {"type": "nonrobust", "matrix": MATRIX},
+        "residual_sd": 0.004,
+        "dist": dist,
+    }
+    if dist == "t":
+        uncertainty["df"] = 37.0
+    time = {
+        "frequency": "Q",
+        "anchoring": anchoring or {"rule": "decay", "decay": 0.5},
+        "correction": correction or assigned(chain),
+        **time,
+    }
+    if smearing is not None:
+        time["smearing"] = smearing
+    return {
+        "kind": "linear",
+        "target": {"series": "rate", "chain": list(chain)},
+        "terms": TERMS,
+        "uncertainty": uncertainty,
+        "time": time,
+    }
+
+
+def _model(chain_text="", *, gap=0.0015, anchor=None, inputs=None, **spec) -> Model:
+    state = {
+        "origin": ORIGIN,
+        "gap": gap,
+        "anchor": anchor
+        if anchor is not None
+        else {
+            "rate": TARGET_LEVELS.get(chain_text, [0.031]),
+            "unemployment": UNEMPLOYMENT[-1:],
+            "hpi": HPI[-6:],
+        },
+    }
+    return Model("m", _spec(chain_text, **spec), state, inputs=inputs)
+
+
+# --- against dazflow --------------------------------------------------------------------------
+
+
+def _theirs(model: Model, scenarios, levels, *, simulated=False):
+    """dazflow's projection of `model` under `scenarios`: one Forecast per scenario."""
+    import pandas as pd
+    from dazflow.models import Design, Forecast
+    from dazflow.steps.forecast import adjustment, back_transform
+    from scipy import stats
+
+    spec, state = model.to_dict()["spec"], model.to_dict()["state"]
+    chain = [str(o) for o in dm.parse_chain(str(dm.Chain(spec["target"]["chain"])))]
+    target = list(state["anchor"]["rate"])
+    n = len(HISTORY_PERIODS)
+    rate = [np.nan] * (n - len(target)) + target
+    index = pd.PeriodIndex(HISTORY_PERIODS, freq="Q")
+    frame = pd.DataFrame({"rate": rate, "unemployment": UNEMPLOYMENT, "hpi": HPI}, index=index)
+    design = Design(
+        target="rate",
+        drivers=("unemployment", "hpi"),
+        lags={"hpi": 2},
+        chains={"unemployment": ("diff(lag=1)",), "hpi": ("growth(lag=4)",)},
+        trend=True,
+        trend_start="2020Q1",
+        start="2024Q1",
+        end=ORIGIN,
+    )
+    unc, time = spec["uncertainty"], spec["time"]
+    law = stats.t(unc["df"]) if unc["dist"] == "t" else stats.norm
+    out = {}
+    for name, paths in scenarios.items():
+        h = len(paths["hpi"])
+        ahead = pd.DataFrame(paths, index=pd.period_range("2026Q1", periods=h, freq="Q"))
+        future = design.future(frame, ahead, h)
+        x = np.column_stack([np.ones(h), future["unemployment"], future["hpi"], future["trend"]])
+        eta = x @ np.array([t["estimate"] for t in spec["terms"]])
+        sigma = np.sqrt(np.einsum("ij,jk,ik->i", x, np.array(MATRIX), x) + unc["residual_sd"] ** 2)
+        anchoring = time["anchoring"]
+        z = eta + adjustment(state["gap"], h, anchoring["rule"], anchoring.get("decay", 0.5))
+        q = [
+            stats.norm.ppf((1 + lv) / 2) if simulated else law.ppf(1 - (1 - lv) / 2)
+            for lv in levels
+        ]
+        fc = Forecast(
+            form="ols",
+            frequency="Q",
+            periods=tuple(str(p) for p in ahead.index),
+            mean=tuple(z),
+            levels=tuple(levels),
+            lower=tuple(tuple(z - qi * sigma) for qi in q),
+            upper=tuple(tuple(z + qi * sigma) for qi in q),
+        )
+        history = frame["rate"].dropna()
+        kwargs = {"residuals": RESIDUALS, "correction": "auto"}
+        if simulated:
+            kwargs.update(correction="simulation", draws=time["draws"], seed=time["seed"])
+        out[name] = back_transform(fc, chain, history, **kwargs).forecast
+    return out
+
+
+def _assert_equal_to_dazflow(ours: Prediction, theirs, levels):
+    for name, fc in theirs.items():
+        rows = [i for i, s in enumerate(ours.scenario) if s == name]
+        np.testing.assert_allclose(ours.mean[rows], fc.mean, rtol=1e-10, atol=1e-13)
+        assert [ours.period[i] for i in rows] == list(fc.periods)
+        for i in range(len(levels)):
+            np.testing.assert_allclose(ours.lower[i, rows], fc.lower[i], rtol=1e-10, atol=1e-13)
+            np.testing.assert_allclose(ours.upper[i, rows], fc.upper[i], rtol=1e-10, atol=1e-13)
+
+
+DETERMINISTIC = [
+    ("", {"rule": "decay", "decay": 0.5}, None, "t"),
+    ("diff(lag=1)", {"rule": "carry"}, None, "t"),
+    ("seasonal_diff(period=4), diff(lag=1)", {"rule": "none"}, None, "normal"),
+    ("log", {"rule": "decay", "decay": 0.25}, {"factor": float(np.mean(np.exp(RESIDUALS)))}, "t"),
+    ("boxcox(lmbda=0.5)", {"rule": "carry"}, {"residuals": RESIDUALS}, "normal"),
+]
+
+
+@pytest.mark.oracle("dazflow", "pandas", "scipy")
+@pytest.mark.parametrize(("chain", "anchoring", "smearing", "dist"), DETERMINISTIC)
+def test_linear_chains_and_smearing_equal_dazflows_projection(chain, anchoring, smearing, dist):
+    levels = (0.5, 0.8, 0.95)
+    model = _model(chain, anchoring=anchoring, smearing=smearing, dist=dist)
+
+    ours = model.predict(SCENARIOS, levels=levels)
+
+    _assert_equal_to_dazflow(ours, _theirs(model, SCENARIOS, levels), levels)
+    assert ours.origin == ORIGIN
+
+
+@pytest.mark.oracle("dazflow", "pandas", "scipy")
+@pytest.mark.parametrize("chain", ["growth(lag=1)", "growth(lag=4)"])
+def test_simulated_growth_paths_equal_dazflows_with_the_same_draws_and_seed(chain):
+    levels = (0.8, 0.95)
+    model = _model(chain, dist="normal", correction="simulation", draws=400, seed=20261217)
+
+    ours = model.predict(SCENARIOS, levels=levels)
+
+    _assert_equal_to_dazflow(ours, _theirs(model, SCENARIOS, levels, simulated=True), levels)
+
+
+@pytest.mark.oracle("dazflow")
+@pytest.mark.parametrize(
+    "anchoring", [{"rule": "carry"}, {"rule": "none"}, {"rule": "decay", "decay": 0.3}]
+)
+def test_the_anchoring_adds_dazflows_adjustment_on_the_models_scale(anchoring):
+    from dazflow.steps.forecast import adjustment
+
+    with_gap = _model(gap=0.004, anchoring=anchoring).predict(SCENARIOS, levels=0.9, what="link")
+    without = _model(gap=0.0, anchoring=anchoring).predict(SCENARIOS, levels=0.9, what="link")
+
+    expected = adjustment(0.004, 5, anchoring["rule"], anchoring.get("decay", 0.5))
+    np.testing.assert_allclose(with_gap.mean - without.mean, np.tile(expected, 2), atol=1e-15)
+    np.testing.assert_allclose(with_gap.lower - without.lower, [np.tile(expected, 2)], atol=1e-15)
+
+
+# --- the term matrix and the anchoring, by hand (core) ----------------------------------------
+
+
+@pytest.mark.core
+def test_terms_read_the_anchor_then_the_path_through_their_chains_and_lags():
+    model = _model(anchoring={"rule": "none"})
+    path = SCENARIOS["base"]
+
+    fc = model.predict({"base": path}, levels=(), what="link")
+
+    unemp = np.diff([UNEMPLOYMENT[-1], *path["unemployment"]])
+    hpi = np.array(HPI[-6:] + path["hpi"])
+    growth = hpi[4:] / hpi[:-4] - 1  # periods 2025Q3..2027Q1; lag 2 starts at 2025Q3
+    trend = np.arange(25, 30)  # 2020Q1 is 1, so 2026Q1 is 25
+    x = np.column_stack([np.ones(5), unemp, growth[:5], trend])
+    np.testing.assert_allclose(fc.mean, x @ [t["estimate"] for t in TERMS], rtol=1e-14)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("anchoring", "added"),
+    [
+        ({"rule": "carry"}, [0.01] * 3),
+        ({"rule": "none"}, [0.0] * 3),
+        ({"rule": "decay", "decay": 0.5}, [0.005, 0.0025, 0.00125]),
+        ({"rule": "decay", "decay": 0.0}, [0.01] * 3),
+        ({"rule": "decay", "decay": 1.0}, [0.0] * 3),
+    ],
+)
+def test_horizon_h_adds_the_anchored_gap_to_the_mean_and_both_bounds(anchoring, added):
+    path = {"base": {k: v[:3] for k, v in SCENARIOS["base"].items()}}
+    gap = _model(gap=0.01, anchoring=anchoring).predict(path, levels=0.8, what="link")
+    none = _model(gap=0.0, anchoring=anchoring).predict(path, levels=0.8, what="link")
+
+    np.testing.assert_allclose(gap.mean - none.mean, added, atol=1e-16)
+    np.testing.assert_allclose(gap.lower - none.lower, [added], atol=1e-16)
+    np.testing.assert_allclose(gap.upper - none.upper, [added], atol=1e-16)
+
+
+@pytest.mark.core
+def test_a_linear_target_cumulates_the_model_scale_path_from_the_anchor():
+    model = _model("diff(lag=1)", anchoring={"rule": "carry"})
+
+    link = model.predict(SCENARIOS, levels=(), what="link")
+    levels = model.predict(SCENARIOS, levels=())
+
+    for name in SCENARIOS:
+        rows = [i for i, s in enumerate(levels.scenario) if s == name]
+        np.testing.assert_allclose(levels.mean[rows], 0.031 + np.cumsum(link.mean[rows]))
+
+
+@pytest.mark.core
+def test_a_link_without_a_target_chain_maps_the_path_and_bounds_through_the_link():
+    spec = _spec(correction="none")
+    spec["link"] = "logit"
+    model = Model("m", spec, _model().to_dict()["state"])
+
+    link = model.predict(SCENARIOS, levels=0.9, what="link")
+    mean = model.predict(SCENARIOS, levels=0.9)
+
+    np.testing.assert_allclose(mean.mean, 1 / (1 + np.exp(-link.mean)), rtol=1e-15)
+    np.testing.assert_allclose(mean.lower, 1 / (1 + np.exp(-link.lower)), rtol=1e-15)
+    # Under a link there is no residual variance (design §8.5): x'Σx only.
+    rows = _spec(correction="none")
+    rows["link"] = "logit"
+    rows["uncertainty"].pop("residual_sd")
+    plain = Model("m", rows, _model().to_dict()["state"]).predict(SCENARIOS, levels=0.9)
+    np.testing.assert_allclose(mean.lower, plain.lower, rtol=1e-15)
+
+
+# --- the prediction (core) --------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_rows_are_each_scenarios_periods_scenario_after_scenario():
+    data = {"base": SCENARIOS["base"], "short": {k: v[:2] for k, v in SCENARIOS["adverse"].items()}}
+
+    fc = _model().predict(data)
+
+    assert fc.scenario == ("base",) * 5 + ("short",) * 2
+    assert fc.period == (*FUTURE, "2026Q1", "2026Q2")
+    assert fc.origin == ORIGIN
+    assert fc.mean.shape == (7,) and fc.lower.shape == (2, 7)
+    assert fc.levels == (0.8, 0.95)
+    out = fc.to_dict()
+    assert out["scenario"] == list(fc.scenario) and out["period"] == list(fc.period)
+    assert out["origin"] == ORIGIN
+
+
+@pytest.mark.core
+def test_a_time_series_prediction_survives_pickle_and_copy():
+    import copy
+    import pickle
+
+    fc = _model().predict(SCENARIOS)
+
+    for other in (pickle.loads(pickle.dumps(fc)), copy.deepcopy(fc)):
+        assert other.to_dict() == fc.to_dict()
+        assert other.scenario == fc.scenario and other.period == fc.period
+
+
+@pytest.mark.core
+def test_scenario_and_period_labels_are_checked():
+    with pytest.raises(ValueError, match="together"):
+        Prediction([1.0], scenario=["a"])
+    with pytest.raises(ValueError, match="one label per row"):
+        Prediction([1.0, 2.0], scenario=["a"], period=["2026Q1"])
+
+
+@pytest.mark.oracle("pandas")
+def test_frame_starts_with_the_scenario_and_period_columns():
+    import pandas as pd
+
+    fc = _model().predict(SCENARIOS, levels=0.9)
+
+    out = fc.frame()
+
+    assert list(out.columns) == ["scenario", "period", "mean", "lower_0.9", "upper_0.9"]
+    assert out.index.equals(pd.RangeIndex(10))
+    assert out["period"].tolist() == FUTURE * 2
+    np.testing.assert_array_equal(out["mean"].to_numpy(), fc.mean)
+
+
+@pytest.mark.core
+def test_values_outside_the_fitted_range_are_scored_and_noted():
+    inputs = {"unemployment": {"range": [3.4, 7.0]}, "hpi": {"unit": "index"}}
+    model = _model(inputs=inputs)
+
+    fc = model.predict(SCENARIOS)
+
+    assert np.isfinite(fc.mean).all()
+    assert fc.notes == (
+        "scenario 'adverse': unemployment is outside its fitted range [3.4, 7.0] at 2 periods, "
+        "first at 2026Q4 (7.6)",
+    )
+    assert model.predict({"base": SCENARIOS["base"]}).notes == ()
+
+
+@pytest.mark.core
+def test_values_outside_the_fitted_range_are_noted_without_a_time_layer_too():
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [
+            {"name": "const", "type": "const", "estimate": 1.0},
+            {"name": "x", "type": "series", "series": "x", "estimate": 2.0},
+        ],
+    }
+    model = Model("m", spec, inputs={"x": {"range": [0.0, 1.0]}})
+
+    fc = model.predict({"x": [0.5, -1.0, 2.0]})
+
+    assert fc.notes == (
+        "x is outside its fitted range [0.0, 1.0] at 2 rows, first at position 1 (-1.0)",
+    )
+
+
+@pytest.mark.core
+def test_the_design_examples_model_scores_its_scenarios():
+    model = Model.from_dict(example("design-example")["models"][0])
+    data = {"base": {"unemployment": [4.2, 4.3, 4.4], "hpi": [186.0, 186.8, 187.5]}}
+
+    fc = model.predict(data)
+
+    assert fc.origin == "2025Q4" and fc.period == ("2026Q1", "2026Q2", "2026Q3")
+    assert np.all((fc.mean > 0) & (fc.mean < 1))  # a rate, through logit and quadrature
+    assert np.all(fc.lower < fc.mean) and np.all(fc.mean < fc.upper)
+
+
+@pytest.mark.core
+def test_the_time_series_examples_score_or_are_refused_as_newer():
+    models = {m["name"]: Model.from_dict(m) for m in example("time-series")["models"]}
+
+    sales = models["sales"].predict({"base": {"income": [34.0, 35.2]}})
+    share = models["share"].predict({"base": {"x": [0.38, 0.39]}})
+
+    assert sales.period == ("2026", "2027") and share.period == ("2026Q2", "2026Q3")
+    assert share.lower is None
+    with pytest.raises(UnsupportedError, match=r"0\.2"):
+        models["gdp_growth"].predict({"base": {"rate": [4.0], "spread": [1.0], "price": [101.0]}})
+
+
+@pytest.mark.core
+def test_scoring_needs_no_pandas(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pandas", None)
+
+    fc = _model("diff(lag=1)").predict(SCENARIOS, history={"unemployment": UNEMPLOYMENT})
+
+    assert fc.mean.shape == (10,)
+
+
+# --- history (core) ---------------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_history_that_agrees_with_the_anchor_gives_the_same_prediction():
+    model = _model("diff(lag=1)")
+    longer = {"unemployment": UNEMPLOYMENT, "hpi": HPI, "rate": [0.03, 0.029, 0.031]}
+    shorter = {"hpi": HPI[-2:]}  # the anchor's six levels are kept
+
+    expected = model.predict(SCENARIOS).to_dict()
+    assert model.predict(SCENARIOS, history=longer).to_dict() == expected
+    assert model.predict(SCENARIOS, history=shorter).to_dict() == expected
+
+
+@pytest.mark.core
+def test_history_gives_the_levels_the_anchor_lacks():
+    state_anchor = {"rate": [0.029, 0.031], "unemployment": [4.1]}  # no hpi
+    model = _model("diff(lag=1)", anchor=state_anchor)
+
+    with pytest.raises(InputError, match="needs 6 levels") as caught:
+        model.predict(SCENARIOS)
+    assert caught.value.series == "hpi" and caught.value.period == ORIGIN
+
+    fc = model.predict(SCENARIOS, history={"hpi": HPI})
+    np.testing.assert_allclose(fc.mean, _model("diff(lag=1)").predict(SCENARIOS).mean, rtol=1e-15)
+
+
+@pytest.mark.core
+def test_history_disagreeing_with_the_anchor_is_refused_naming_series_and_period():
+    model = _model("diff(lag=1)")
+    history = {"hpi": [*HPI[:5], 183.6, *HPI[6:]]}  # 2025Q2 is 183.5 in the anchor
+
+    with pytest.raises(InputError, match="disagree") as caught:
+        model.predict(SCENARIOS, history=history)
+
+    assert caught.value.series == "hpi" and caught.value.period == "2025Q2"
+
+
+@pytest.mark.core
+def test_history_agrees_with_the_anchor_to_a_relative_1e_12():
+    model = _model()
+    a = HPI[-1]
+
+    def at(h):
+        return abs(a - h) <= AGREEMENT * max(abs(a), abs(h))
+
+    limit = a * (1 + AGREEMENT)
+    while not at(limit):
+        limit = math.nextafter(limit, a)
+    while at(math.nextafter(limit, math.inf)):
+        limit = math.nextafter(limit, math.inf)
+
+    for h in (math.nextafter(limit, a), limit):
+        model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], h]})
+    with pytest.raises(InputError, match="disagree"):
+        model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], math.nextafter(limit, math.inf)]})
+
+
+@pytest.mark.core
+def test_history_is_for_time_series_models_only():
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [{"name": "const", "type": "const", "estimate": 1.0}],
+    }
+
+    with pytest.raises(InputError, match="history"):
+        Model("m", spec).predict({}, history={"y": [1.0]})
+    with pytest.raises(TypeError, match="history"):
+        _model().predict(SCENARIOS, history=[1.0, 2.0])
+
+
+@pytest.mark.oracle("pandas")
+def test_history_as_a_frame_ends_at_the_origin_without_gaps():
+    import pandas as pd
+
+    model = _model("diff(lag=1)")
+    index = pd.period_range("2024Q1", periods=8, freq="Q")
+    frame = pd.DataFrame({"unemployment": UNEMPLOYMENT, "hpi": HPI}, index=index)
+
+    same = model.predict(SCENARIOS, history=frame)
+    assert same.to_dict() == model.predict(SCENARIOS).to_dict()
+    with pytest.raises(InputError, match="ends at 2025Q3") as caught:
+        model.predict(SCENARIOS, history=frame.iloc[:-1])
+    assert caught.value.period == "2025Q3"
+    with pytest.raises(InputError, match="2025Q3 after 2024Q4") as caught:
+        model.predict(SCENARIOS, history=frame.drop(index[4:6]))
+    assert caught.value.period == "2025Q3"
+
+
+# --- scenarios: what is refused ---------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_a_missing_driver_is_refused_naming_scenario_and_series():
+    with pytest.raises(InputError, match="scenario 'adverse'") as caught:
+        _model().predict({"base": SCENARIOS["base"], "adverse": {"unemployment": [5.0]}})
+
+    assert caught.value.series == "hpi" and "no column 'hpi'" in str(caught.value)
+
+
+@pytest.mark.core
+def test_a_non_finite_driver_is_refused_naming_series_and_period():
+    path = {"unemployment": [4.2, math.nan, 4.5], "hpi": [186.0, 187.0, 188.0]}
+
+    with pytest.raises(InputError, match=r"^scenario 'base': .*not finite") as caught:
+        _model().predict({"base": path})
+
+    assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
+
+
+@pytest.mark.core
+def test_a_driver_outside_its_chains_domain_is_refused_naming_series_and_period():
+    path = {"unemployment": [4.2, 4.3, 4.5], "hpi": [186.0, 187.0, -1.0]}
+    anchor = {"rate": [0.031], "unemployment": [4.1], "hpi": [0.0, *HPI[-5:]]}
+
+    with pytest.raises(InputError, match="growth") as caught:
+        _model(anchor=anchor).predict({"base": path})
+
+    assert caught.value.series == "hpi" and caught.value.period == "2024Q3"
+
+
+@pytest.mark.core
+def test_an_anchor_too_short_for_a_chain_and_lag_is_refused():
+    anchor = {"rate": [0.031], "unemployment": [4.1], "hpi": HPI[-5:]}
+
+    with pytest.raises(InputError, match="needs 6 levels") as caught:
+        _model(anchor=anchor).predict(SCENARIOS)
+
+    assert caught.value.series == "hpi" and caught.value.period == ORIGIN
+    assert "growth(lag=4)" in str(caught.value) and "lag is 2" in str(caught.value)
+
+
+@pytest.mark.core
+def test_a_target_anchor_too_short_for_its_chain_is_refused():
+    anchor = {"rate": [0.03], "unemployment": [4.1], "hpi": HPI[-6:]}
+
+    with pytest.raises(InputError, match="target chain") as caught:
+        _model("seasonal_diff(period=4), diff(lag=1)", anchor=anchor).predict(SCENARIOS)
+
+    assert caught.value.series == "rate"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("data", "error", "match"),
+    [
+        ({}, InputError, "no scenario"),
+        ({"base": {"unemployment": [], "hpi": []}}, InputError, "no period"),
+        ({"base": {"unemployment": [4.0, 4.1], "hpi": [186.0]}}, InputError, "different numbers"),
+        ({"unemployment": [4.2], "hpi": [186.0]}, TypeError, "scenario"),
+        ([SCENARIOS["base"]], TypeError, "scenario names"),
+        ({1: SCENARIOS["base"]}, TypeError, "string"),
+    ],
+)
+def test_data_that_is_not_scenarios_is_refused(data, error, match):
+    with pytest.raises(error, match=match):
+        _model().predict(data)
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_indexed_by_period_scores_as_the_same_mapping():
+    import pandas as pd
+
+    index = pd.period_range("2026Q1", periods=5, freq="Q")
+    frames = {k: pd.DataFrame(v, index=index) for k, v in SCENARIOS.items()}
+    text = {k: pd.DataFrame(v, index=FUTURE) for k, v in SCENARIOS.items()}
+
+    expected = _model().predict(SCENARIOS).to_dict()
+    assert _model().predict(frames).to_dict() == expected
+    assert _model().predict(text).to_dict() == expected
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize(
+    ("index", "period", "match"),
+    [
+        (["2026Q1", "2026Q2", "2026Q4", "2027Q1", "2027Q2"], "2026Q4", "after 2026Q2"),
+        (["2025Q4", "2026Q1", "2026Q2", "2026Q3", "2026Q4"], "2025Q4", "starts at 2025Q4"),
+        (["2026Q2", "2026Q1", "2026Q3", "2026Q4", "2027Q1"], "2026Q2", "starts at 2026Q2"),
+        (["2026Q1", "2026Q1", "2026Q2", "2026Q3", "2026Q4"], "2026Q1", "after 2026Q1"),
+        (["2026-01", "2026-02", "2026-03", "2026-04", "2026-05"], "2026-01", "not a period"),
+        ([0, 1, 2, 3, 4], "0", "not a period"),
+    ],
+)
+def test_a_frame_whose_periods_are_not_those_after_the_origin_is_refused(index, period, match):
+    import pandas as pd
+
+    frame = pd.DataFrame(SCENARIOS["base"], index=index)
+
+    with pytest.raises(InputError, match=match) as caught:
+        _model().predict({"base": frame})
+
+    assert caught.value.period == period
+
+
+# --- periods (core) ---------------------------------------------------------------------------
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("frequency", "text", "after"),
+    [
+        ("Q", "2025Q4", "2026Q1"),
+        ("M", "2025-12", "2026-01"),
+        ("Y", "2025", "2026"),
+        ("Q", "0999Q1", "0999Q2"),
+        ("M", "0999-12", "1000-01"),
+        ("Y", "0998", "0999"),
+    ],
+)
+def test_periods_count_and_print_as_pandas_does(frequency, text, after):
+    n = _periods.ordinal(text, frequency)
+
+    assert _periods.label(n, frequency) == text
+    assert _periods.label(n + 1, frequency) == after
+    assert _periods.labels(n, 2, frequency) == [text, after]
+    assert _periods.ordinal(text + " ", frequency) is None
+    assert _periods.ordinal(4, frequency) is None
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize("frequency", ["Q", "M", "Y"])
+def test_period_labels_equal_pandas_periods(frequency):
+    import pandas as pd
+
+    index = pd.period_range("1999-01", periods=40, freq=frequency)
+
+    labels = _periods.labels(_periods.ordinal(str(index[0]), frequency), 40, frequency)
+
+    assert labels == [str(p) for p in index]
+
+
+@pytest.mark.oracle("pandas")
+def test_a_period_index_before_the_year_1000_reads_alike_on_every_pandas():
+    """pandas before 3.1 prints the year 998 as 998 (998Q1), from 3.1 as 0998 (design §5.4)."""
+    import pandas as pd
+
+    state = dict(_model().to_dict()["state"], origin="0997Q4")
+    model = Model("m", _spec(), state)
+    index = pd.period_range("0998Q1", periods=5, freq="Q")
+    frame = pd.DataFrame(SCENARIOS["base"], index=index)
+    history = pd.DataFrame({"hpi": HPI}, index=pd.period_range("0996Q1", periods=8, freq="Q"))
+
+    fc = model.predict({"base": frame}, history=history)
+
+    assert fc.period == ("0998Q1", "0998Q2", "0998Q3", "0998Q4", "0999Q1")
+    assert fc.to_dict() == model.predict({"base": SCENARIOS["base"]}).to_dict()

@@ -41,10 +41,15 @@ class Prediction:
         The last observed period a time-series model projected from; None
         for a model without a time layer.
     notes
-        Remarks on the inputs that did not stop the prediction.
+        Remarks on the inputs that did not stop the prediction, such as
+        values outside a series' fitted range.
     index
         Row labels for `frame`, such as the input frame's index; None gives
         ``0, 1, ...``.
+    scenario, period
+        For a time-series prediction, one scenario name and one period per
+        row: the rows are each scenario's periods after the origin, in
+        order, scenario after scenario. Both or neither.
 
     Attributes
     ----------
@@ -53,11 +58,22 @@ class Prediction:
     levels : tuple of float
     origin : str or None
     notes : tuple of str
+    scenario, period : tuple of str or None
 
     Every array is read-only, and the attributes cannot be set.
     """
 
-    __slots__ = ("_index", "_levels", "_lower", "_mean", "_notes", "_origin", "_upper")
+    __slots__ = (
+        "_index",
+        "_levels",
+        "_lower",
+        "_mean",
+        "_notes",
+        "_origin",
+        "_period",
+        "_scenario",
+        "_upper",
+    )
 
     def __init__(
         self,
@@ -69,6 +85,8 @@ class Prediction:
         origin: str | None = None,
         notes: Iterable[str] = (),
         index: Any = None,
+        scenario: Iterable[str] | None = None,
+        period: Iterable[str] | None = None,
     ) -> None:
         put = object.__setattr__
         mean = _frozen(mean, 1)
@@ -87,6 +105,14 @@ class Prediction:
         put(self, "_origin", origin)
         put(self, "_notes", tuple(str(n) for n in notes))
         put(self, "_index", index)
+        if (scenario is None) != (period is None):
+            raise ValueError("scenario and period are given together, or neither")
+        if scenario is not None:
+            scenario, period = tuple(str(s) for s in scenario), tuple(str(p) for p in period)
+            if len(scenario) != mean.shape[0] or len(period) != mean.shape[0]:
+                raise ValueError(f"scenario and period need one label per row ({mean.shape[0]})")
+        put(self, "_scenario", scenario)
+        put(self, "_period", period)
 
     @property
     def mean(self) -> np.ndarray:
@@ -112,12 +138,22 @@ class Prediction:
     def notes(self) -> tuple[str, ...]:
         return self._notes
 
+    @property
+    def scenario(self) -> tuple[str, ...] | None:
+        return self._scenario
+
+    @property
+    def period(self) -> tuple[str, ...] | None:
+        return self._period
+
     def frame(self) -> Any:
         """The prediction as a pandas DataFrame: ``mean``, then ``lower_<level>`` and ``upper_<level>``.
 
         One row per prediction, indexed like the input frame (``0, 1, ...``
         for a mapping); one pair of bound columns per level, in order,
-        named by the level as Python prints it (``lower_0.95``).
+        named by the level as Python prints it (``lower_0.95``). A
+        time-series prediction starts with the columns ``scenario`` and
+        ``period`` (the period as text, ``2026Q1``), indexed ``0, 1, ...``.
 
         Returns
         -------
@@ -135,7 +171,11 @@ class Prediction:
                 "Prediction.frame() needs pandas, which is not installed; "
                 "install it with `pip install dazmodel[pandas]`"
             ) from None
-        columns: dict[str, np.ndarray] = {"mean": self._mean}
+        columns: dict[str, Any] = {}
+        if self._scenario is not None:
+            columns["scenario"] = list(self._scenario)
+            columns["period"] = list(self._period)
+        columns["mean"] = self._mean
         for i, level in enumerate(self._levels):
             columns[f"lower_{level!r}"] = self._lower[i]
             columns[f"upper_{level!r}"] = self._upper[i]
@@ -143,7 +183,11 @@ class Prediction:
         return pd.DataFrame(columns, index=index)
 
     def to_dict(self) -> dict[str, Any]:
-        """The prediction as plain JSON values: lists of numbers, None for absent bounds."""
+        """The prediction as plain JSON values: lists of numbers, None for absent bounds.
+
+        Keys ``mean``, ``levels``, ``lower``, ``upper``, ``origin``, ``notes``,
+        ``scenario`` and ``period`` (None without a time layer).
+        """
         return {
             "mean": self._mean.tolist(),
             "levels": list(self._levels),
@@ -151,6 +195,8 @@ class Prediction:
             "upper": None if self._upper is None else self._upper.tolist(),
             "origin": self._origin,
             "notes": list(self._notes),
+            "scenario": None if self._scenario is None else list(self._scenario),
+            "period": None if self._period is None else list(self._period),
         }
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -158,13 +204,24 @@ class Prediction:
 
     def __reduce__(self) -> tuple:
         state = (self._mean, self._levels, self._lower, self._upper)
-        return (_rebuilt, (*state, self._origin, self._notes, self._index))
+        labels = (self._scenario, self._period)
+        return (_rebuilt, (*state, self._origin, self._notes, self._index, *labels))
 
     def __repr__(self) -> str:
         return f"Prediction(rows={self._mean.shape[0]}, levels={self._levels!r})"
 
 
-def _rebuilt(mean, levels, lower, upper, origin, notes, index) -> Prediction:
+def _rebuilt(
+    mean, levels, lower, upper, origin, notes, index, scenario=None, period=None
+) -> Prediction:
     return Prediction(
-        mean, levels=levels, lower=lower, upper=upper, origin=origin, notes=notes, index=index
+        mean,
+        levels=levels,
+        lower=lower,
+        upper=upper,
+        origin=origin,
+        notes=notes,
+        index=index,
+        scenario=scenario,
+        period=period,
     )

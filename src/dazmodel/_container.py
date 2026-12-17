@@ -11,16 +11,18 @@ together in one `ValidationError`.
 Stages 5 and 6).
 """
 
+import math
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _json, _predict, _schema
+from dazmodel import _corrections, _json, _periods, _predict, _schema
 from dazmodel._errors import UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity
-from dazmodel._limits import MAX_MODELS
+from dazmodel._limits import MAX_MODELS, SYMMETRY
 from dazmodel._prediction import Prediction
+from dazmodel._transforms import Chain
 
 __all__ = ["Model", "ModelSet", "load"]
 
@@ -30,12 +32,6 @@ _VERSION = re.compile(r"dazmodel/([0-9]+)")
 # The parts of an entry that are not annotations (design §5.2).
 _PARTS = ("name", "id", "spec", "state")
 
-# Periods as pandas prints them, by `spec.time.frequency` (design §5.4).
-_PERIODS = {
-    "Y": (re.compile(r"[0-9]{4}"), "2025"),
-    "Q": (re.compile(r"[0-9]{4}Q[1-4]"), "2025Q4"),
-    "M": (re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])"), "2025-03"),
-}
 
 Problem = tuple[str, str]
 
@@ -72,10 +68,78 @@ def _under(pointer: str, problems: Iterable[Problem]) -> bool:
 
 
 def _period_problems(value: Any, frequency: str, pointer: str) -> list[Problem]:
-    pattern, example = _PERIODS[frequency]
-    if isinstance(value, str) and not pattern.fullmatch(value):
+    if isinstance(value, str) and _periods.ordinal(value, frequency) is None:
+        example = _periods.EXAMPLES[frequency]
         return [
             (pointer, f"{value!r} is not a period of frequency {frequency!r}, such as {example}")
+        ]
+    return []
+
+
+def _symmetry_problems(matrix: list, where: str) -> list[Problem]:
+    """Each pair of entries across the diagonal that differ by more than `SYMMETRY` (§5.3).
+
+    The difference is measured against sqrt(|Σii Σjj|), so in correlation units,
+    whatever the scale of each coefficient. Positive semi-definiteness is not
+    checked (§5.3 says why); `predict` refuses a negative variance.
+    """
+    out: list[Problem] = []
+    n = len(matrix)
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = matrix[i][j], matrix[j][i]
+            scale = math.sqrt(abs(matrix[i][i]) * abs(matrix[j][j]))
+            if abs(a - b) > SYMMETRY * scale:
+                out.append(
+                    (
+                        f"{where}/{i}/{j}",
+                        f"is {a!r}, but {where}/{j}/{i} is {b!r}: the covariance matrix is "
+                        f"not symmetric (to {SYMMETRY:g} of sqrt(|Σii Σjj|), §5.3)",
+                    )
+                )
+    return out
+
+
+def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
+    """The stated ``time.correction`` is the one §8.4 assigns to the target chain."""
+    chain = spec["target"].get("chain", [])
+    time = spec["time"]
+    text = str(Chain(chain)) or "(empty)"
+    expected = _corrections.assigned(chain)
+    if expected is None:
+        return [
+            (
+                f"{base}/target/chain",
+                f"§8.4 assigns no correction to the target chain {text!r}: "
+                + _corrections.described(),
+            )
+        ]
+    stated = time["correction"]
+    if stated != expected:
+        return [
+            (
+                f"{base}/time/correction",
+                f"is {stated!r}, but §8.4 assigns {expected!r} to the target chain {text!r}",
+            )
+        ]
+    kind = _corrections.smearing_kind(chain)
+    if kind is not None and kind not in time["smearing"]:
+        reason = (
+            "a log target smears by one stored factor, {'factor': f} (§8.4, §14)"
+            if kind == "factor"
+            else "a boxcox target smears over the stored residuals, {'residuals': [...]}: "
+            "a factor applies to a log only (§8.4)"
+        )
+        return [(f"{base}/time/smearing", reason)]
+    if stated in ("closed_form", "quadrature", "simulation") and not isinstance(
+        spec.get("uncertainty"), Mapping
+    ):
+        return [
+            (
+                f"{base}/time/correction",
+                f"{stated!r} integrates over the model-scale standard error, so "
+                "spec.uncertainty must be an object, not null or absent (§8.4)",
+            )
         ]
     return []
 
@@ -131,10 +195,16 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
                         f"has {_count(len(row), 'entry')}; the spec has {_count(n, 'term')}",
                     )
                 )
+        if not _under(where, found) and not _under(where, out):
+            out += _symmetry_problems(matrix, where)
 
     time = spec.get("time")
+    if isinstance(time, Mapping) and not (
+        _under(f"{base}/spec/time", found) or _under(f"{base}/spec/target", found)
+    ):
+        out += _correction_problems(spec, f"{base}/spec")
     frequency = time.get("frequency") if isinstance(time, Mapping) else None
-    if frequency in _PERIODS:
+    if frequency in _periods.PATTERNS:
         for k, term in enumerate(terms):
             if isinstance(term, Mapping) and term.get("type") == "trend":
                 out += _period_problems(
@@ -389,7 +459,9 @@ class Model:
     def checks(self) -> tuple | None:
         return self._annotations.get("checks")
 
-    def predict(self, data: Any, *, levels: Any = None, what: str = "mean") -> Prediction:
+    def predict(
+        self, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"
+    ) -> Prediction:
         """Score the model on `data` (design §8).
 
         Without a time layer each row is scored on its own: every ``series``
@@ -397,6 +469,18 @@ class Model:
         the sum of estimate times term value (``const`` is 1), and the mean
         is g⁻¹(η), a probability under a ``logit`` link and a rate under a
         ``log`` link (§8.2).
+
+        With a time layer each scenario is a path of the drivers in levels
+        for the periods after ``state.origin``. A ``series`` term reads its
+        levels before the origin (``state.anchor``, or `history`) and on
+        the path, through its chain, shifted by its lag; a ``trend`` counts
+        periods from its start. Horizon h adds the anchoring of the gap
+        (§8.3), and the path goes back to the target's levels by the
+        correction §8.4 assigns to the target chain: the linear inverse,
+        smearing, the lognormal mean, Gauss-Hermite quadrature, or, for a
+        ``growth`` target, simulation with the stored ``draws`` and ``seed``.
+        Values outside ``inputs.<series>.range`` are scored and listed in
+        ``notes``.
 
         Intervals come from ``spec.uncertainty`` (§8.5): on the link scale,
         η ± q · sqrt(x'Σx + s²), with Σ the stored covariance, q the
@@ -411,22 +495,37 @@ class Model:
         Parameters
         ----------
         data
-            A pandas DataFrame, or a mapping of column names to arrays (a
-            scalar is one row): one row per observation, one column per
-            series the terms read, in levels. Other columns are not read.
+            Without a time layer, a pandas DataFrame or a mapping of column
+            names to arrays (a scalar is one row): one row per observation,
+            one column per series the terms read, in levels. Other columns
+            are not read. With a time layer, a mapping of scenario names to
+            scenarios, each a DataFrame indexed by the periods after the
+            origin (a ``PeriodIndex`` or periods as text, ``2026Q1``), or a
+            mapping of series names to arrays whose values are those
+            periods in order.
         levels
             Interval levels in (0, 1): one number or a sequence. None gives
             0.8 and 0.95 for a model with uncertainty and no intervals for
             one without; ``()`` gives none.
+        history
+            A time-series model's levels up to the origin, used instead of
+            ``state.anchor`` where they are longer: a DataFrame indexed by
+            consecutive periods ending at the origin, or a mapping of series
+            names to arrays, oldest first, each ending at the origin. It
+            must agree with the anchor where both give a level.
         what
-            ``"mean"`` for the mean response, ``"link"`` for η, with
-            intervals on the link scale.
+            ``"mean"`` for the mean response, ``"link"`` for η (with a time
+            layer, the model-scale path with its anchoring), with intervals
+            on the link scale.
 
         Returns
         -------
         Prediction
             ``mean``, and ``lower`` and ``upper`` of shape
-            ``(len(levels), rows)``, or None without levels.
+            ``(len(levels), rows)``, or None without levels. With a time
+            layer the rows are each scenario's periods, scenario after
+            scenario, labelled by ``scenario`` and ``period``, and
+            ``origin`` is ``state.origin``.
 
         Raises
         ------
@@ -435,11 +534,17 @@ class Model:
             outside a chain's domain, columns of different lengths (naming
             the series and the row's position); `levels` given to a model
             without uncertainty, or a level outside (0, 1) or repeated; a
-            result that is not finite.
+            result that is not finite. With a time layer also a scenario
+            without periods, a frame whose periods are not the consecutive
+            periods after the origin, levels before the origin too few for
+            a chain and lag, and `history` that disagrees with the anchor,
+            naming the scenario, series and period (`InputError.series`,
+            `InputError.period`).
         UnsupportedError
             A model with AR errors (0.2).
         TypeError
-            When `data` is neither a DataFrame nor a mapping.
+            When `data` is neither a DataFrame nor a mapping (with a time
+            layer, a mapping of scenario names to either).
         ValueError
             When `what` is neither ``"mean"`` nor ``"link"``.
 
@@ -455,7 +560,7 @@ class Model:
         >>> m.predict({"tenure": [12, 24]}).mean.round(4)
         array([0.1783, 0.1261])
         """
-        return _predict.predict(self, data, levels=levels, what=what)
+        return _predict.predict(self, data, levels=levels, history=history, what=what)
 
     def to_dict(self) -> dict[str, Any]:
         """The model's entry as plain JSON values, in the order `save` writes it."""

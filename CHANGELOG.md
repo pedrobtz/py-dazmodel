@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `Model.predict(data, *, levels=None, history=None, what="mean")` scores
+  a time-series model: `data` maps scenario names to each driver's path
+  in levels (a frame indexed by the periods after the origin, or a
+  mapping of arrays), `history` optionally gives the levels up to the
+  origin and must agree with `state.anchor`. The drivers go through their
+  chains and lags, the trend counts periods from its start, the gap is
+  anchored (`carry`, `decay`, `none`), and the target goes back to its
+  levels by the correction of design §8.4: the inverse of a linear
+  chain, a smearing factor or smeared residuals, the lognormal closed
+  form, 40-node Gauss-Hermite quadrature, or simulated `growth` paths in
+  `dazflow`'s draw order. The mean never depends on `levels`, and only
+  `growth` uses random numbers. Missing drivers, period gaps, non-finite
+  values and a history that disagrees with the anchor are `InputError`s
+  naming the series and period; values outside an input's fitted range
+  are scored and noted, with or without a time layer.
+- `Prediction.scenario` and `Prediction.period` label each row of a
+  time-series prediction, and `origin` is the model's; `frame()` and
+  `to_dict()` carry them.
+- `load` refuses a `time.correction` other than the one design §8.4
+  assigns to the target chain, a target chain with no correction, a
+  smearing value of the wrong form, an integrating correction without
+  `uncertainty`, and a covariance matrix that is not symmetric (to 1e-10
+  in correlation units), each by JSON pointer.
+
 - `Model.predict(data, *, levels=None, what="mean")` scores a model
   without a time layer, from a pandas DataFrame or a mapping of arrays:
   the linear predictor through the identity, logit or log link, or the

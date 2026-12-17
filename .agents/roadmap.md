@@ -55,7 +55,7 @@ checks something the stage introduces and later stages build on.
 | 2 | [Container, strict parsing and schema](#stage-2--container-strict-parsing-and-schema) | quick | [#4](https://github.com/pedrobtz/py-dazmodel/issues/4) | [#20](https://github.com/pedrobtz/py-dazmodel/pull/20) | 2026-12-16 |
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | [#21](https://github.com/pedrobtz/py-dazmodel/pull/21) | 2026-12-16 |
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | [#22](https://github.com/pedrobtz/py-dazmodel/pull/22) | 2026-12-17 |
-| 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | | |
+| 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | [#23](https://github.com/pedrobtz/py-dazmodel/pull/23) | 2026-12-17 |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | | |
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | |
@@ -398,6 +398,36 @@ every OS and on the lowest NumPy before later stages build on them.
 
 **Design.** [§8.1](design.md#81-inputs), [§8.3](design.md#83-anchoring),
 [§8.4](design.md#84-back-to-the-targets-levels).
+
+**Recorded at implementation (2026-12-17).** §8.4's table is a rule on
+the target chain (`src/dazmodel/_corrections.py`), and the reader now
+refuses, by pointer, a correction the chain does not take, a smearing
+value of the wrong form, an integrating correction without
+`uncertainty` and an asymmetric covariance (to 1e-10 in correlation
+units); positive semi-definiteness is not checked (design §5.3), tested
+in `tests/test_parse.py`. The numbers §8.4 left open follow `dazflow`
+and are settled in design §8.1–§8.4 and §9: the history agreement
+tolerance (a relative 1e-12), errors independent across horizons, the
+Gauss-Hermite constants and their accuracy, Box-Cox's domain edge, the
+draw order of `growth`, and `Prediction.scenario` and `period`. The
+`dazflow` oracle is used piece by piece (`Design.future`, `adjustment`,
+`back_transform`, design §12.1). A period gap is in a frame's index,
+which its columns share, so its `InputError` names the period and the
+scenario, not a series. "The mean does not change with the seed" reads:
+no correction but `simulation` uses random numbers, so the global random
+state changes no mean, and `simulation`'s mean depends on its stored
+`seed` but not on `levels` (hypothesis, in `tests/test_corrections.py`).
+The full run on `main` after Stage 4 found the Stage 3 round-trip
+property failing on an ill-conditioned `growth` chain whose denominator
+cancels (hypothesis 6.100 on the lowest dependencies); the property now
+assumes well-conditioned chains and the falsifying example is a test of
+its own (`tests/test_transforms.py`), the 1e-8 tolerance unchanged.
+The full profile on the lowest dependencies, run before the pull
+request, found the Stage 3 inverse property failing where `dazflow`'s
+inverse overflows: it passes the inf on with NumPy's warning, which the
+suite's `filterwarnings = error` raised. The oracle now runs under
+`np.errstate(over="ignore")`, and the example is a test of its own,
+which checks that `dazmodel` refuses it (design §6).
 
 ## Stage 6 — ModelSet, checks and selection
 
