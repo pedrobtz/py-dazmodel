@@ -427,13 +427,24 @@ choice the reversible one where there was a doubt.
   meaning for scenarios of periods, and how scenarios would be routed is
   not designed. A later version can allow it without refusing any file
   that loads now.
-- **The set id** also hashes `by` as written, the routes, and the
-  fallback when it is an id. The routes are hashed as their `key` and
-  `id` alone, sorted by the bytes of their canonical form (§7.1), so
-  neither the routes' order in the file nor a route's annotation changes
-  the id, and `null` and an absent fallback give one id. Reason: the
-  routing decides every prediction, so the id an extracted model cites
-  names it; the order of the routes decides nothing.
+- **The set id** also hashes `by`, the routes, and the fallback when it
+  is an id. The routes are hashed as their `key` and `id` alone, sorted
+  by the bytes of their canonical form (§7.1), so neither the routes'
+  order in the file nor a route's annotation changes the id, and `null`
+  and an absent fallback give one id. Reason: the routing decides every
+  prediction, so the id an extracted model cites names it; the order of
+  the routes decides nothing.
+  Settled 2026-12-17 (Stage 15, review, #55), by the coordinator: **no
+  order that routes no row differently reaches a segmented set's id.**
+  Its model ids are hashed sorted, not in file order, and `by` sorted by
+  code point, not as written: `segmented()` writes the models in the
+  order its mapping first names them, so two mappings of one routing in
+  another order gave two ids, and `by=["region", "band"]` and
+  `["band", "region"]` with the same keys did too. A key is an object by
+  column, so `by`'s order carries no meaning in the file; it only orders
+  the values of `segmented()`'s tuple keys and of messages, neither of
+  which the id names. Other kinds keep the model ids in file order, which
+  a search's ranking may follow.
 - **Members are models.** Lookup, extraction (`m.save` writes
   `provenance.set`, the id unchanged) and the rescoring of each model's
   `checks` on its own input (§8.6) are as in any set; the set has no

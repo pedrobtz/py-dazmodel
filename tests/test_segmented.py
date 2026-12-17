@@ -34,8 +34,9 @@ except ImportError:  # pragma: no cover - only in the core-only environment
 
 COVARIANCE = [[1e-4, -2e-5, 1e-6], [-2e-5, 4e-5, 0.0], [1e-6, 0.0, 9e-6]]
 
-# tests/files/segmented.json's set id, computed once with hashlib over §5.6's document.
-SEGMENTED_SET_ID = "sha256:a16188f1786436d2b78a4055b6647934c59af8c7a266859fa6204548ed8650fc"
+# tests/files/segmented.json's set id, computed once with hashlib over §5.6's document
+# (`_set_id` below, run apart from the package; the models and `by` sorted since #55).
+SEGMENTED_SET_ID = "sha256:4a1231438640860f746e82fc577cae8eab8f5a902539a5bf4b9708b8802303d9"
 
 
 def model(name, b, *, link=None, uncertainty=True, series=("ltv", "band"), inputs=None,
@@ -908,13 +909,15 @@ def _canonical(value) -> str:
 
 
 def _set_id(doc: dict) -> str:
+    """§5.6's set id of a segmented set: the model ids and `by` sorted, as sets (#55)."""
     the_set = doc["set"]
-    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent", "by") if k in the_set}
+    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent") if k in the_set}
+    body["by"] = sorted(the_set["by"])
     routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
     body["routes"] = sorted(routes, key=_canonical)
     if the_set.get("fallback") is not None:
         body["fallback"] = the_set["fallback"]
-    document = {"dazmodel": 1, "models": [m["id"] for m in doc["models"]], "set": body}
+    document = {"dazmodel": 1, "models": sorted(m["id"] for m in doc["models"]), "set": body}
     return "sha256:" + hashlib.sha256(_canonical(document).encode("ascii")).hexdigest()
 
 
@@ -941,6 +944,26 @@ def test_the_set_id_does_not_change_with_the_routes_order_or_annotations():
 
 
 @pytest.mark.core
+def test_the_set_id_does_not_change_with_the_models_or_the_by_columns_order_issue_55():
+    """Neither the models' order nor `by`'s routes a row differently (§5.6, 2026-12-17)."""
+    base = dm.load(FILES / "segmented.json").id
+    for edit in (
+        lambda d: d["models"].reverse(),
+        lambda d: d["set"]["by"].reverse(),
+        lambda d: d["models"].insert(0, d["models"].pop()) or d["set"]["routes"].reverse(),
+    ):
+        doc = segmented_doc()
+        edit(doc)
+        assert ModelSet.from_dict(doc).id == _set_id(doc) == base
+    one = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    other = dm.segmented({"sme": SME, "retail": RETAIL}, by="segment", fallback=POOLED)
+    assert one.names != other.names and one.id == other.id
+    two = dm.segmented({("north", 1): RETAIL, ("south", 2): SME}, by=["region", "band"])
+    swapped = dm.segmented({(1, "north"): RETAIL, (2, "south"): SME}, by=["band", "region"])
+    assert two.set["routes"] == swapped.set["routes"] and two.id == swapped.id
+
+
+@pytest.mark.core
 def test_null_and_absent_fallbacks_are_one_set_id():
     seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
     the_set = seg.to_dict()["set"]
@@ -955,7 +978,6 @@ def test_null_and_absent_fallbacks_are_one_set_id():
     [
         lambda s, d: s["routes"][0]["key"].update(band=3),
         lambda s, d: s["routes"].__setitem__(3, {**s["routes"][3], "id": d["models"][1]["id"]}),
-        lambda s, d: s.update(by=["band", "region"]),
         lambda s, d: s.update(fallback=None) or s["routes"].append(
             {"key": {"region": "east", "band": 1}, "id": d["models"][3]["id"]}),
         lambda s, d: s["routes"].append(

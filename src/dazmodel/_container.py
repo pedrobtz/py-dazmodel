@@ -1016,10 +1016,12 @@ class ModelSet(Sequence[Model]):
         ``"sha256:"`` and the hex SHA-256 of the canonical form of
         ``{"dazmodel": 1, "models": [<model ids in file order>],
         "set": {"kind": ..., "entries": ..., "search": ..., "incumbent": ...}}``,
-        keys the ``set`` block lacks left out. ``selected``,
-        ``full_results`` and unknown keys are not in it, so `select` keeps
-        it; it is what a model extracted with `Model.save` cites in
-        ``provenance.set``.
+        keys the ``set`` block lacks left out. A segmented set adds its
+        ``by``, ``routes`` and ``fallback``, and hashes its model ids and
+        ``by`` sorted, so no order that routes no row differently changes
+        it. ``selected``, ``full_results`` and unknown keys are not in it,
+        so `select` keeps it; it is what a model extracted with
+        `Model.save` cites in ``provenance.set``.
         """
         return self._id
 

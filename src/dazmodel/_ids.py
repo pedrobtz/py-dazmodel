@@ -23,7 +23,7 @@ _ID_DOCUMENT_VERSION = 1
 # The keys of a `set` its id hashes as the file has them (design §5.6); a segmented set's
 # `routes` and `fallback` are hashed too, as `set_identity` says; `selected` and
 # `full_results` are not.
-_SET_HASHED = ("kind", "entries", "search", "incumbent", "by")
+_SET_HASHED = ("kind", "entries", "search", "incumbent")
 
 
 def _escape(key: str) -> str:
@@ -201,20 +201,26 @@ def set_identity(the_set: Mapping[str, Any], model_ids: Sequence[str]) -> str:
 
     ``"sha256:"`` and the hex SHA-256 of the canonical form of
     ``{"dazmodel": 1, "models": [<model ids in file order>], "set": {...}}``,
-    where the set holds its ``kind``, ``entries``, ``search``,
-    ``incumbent`` and ``by`` as the file has them, absent keys left out.
-    A segmented set's ``routes`` are hashed as each route's ``key`` and
-    ``id`` alone, sorted by their canonical form, so their order in the file
-    and their annotations do not change the id; its ``fallback`` only when
-    it is an id, so ``null`` and no fallback are one id. ``selected``,
-    ``full_results`` and unknown keys are not hashed, so recording a choice
-    keeps the id.
+    where the set holds its ``kind``, ``entries``, ``search`` and
+    ``incumbent`` as the file has them, absent keys left out.
+
+    A segmented set routes each row by its key alone, so nothing in the id
+    depends on an order that routes no row differently (design §5.6, #55):
+    its model ids and its ``by`` columns are hashed sorted, as sets; its
+    ``routes`` as each route's ``key`` and ``id`` alone, sorted by their
+    canonical form, so their order in the file and their annotations do not
+    change the id; its ``fallback`` only when it is an id, so ``null`` and no
+    fallback are one id. ``selected``, ``full_results`` and unknown keys are
+    not hashed, so recording a choice keeps the id.
     """
     body = {k: the_set[k] for k in _SET_HASHED if k in the_set}
-    if "routes" in the_set:
+    models = list(model_ids)
+    if the_set.get("kind") == "segmented":
+        models.sort()
+        body["by"] = sorted(the_set["by"])
         routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
         body["routes"] = sorted(routes, key=canonical)
-    if the_set.get("fallback") is not None:
-        body["fallback"] = the_set["fallback"]
-    document = {"dazmodel": _ID_DOCUMENT_VERSION, "models": list(model_ids), "set": body}
+        if the_set.get("fallback") is not None:
+            body["fallback"] = the_set["fallback"]
+    document = {"dazmodel": _ID_DOCUMENT_VERSION, "models": models, "set": body}
     return "sha256:" + hashlib.sha256(canonical(document)).hexdigest()
