@@ -139,6 +139,10 @@ if hypothesis is not None:
          "NaN", "Infinity", "-0.0"]
     )  # fmt: skip
     _NEAR_JSON = st.lists(_TOKENS, max_size=40).map("".join)
+    # Arrays nested around the depth limit, and far past Python's recursion limit.
+    _DEEP = (st.integers(min_value=60, max_value=70) | st.just(5000)).map(
+        lambda d: "[" * d + "]" * d
+    )
     # Any value Python's json writes, NaN, infinities and integers of any size included.
     _ANY_VALUE = st.recursive(
         st.none() | st.booleans() | st.floats() | st.integers() | st.text(max_size=5),
@@ -172,7 +176,7 @@ if hypothesis is not None:
             dm.load(io.BytesIO(data))
 
     @pytest.mark.core
-    @given(st.one_of(st.text(max_size=60), _NEAR_JSON))
+    @given(st.one_of(st.text(max_size=60), _NEAR_JSON, _DEEP))
     def test_parse_agrees_with_pythons_json_under_the_rules_on_text_near_json(text):
         _agrees(text)
 
