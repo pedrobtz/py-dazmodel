@@ -10,6 +10,8 @@ together in one `ValidationError`.
 model's `checks` with it (`_check_problems`, design §8.6) once the model has
 no other problem. A `ModelSet` gives a model by position, name or id prefix,
 its `default` model, and a new set from `select` and `add` (design §9, D15).
+A segmented set (`segmented`, design §5.6, D17) routes each row to its
+model instead (`_segmented`).
 """
 
 import datetime
@@ -20,14 +22,14 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _corrections, _equation, _json, _periods, _predict, _schema
+from dazmodel import _corrections, _equation, _json, _periods, _predict, _schema, _segmented
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
 from dazmodel._limits import CHECK, MAX_MODELS, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
-__all__ = ["Model", "ModelSet", "load"]
+__all__ = ["Model", "ModelSet", "load", "segmented"]
 
 _FORMAT = "dazmodel/1"
 _VERSION = re.compile(r"dazmodel/([0-9]+)")
@@ -398,6 +400,8 @@ def _document_problems(doc: Any) -> list[Problem]:
     out += _id_problems(ids, names)
     ids = {m["id"] for m in models if isinstance(m, Mapping) and isinstance(m.get("id"), str)}
     out += _set_problems(doc.get("set"), ids)
+    in_order = [m.get("id") if isinstance(m, Mapping) else None for m in models]
+    out += _segmented.problems(doc.get("set"), in_order, found)
     return list(dict.fromkeys(out))
 
 
@@ -870,7 +874,8 @@ class ModelSet(Sequence[Model]):
     set
         The ``set`` block of design §5.6 (``kind``, ``entries``,
         ``selected``, ...), or None. Its ``entries`` and ``selected`` must
-        name models of `models` by id.
+        name models of `models` by id, as a segmented set's ``routes`` and
+        ``fallback`` must (`segmented` writes such a block).
 
     Attributes
     ----------
@@ -888,6 +893,8 @@ class ModelSet(Sequence[Model]):
     ValidationError
         Listing every problem by JSON pointer into the file the set would
         save (``/models/1/name``, ``/set/kind``).
+    UnsupportedError
+        When a segmented set holds a model with a time layer.
 
     Examples
     --------
@@ -930,10 +937,13 @@ class ModelSet(Sequence[Model]):
             except ValidationError as exc:
                 problems += exc.problems
             else:
-                problems += _schema.problems(the_set, "#/$defs/set", "/set")
+                found = _schema.problems(the_set, "#/$defs/set", "/set")
+                problems += found
                 problems += _set_problems(the_set, {m.id for m in models})
+                problems += _segmented.problems(the_set, [m.id for m in models], found)
         if problems:
             raise ValidationError(problems)
+        _segmented.refuse_time(the_set, models)
         self._init(models, None if the_set is None else _schema.shaped(the_set, "#/$defs/set"))
 
     def _init(self, models: tuple[Model, ...], the_set: dict | None) -> None:
@@ -990,6 +1000,7 @@ class ModelSet(Sequence[Model]):
             problems += _check_problems(model, f"/models/{i}")
         if problems:
             raise ValidationError(problems)
+        _segmented.refuse_time(doc.get("set"), models)
         the_set = _schema.shaped(doc["set"], "#/$defs/set") if "set" in doc else None
         return cls._unchecked(tuple(models), the_set)
 
@@ -1021,13 +1032,23 @@ class ModelSet(Sequence[Model]):
     def default(self) -> Model:
         """The only model, else the selected one (design §9, D15).
 
+        A segmented set has none: each row's key chooses its model, so
+        `predict` routes (design §8.7).
+
         Raises
         ------
         AmbiguousModelError
-            When the set has several models and none is selected.
+            When the set has several models and none is selected, and for
+            a segmented set.
         LookupError
             When the set has no model.
         """
+        if _segmented.is_segmented(self._set):
+            raise AmbiguousModelError(
+                f"a segmented set routes each row to its model by {', '.join(self._set['by'])} "
+                "(set.by), so it has no default model: score the rows with ms.predict(data), "
+                f"or take one model by name, ms[{self._models[0].name!r}]"
+            )
         if len(self._models) == 1:
             return self._models[0]
         selected = self._set.get("selected") if self._set is not None else None
@@ -1048,10 +1069,23 @@ class ModelSet(Sequence[Model]):
         Never a list: with several models and none selected this is an
         `AmbiguousModelError`, whatever `data` holds.
 
+        A segmented set (`segmented`) routes instead: each row of `data`
+        goes to the model its key in the ``set.by`` columns names in
+        ``set.routes``, or to ``set.fallback`` when no route takes it; each
+        model scores its rows alone, and the results come back as one
+        `Prediction` in `data`'s order, indexed like a frame (design
+        §8.7). Without a fallback, a row with no route, a missing key
+        included, is an `InputError` naming the keys. The levels are the
+        set's: None gives 0.8 and 0.95 when every model has uncertainty
+        and none otherwise. Errors and notes name the model, its key and
+        the row's position in `data`.
+
         Parameters
         ----------
         data, levels, history, what
-            As `Model.predict` takes them.
+            As `Model.predict` takes them; for a segmented set, `data` is
+            a frame or a mapping of columns holding the key columns, and
+            `history` is refused.
 
         Returns
         -------
@@ -1061,7 +1095,13 @@ class ModelSet(Sequence[Model]):
         ------
         AmbiguousModelError
             When the set has several models and none is selected.
+        InputError
+            For a segmented set, also a missing key column, a row whose key
+            has no route and no fallback, and levels asked of a set with a
+            model without uncertainty.
         """
+        if _segmented.is_segmented(self._set):
+            return _segmented.predict(self, data, levels=levels, history=history, what=what)
         return self.default.predict(data, levels=levels, history=history, what=what)
 
     def select(
@@ -1097,7 +1137,8 @@ class ModelSet(Sequence[Model]):
         KeyError, IndexError, AmbiguousModelError, TypeError
             As indexing raises them for `key`.
         ValidationError
-            When `reviewer`, `date` or `reason` is not a string.
+            When `reviewer`, `date` or `reason` is not a string, and for a
+            segmented set, which selects no model (at ``/set/selected``).
         """
         model = self[key]
         chosen: dict[str, Any] = {"id": model.id}
@@ -1127,7 +1168,9 @@ class ModelSet(Sequence[Model]):
         TypeError
             When `model` is not a `Model`.
         ValidationError
-            When the set already has a model of its name or of its id.
+            When the set already has a model of its name or of its id, and
+            for a segmented set, where no route would take the model (at
+            ``/models/<n>``): build such a set again with `segmented`.
         """
         the_set = None if self._set is None else _thaw(self._set)
         return ModelSet((*self._models, model), set=the_set)
@@ -1352,3 +1395,88 @@ def load(path_or_file: Any) -> ModelSet:
     dazmodel._errors.ValidationError: /models/0/id: does not match the spec, whose id is sha256:767525b6da670a5e987a76fb9454bea5083bbc8d28549ba362d4d47ea340c431
     """
     return ModelSet._from_plain(_json.parse(_json.read(path_or_file)))
+
+
+def segmented(models: Mapping[Any, Model], *, by: Any, fallback: Model | None = None) -> ModelSet:
+    """A set that scores each row with the model of its key: one model per segment (D17).
+
+    The set's ``set`` block (design §5.6) names the key columns (``by``),
+    routes each key to its model's id and names the fallback model. Its
+    `ModelSet.predict` takes a frame or a mapping of columns, scores each
+    row with the model its key in the `by` columns routes to, and returns
+    one `Prediction` in the rows' order (design §8.7). Keys match as JSON
+    values do: a string only the same string, an integer the same number
+    (so 3.0 matches 3); a missing value (None, NaN, pandas' NA) matches no
+    key.
+
+    Parameters
+    ----------
+    models
+        Each key to its `Model`, in the order the routes are written. With
+        one key column a key is a string or an integer (or a 1-tuple);
+        with several, a tuple of one value per column, in `by`'s order. A
+        model may serve several keys; the file holds it once.
+    by
+        The key column, or a sequence of them.
+    fallback
+        The model that scores the rows whose key no route takes. None (the
+        default) refuses such rows: `predict` raises an `InputError`
+        naming their keys.
+
+    Returns
+    -------
+    ModelSet
+        Its models in the order they first appear, then `fallback` if it
+        is new.
+
+    Raises
+    ------
+    TypeError
+        When `models` is not a mapping, one of its values or `fallback` is
+        not a `Model`, or `by` is neither a string nor a sequence of them.
+    ValidationError
+        Listing every problem by JSON pointer into the file the set would
+        save: a key of the wrong number of values or of another type
+        than a string or an integer (``/set/routes/<k>/key``), two keys
+        that are one, key columns with strings and integers, models of one
+        name or of one id.
+    UnsupportedError
+        When a model has a time layer: routing scenarios needs a newer
+        dazmodel.
+
+    Examples
+    --------
+    >>> import dazmodel as dm
+    >>> def const(name, estimate):
+    ...     return dm.Model(name, {"kind": "linear", "target": {"series": "pd"},
+    ...                            "terms": [{"name": "const", "type": "const",
+    ...                                       "estimate": estimate}]})
+    >>> seg = dm.segmented({"retail": const("retail", 0.02), "sme": const("sme", 0.05)},
+    ...                    by="segment")
+    >>> seg.predict({"segment": ["sme", "retail", "sme"]}).mean
+    array([0.05, 0.02, 0.05])
+    >>> seg.predict({"segment": ["corporate"]})
+    Traceback (most recent call last):
+    ...
+    dazmodel._errors.InputError: set.routes has no route for the key of 1 row: segment = 'corporate' (1 row, at position 0); the set has no fallback model (set.fallback) to score them
+    """
+    if not isinstance(models, Mapping):
+        raise TypeError(
+            f"models maps each key to its Model, as {{'retail': m}}, not a {type(models).__name__}"
+        )
+    columns = _segmented.columns_of(by)
+    members: list[Model] = []
+    for key, model in models.items():
+        if not isinstance(model, Model):
+            raise TypeError(f"the model of key {key!r} is a {type(model).__name__}, not a Model")
+        if not any(m == model for m in members):
+            members.append(model)
+    if fallback is not None:
+        if not isinstance(fallback, Model):
+            raise TypeError(f"fallback is a Model or None, not a {type(fallback).__name__}")
+        if not any(m == fallback for m in members):
+            members.append(fallback)
+    the_set = _segmented.block(
+        list(models), [m.id for m in models.values()], columns, fallback and fallback.id
+    )
+    return ModelSet(members, set=the_set)

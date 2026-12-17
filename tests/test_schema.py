@@ -36,8 +36,9 @@ DESIGN = Path(__file__).resolve().parents[1] / ".agents" / "design.md"
 # What the package's validator implements; anything else in the schema would be ignored by it.
 APPLICATORS = {"$ref", "allOf", "if", "then", "else", "properties", "additionalProperties",
                "propertyNames", "items", "prefixItems"}  # fmt: skip
-ASSERTIONS = {"type", "enum", "const", "required", "minItems", "maxItems", "minLength", "pattern",
-              "minimum", "maximum", "exclusiveMinimum", "minProperties", "maxProperties"}  # fmt: skip
+ASSERTIONS = {"type", "enum", "const", "required", "minItems", "maxItems", "uniqueItems",
+              "minLength", "pattern", "minimum", "maximum", "exclusiveMinimum", "minProperties",
+              "maxProperties"}  # fmt: skip
 ANNOTATIONS = {"$schema", "$id", "$defs", "$comment", "title", "description"}
 
 
@@ -202,6 +203,25 @@ KEYWORD_CASES = [
         },
         [{}, {"x": 1}, {"x": 1, "xy": 2, "xz": 3}, {"y": 1}, {"x": "a"}, [1]],
     ),
+    (
+        {"uniqueItems": True},
+        [
+            [],
+            ["a", "b"],
+            ["a", "a"],
+            [1, 1.0],
+            [1, True],
+            [0, False],
+            [[1], [1.0]],
+            [{"a": 1}, {"a": 1.0}],
+            [{"a": 1}, {"b": 1}],
+            [None, None],
+            ["a", "b", "a"],
+            "aa",
+            {},
+        ],
+    ),
+    ({"uniqueItems": False}, [["a", "a"], [1, 1]]),
     ({"allOf": [{"type": "number"}, {"minimum": 2}]}, [2, 1, "3", None]),
     (
         {

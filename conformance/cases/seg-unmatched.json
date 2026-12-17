@@ -1,0 +1,46 @@
+{
+ "case": "seg-unmatched",
+ "description": "a key no route has, and no fallback: an InputError naming the key column",
+ "file": "files/seg-one-column.json",
+ "predict": {
+  "data": {
+   "segment": [
+    "retail",
+    "corporate",
+    "sme"
+   ],
+   "x": [
+    0.1,
+    0.2,
+    0.3
+   ],
+   "income": [
+    30.0,
+    40.0,
+    50.0
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "retail",
+    "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   ],
+   [
+    "sme",
+    "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2"
+   ]
+  ],
+  "error": "InputError",
+  "series": "segment",
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

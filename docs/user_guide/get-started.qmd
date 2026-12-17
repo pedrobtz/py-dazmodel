@@ -161,6 +161,45 @@ ms.default.name, ms.predict(scenarios).mean.round(4)[:4]
 ('default_rate', array([0.0218, 0.0222, 0.0224, 0.023 ]))
 ```
 
+## One model per segment
+
+A segmented set scores each row with the model of its segment. Here a
+second churn model, for small businesses, shifts the intercept, and the
+`segment` column routes each row:
+
+```python
+spec = churn.to_dict()["spec"]
+spec["terms"][0]["estimate"] = -0.6
+sme = dm.Model("churn_sme", spec)
+seg = dm.segmented({"retail": churn, "sme": sme}, by="segment")
+seg.predict({"segment": ["retail", "sme", "retail"], "tenure": [3, 3, 24]}).mean.round(4)
+```
+
+```
+array([0.2253, 0.3309, 0.1232])
+```
+
+A row whose segment has no route is refused, naming it, unless the set
+has a fallback model for such rows; the prediction then says which rows
+it scored:
+
+```python
+try:
+    seg.predict({"segment": ["sme", "corporate"], "tenure": [12, 12]})
+except dm.InputError as e:
+    print(e)
+seg = dm.segmented({"retail": churn, "sme": sme}, by="segment", fallback=churn)
+seg.predict({"segment": ["sme", "corporate"], "tenure": [12, 12]}).notes
+```
+
+```
+set.routes has no route for the key of 1 row: segment = 'corporate' (1 row, at position 1); the set has no fallback model (set.fallback) to score them
+("1 row has no route and is scored by the fallback model 'churn': segment = 'corporate' (1 row, at position 1)",)
+```
+
+Saved, the set is one file with its routes; `dazmodel predict` routes a
+CSV's rows the same way, with no `--model`.
+
 ## Ids that survive re-anchoring
 
 A model's id hashes only its equation, `spec`. Moving it to a new origin

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-unreached-model",
+ "description": "a model no route takes and not the fallback",
+ "file": "files/refuse-segmented-unreached-model.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/1"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

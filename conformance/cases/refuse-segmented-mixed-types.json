@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-mixed-types",
+ "description": "a key column with strings and integers",
+ "file": "files/refuse-segmented-mixed-types.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/routes/1/key/segment"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

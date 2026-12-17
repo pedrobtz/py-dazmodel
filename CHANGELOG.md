@@ -15,7 +15,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   its `spec` (terms with their chains and lags, coefficients, link,
   covariance and time layer), its `state` (origin, gap and anchor) and
   annotations. A file of several models may add a `set` that records
-  which one was chosen, by whom and why.
+  which one was chosen, by whom and why, or that routes each row to the
+  model of its segment.
 - `canonical(obj)` gives the canonical JSON bytes that ids hash (sorted
   keys, ASCII, every number as binary64 hex). `identity(spec_or_model)`
   gives a model's `sha256:` id, computed from its `spec` alone, so
@@ -86,6 +87,21 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   `AmbiguousModelError`. A `ModelSet` also has `in`, `names`, `default`,
   `predict` (the default model's), `select(key, *, reviewer=None,
   date=None, reason=None)`, `add(model)` and `table()`.
+- `segmented(models, *, by, fallback=None)` builds a segmented set: one
+  model per segment, keyed by the values of the `by` columns (a value, or
+  a tuple of them for several columns). Its `predict` scores each row
+  with its segment's model and returns one `Prediction` in the rows'
+  order, equal number for number to each segment's rows scored on their
+  own. A row whose key has no route, or is missing, is an `InputError`
+  naming the keys, unless the set has a `fallback` model, which scores
+  those rows and adds a note. The file holds the routes (`by`, `routes`,
+  `fallback`), which the set's id hashes; `load` refuses a route to a
+  model not in the file, a key without exactly the `by` columns, two
+  routes with one key, a key column of strings and integers, and a model
+  no route reaches. A segmented set of time-series models raises
+  `UnsupportedError`, and it has no `default`.
+- A `set.kind` this version does not know is refused ("needs a newer
+  dazmodel").
 - `Model.coefficients` maps each term's name to its estimate.
   `Model.equation(*, latex=False)` writes the equation as text or LaTeX.
 
@@ -118,16 +134,19 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   [--model NAME]` scores a long CSV with a `scenario` column (and a
   `period` column for a time-series model) and writes the CSV that
   `Prediction.frame()` gives, with `\n` line endings on every platform.
+  On a segmented file, `predict` routes the CSV's rows without
+  `--model`, and `show` lists the routes.
 - A refusal writes `dazmodel: error: <message>` on stderr and exits
   with 1. The command needs only NumPy, also runs as `python -m
   dazmodel`, and has `--version`.
 
 ### Conformance cases, examples and documentation
 
-- 112 conformance cases, in `conformance/` in the repository and the
+- 137 conformance cases, in `conformance/` in the repository and the
   sdist: files, inputs and expected outputs that another reader of the
   format must reproduce to a relative 1e-12. They cover every operation,
   lag, link, anchoring rule, correction and refusal of the format, and
+  segmented sets by one and two key columns;
   `tools/make_conformance.py` writes them from statsmodels,
   scikit-learn, `dazflow` and scipy, never from `dazmodel`.
   `python -m dazmodel.conformance [DIRECTORY]` runs them.

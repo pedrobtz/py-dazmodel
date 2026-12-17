@@ -1,0 +1,947 @@
+"""Segmented sets: one model per segment, each row scored by its route's model (design §5.6, §8.7, D17).
+
+The scoring oracle is each model's own `Model.predict` on its segment's rows
+alone, put back in the rows' order: a segmented prediction must equal it
+bit for bit, mean and bounds, for one and two key columns, shuffled rows,
+key columns that are also inputs, and the fallback. The load refusals are
+checked by their JSON pointers, written out from design §5.6, and the set id
+against `hashlib` over §5.6's document, computed here apart from the
+package. Statsmodels and scikit-learn reach these sets through the
+conformance cases (tests/test_conformance.py), the command line through
+tests/test_cli.py.
+"""
+
+import copy
+import hashlib
+import io
+import json
+import math
+import pickle
+
+import numpy as np
+import pytest
+from _documents import FILES, example
+
+import dazmodel as dm
+from dazmodel import AmbiguousModelError, InputError, ModelSet, UnsupportedError, ValidationError
+
+try:  # absent from the NumPy-only job
+    import hypothesis
+except ImportError:  # pragma: no cover - only in the core-only environment
+    hypothesis = None
+
+
+COVARIANCE = [[1e-4, -2e-5, 1e-6], [-2e-5, 4e-5, 0.0], [1e-6, 0.0, 9e-6]]
+
+# tests/files/segmented.json's set id, computed once with hashlib over §5.6's document.
+SEGMENTED_SET_ID = "sha256:a16188f1786436d2b78a4055b6647934c59af8c7a266859fa6204548ed8650fc"
+
+
+def model(name, b, *, link=None, uncertainty=True, series=("ltv", "band"), inputs=None,
+          errors=None) -> dm.Model:  # fmt: skip
+    """A model of a constant and one term per series, estimates `b`."""
+    spec = {"kind": "linear", "target": {"series": "pd"}}
+    if link is not None:
+        spec["link"] = link
+    spec["terms"] = [{"name": "const", "type": "const", "estimate": b[0]}] + [
+        {"name": s, "type": "series", "series": s, "estimate": e}
+        for s, e in zip(series, b[1:], strict=True)
+    ]
+    if errors is not None:
+        spec["errors"] = errors
+    if uncertainty:
+        k = len(spec["terms"])
+        spec["uncertainty"] = {
+            "covariance": {"type": "nonrobust", "matrix": [row[:k] for row in COVARIANCE[:k]]},
+            "residual_sd": 0.01,
+            "df": 40,
+            "dist": "t",
+        }
+    return dm.Model(name, spec, inputs=inputs)
+
+
+RETAIL = model("retail", [0.012, 0.018, 0.001])
+SME = model("sme", [-3.1, 0.9, 0.2], link="logit")
+POOLED = model("pooled", [0.02, 0.015, 0.0])
+
+
+def rows(n=12, seed=0) -> dict:
+    """A mapping of columns, `n` rows: segments, regions, an integer band, an ltv."""
+    rng = np.random.default_rng(seed)
+    return {
+        "segment": list(rng.choice(["retail", "sme"], size=n)),
+        "region": list(rng.choice(["north", "south"], size=n)),
+        "band": rng.integers(1, 3, size=n),
+        "ltv": rng.uniform(0.2, 1.1, size=n),
+        "note": ["text the models do not read"] * n,
+    }
+
+
+def oracle(routes: dict, data: dict, by: list[str], *, fallback=None, **kwargs) -> dict:
+    """Each route's rows scored by its model's predict, and the rows of no route by the fallback's.
+
+    The segments are the routes' keys, and the rows no route takes, together: each is
+    scored by one call on its rows alone, and the results are put back in the rows' order.
+    """
+    n = len(data[by[0]])
+    keys = list(zip(*(data[c] for c in by), strict=True))
+    segment = [key if len(by) > 1 else key[0] for key in keys]
+    segment = [s if s in routes else "<fallback>" for s in segment]
+    mean = np.full(n, np.nan)
+    lower = upper = None
+    for name in dict.fromkeys(segment):
+        m = fallback if name == "<fallback>" else routes[name]
+        if m is None:
+            continue
+        mask = np.array([s == name for s in segment])
+        sub = {c: np.asarray(v)[mask] for c, v in data.items()}
+        got = m.predict(sub, **kwargs)
+        mean[mask] = got.mean
+        if got.lower is not None:
+            if lower is None:
+                lower = np.full((len(got.levels), n), np.nan)
+                upper = np.full((len(got.levels), n), np.nan)
+            lower[:, mask], upper[:, mask] = got.lower, got.upper
+    if n == 0:  # no row: the bounds' shape is a model's on no row
+        first = next(iter(routes.values()))
+        got = first.predict({c: np.asarray(v)[:0] for c, v in data.items()}, **kwargs)
+        lower, upper = got.lower, got.upper
+    return {"mean": mean, "lower": lower, "upper": upper}
+
+
+def assert_same(prediction: dm.Prediction, expected: dict) -> None:
+    """Bit for bit: equal arrays, no tolerance."""
+    np.testing.assert_array_equal(prediction.mean, expected["mean"])
+    for key in ("lower", "upper"):
+        got = getattr(prediction, key)
+        if expected[key] is None:
+            assert got is None
+        else:
+            np.testing.assert_array_equal(got, expected[key])
+
+
+def pointers(error: ValidationError) -> list[str]:
+    return sorted(p for p, _ in error.problems)
+
+
+def load_refusal(doc: dict) -> list[str]:
+    with pytest.raises(ValidationError) as info:
+        dm.load(io.StringIO(json.dumps(doc)))
+    with pytest.raises(ValidationError) as again:
+        ModelSet.from_dict(doc)
+    assert pointers(info.value) == pointers(again.value)
+    return pointers(info.value)
+
+
+# --- scoring, against each model's own predict -------------------------------------------------
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_one_key_column_scores_each_segments_rows_with_its_model_in_row_order(seed):
+    data = rows(15, seed)
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+
+    p = seg.predict(data)
+
+    assert_same(p, oracle({"retail": RETAIL, "sme": SME}, data, ["segment"]))
+    assert p.levels == (0.8, 0.95)
+    assert (p.origin, p.scenario, p.period, p.notes) == (None, None, None, ())
+
+
+@pytest.mark.core
+def test_shuffled_rows_give_the_same_numbers_in_their_new_order():
+    data = rows(20)
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    order = np.random.default_rng(5).permutation(20)
+    shuffled = {k: np.asarray(v)[order] for k, v in data.items()}
+
+    p, q = seg.predict(data), seg.predict(shuffled)
+
+    np.testing.assert_array_equal(q.mean, p.mean[order])
+    np.testing.assert_array_equal(q.lower, p.lower[:, order])
+    np.testing.assert_array_equal(q.upper, p.upper[:, order])
+
+
+@pytest.mark.core
+def test_two_key_columns_route_by_tuples_and_one_model_may_serve_two_keys():
+    data = rows(16, 3)
+    routes = {
+        ("north", 1): RETAIL,
+        ("south", 1): POOLED,
+        ("north", 2): SME,
+        ("south", 2): SME,
+    }
+
+    seg = dm.segmented(routes, by=["region", "band"])
+
+    assert seg.names == ("retail", "pooled", "sme")  # first appearance, each once
+    assert len(seg.set["routes"]) == 4
+    assert_same(seg.predict(data), oracle(routes, data, ["region", "band"]))
+
+
+@pytest.mark.core
+def test_a_key_column_may_be_an_input_of_the_models():
+    data = rows(10, 4)
+    by_band = {1: RETAIL, 2: POOLED}  # both read band, the key column, as a term
+    assert any(t.get("series") == "band" for t in RETAIL.spec["terms"])
+
+    seg = dm.segmented(by_band, by="band")
+
+    assert_same(seg.predict(data), oracle(by_band, data, ["band"]))
+
+
+@pytest.mark.core
+def test_link_and_explicit_levels_are_passed_to_every_model():
+    data = rows(11, 6)
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    routes = {"retail": RETAIL, "sme": SME}
+
+    for kwargs in ({"what": "link"}, {"levels": (0.5, 0.99)}, {"levels": 0.9, "what": "link"}):
+        p = seg.predict(data, **kwargs)
+        assert_same(p, oracle(routes, data, ["segment"], **kwargs))
+    assert seg.predict(data, levels=()).lower is None
+
+
+@pytest.mark.core
+def test_the_fallback_scores_unmatched_and_missing_keys_and_adds_a_note():
+    data = rows(8, 7)
+    data["segment"][1] = "corporate"
+    data["segment"][4] = None
+    data["segment"][6] = "corporate"
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+
+    p = seg.predict(data)
+
+    expected = oracle({"retail": RETAIL, "sme": SME}, data, ["segment"], fallback=POOLED)
+    assert not np.isnan(expected["mean"]).any()
+    assert_same(p, expected)
+    assert p.notes == (
+        "3 rows have no route and are scored by the fallback model 'pooled': segment = "
+        "'corporate' (2 rows, first at position 1), segment missing (1 row, at position 4)",
+    )
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_is_routed_by_position_and_keeps_its_index():
+    import pandas as pd
+
+    data = rows(14, 8)
+    df = pd.DataFrame(data, index=[f"r{i}" for i in range(14)][::-1])
+    df = df.sample(frac=1.0, random_state=3)
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+
+    p = seg.predict(df)
+
+    # The oracle on the frame itself: each segment's rows, as pandas selects them.
+    for name, m in (("retail", RETAIL), ("sme", SME)):
+        part = df[df["segment"] == name]
+        mine = df.index.get_indexer(part.index)
+        got = m.predict(part)
+        np.testing.assert_array_equal(p.mean[mine], got.mean)
+        np.testing.assert_array_equal(p.lower[:, mine], got.lower)
+    assert list(p.frame().index) == list(df.index)
+    assert_same(p, oracle({"retail": RETAIL, "sme": SME}, {c: df[c] for c in df}, ["segment"]))
+
+
+@pytest.mark.oracle("pandas")
+def test_pandas_missing_values_and_nullable_columns_route_as_their_values():
+    import pandas as pd
+
+    one, two, other = (model(n, b, series=("ltv",)) for n, b in
+                       (("one", [0.1, 0.2]), ("two", [0.3, 0.4]), ("other", [0.5, 0.6])))  # fmt: skip
+    seg = dm.segmented({1: one, 2: two}, by="band", fallback=other)
+    ltv = [0.4, 0.5, 0.6, 0.7]
+    nullable = pd.DataFrame({"band": pd.array([1, None, 2, 1], dtype="Int64"), "ltv": ltv})
+    floats = pd.DataFrame({"band": [1.0, np.nan, 2.0, 1.0], "ltv": ltv})  # a gap makes floats
+    objects = pd.DataFrame({"band": pd.Series([1, None, 2, 1], dtype=object), "ltv": ltv})
+
+    p = seg.predict(nullable)
+
+    assert p.mean.tolist() == [one.predict({"ltv": 0.4}).mean[0], other.predict({"ltv": 0.5}).mean[0],
+                               two.predict({"ltv": 0.6}).mean[0], one.predict({"ltv": 0.7}).mean[0]]  # fmt: skip
+    for same in (floats, objects):
+        assert_same(seg.predict(same), {"mean": p.mean, "lower": p.lower, "upper": p.upper})
+    assert p.notes[-1].endswith("band missing (1 row, at position 1)")
+    assert (
+        seg.predict(nullable.assign(band=[pd.NA] * 4))
+        .notes[-1]
+        .startswith(
+            "4 rows have no route and are scored by the fallback model 'other': band missing (4 rows"
+        )
+    )
+    by_name = dm.segmented({"retail": one, "sme": two}, by="segment")
+    categorical = pd.DataFrame({"segment": pd.Categorical(["sme", "retail"]), "ltv": [0.3, 0.3]})
+    assert by_name.predict(categorical).mean.tolist() == [
+        two.predict({"ltv": 0.3}).mean[0], one.predict({"ltv": 0.3}).mean[0]]  # fmt: skip
+    strings = pd.DataFrame({"segment": pd.array(["sme", None], dtype="string"), "ltv": [0.3] * 2})
+    with pytest.raises(InputError, match=r"segment missing \(1 row, at position 1\)"):
+        by_name.predict(strings)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("value", "matches"),
+    [
+        (1, True),
+        (1.0, True),  # JSON equality: 1 = 1.0
+        (np.int64(1), True),
+        (np.float32(1.0), True),
+        (1.5, False),
+        (True, False),  # true is not 1
+        (np.True_, False),
+        ("1", False),  # a string is not a number
+        (float("inf"), False),
+        (2**60, False),
+    ],
+)
+def test_an_integer_key_matches_numbers_equal_to_it_and_nothing_else(value, matches):
+    one, other = (
+        model("one", [0.1, 0.2], series=("ltv",)),
+        model("other", [0.3, 0.4], series=("ltv",)),
+    )
+    seg = dm.segmented({1: one}, by="band", fallback=other)
+
+    p = seg.predict({"band": np.array([value], dtype=object), "ltv": [0.5]})
+
+    assert (p.notes == ()) is matches
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("value", "matches"),
+    [("sme", True), (np.str_("sme"), True), ("SME", False), ("sme ", False), (b"sme", False)],
+)
+def test_a_string_key_matches_the_same_string_only(value, matches):
+    seg = dm.segmented({"sme": SME}, by="segment", fallback=POOLED)
+
+    p = seg.predict({"segment": np.array([value], dtype=object), "ltv": [0.5], "band": [1]})
+
+    assert (p.notes == ()) is matches
+
+
+@pytest.mark.oracle("pandas")
+def test_a_mapping_may_hold_series_zero_dimensional_arrays_and_missing_times():
+    import pandas as pd
+
+    one, other = (
+        model("one", [0.1, 0.2], series=("ltv",)),
+        model("other", [0.3, 0.4], series=("ltv",)),
+    )
+    seg = dm.segmented({"a": one}, by="segment", fallback=other)
+    index = pd.Index([10, 11, 12])
+
+    p = seg.predict({"segment": pd.Series(["a", "b", "a"], index=index),
+                     "ltv": pd.Series([0.1, 0.2, 0.3], index=index)})  # fmt: skip
+    q = seg.predict({"segment": np.array("a"), "ltv": np.array([0.4])})
+    r = dm.segmented({"a": one}, by="when", fallback=other).predict(
+        {"when": np.array(["NaT"], dtype="datetime64[D]"), "ltv": [0.5]}
+    )
+
+    assert p.mean.tolist() == [one.predict({"ltv": [0.1, 0.3]}).mean[0],
+                               other.predict({"ltv": [0.2]}).mean[0],
+                               one.predict({"ltv": [0.1, 0.3]}).mean[1]]  # fmt: skip
+    assert q.mean.tolist() == one.predict({"ltv": [0.4]}).mean.tolist()
+    assert r.notes[-1].endswith("when missing (1 row, at position 0)")
+
+
+@pytest.mark.core
+def test_a_scalar_mapping_is_one_row():
+    seg = dm.segmented({"sme": SME, "retail": RETAIL}, by="segment")
+
+    p = seg.predict({"segment": "sme", "ltv": 0.5, "band": 2})
+
+    assert p.mean.tolist() == SME.predict({"ltv": 0.5, "band": 2}).mean.tolist()
+
+
+@pytest.mark.core
+def test_a_model_that_reads_no_column_scores_its_rows_by_the_key_columns_count():
+    flat = dm.Model("flat", {"kind": "linear", "target": {"series": "pd"},
+                             "terms": [{"name": "const", "type": "const", "estimate": 0.03}]})  # fmt: skip
+    seg = dm.segmented({"retail": flat, "sme": SME}, by="segment")
+
+    p = seg.predict({"segment": ["retail", "sme", "retail"], "ltv": [0.2, 0.3, 0.4],
+                     "band": [1, 1, 1]})  # fmt: skip
+
+    assert p.mean[[0, 2]].tolist() == [0.03, 0.03]
+    assert p.levels == ()  # flat has no uncertainty
+
+
+@pytest.mark.core
+def test_a_model_that_gets_no_row_is_not_called_and_reads_no_column():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+
+    p = seg.predict({"segment": ["sme"], "ltv": [0.5], "band": [1]})
+    empty = seg.predict({"segment": [], "ltv": [], "band": []})
+
+    assert p.mean.tolist() == SME.predict({"ltv": [0.5], "band": [1]}).mean.tolist()
+    assert empty.mean.shape == (0,) and empty.lower.shape == (2, 0)
+    only = dm.segmented({"retail": RETAIL, "other": model("other", [1.0, 2.0], series=("z",))},
+                        by="segment")  # fmt: skip
+    assert only.predict({"segment": ["retail"], "ltv": [0.1], "band": [2]}).mean.shape == (1,)
+
+
+# --- the levels of a set --------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_default_levels_are_the_sets_none_when_a_model_has_no_uncertainty():
+    plain = model("plain", [0.01, 0.02, 0.0], uncertainty=False)
+    seg = dm.segmented({"retail": RETAIL, "sme": plain}, by="segment")
+    data = rows(9, 9)
+
+    p = seg.predict(data)
+
+    assert p.levels == () and p.lower is None
+    assert_same(p, oracle({"retail": RETAIL, "sme": plain}, data, ["segment"], levels=()))
+    with pytest.raises(InputError, match="model 'plain' has no uncertainty") as info:
+        seg.predict(data, levels=0.9)
+    assert (info.value.series, info.value.period) == (None, None)
+    # Decided by the set, not by which rows came: no retail row changes nothing.
+    assert seg.predict({"segment": ["sme"], "ltv": [0.3], "band": [1]}).levels == ()
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("levels", [1.5, (0.9, 0.9), "0.9", True])
+def test_levels_are_checked_as_for_one_model(levels):
+    seg = dm.segmented({"retail": RETAIL}, by="segment")
+
+    with pytest.raises(InputError):
+        seg.predict({"segment": [], "ltv": [], "band": []}, levels=levels)
+
+
+# --- rows without a route -------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_an_unmatched_key_without_a_fallback_is_refused_naming_it():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    data = {"segment": ["sme", "corporate", "retail", "corporate"], "ltv": [0.5] * 4,
+            "band": [1] * 4}  # fmt: skip
+
+    with pytest.raises(InputError) as info:
+        seg.predict(data)
+
+    assert str(info.value) == (
+        "set.routes has no route for the key of 2 rows: segment = 'corporate' (2 rows, first "
+        "at position 1); the set has no fallback model (set.fallback) to score them"
+    )
+    assert (info.value.series, info.value.period) == ("segment", None)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("missing", [None, float("nan"), np.nan, np.float32("nan")])
+def test_a_missing_key_counts_as_unmatched(missing):
+    seg = dm.segmented({"retail": RETAIL}, by="segment")
+
+    with pytest.raises(InputError, match=r"segment missing \(1 row, at position 1\)"):
+        seg.predict({"segment": ["retail", missing], "ltv": [0.5, 0.5], "band": [1, 1]})
+
+
+@pytest.mark.core
+def test_with_two_key_columns_the_refusal_names_each_value_and_no_series():
+    seg = dm.segmented({("north", 1): RETAIL}, by=["region", "band"])
+
+    with pytest.raises(InputError) as info:
+        seg.predict({"region": ["north", "south", None], "band": [1, 1, 2], "ltv": [0.1] * 3})
+
+    assert "region = 'south', band = 1 (1 row, at position 1), region missing, band = 2" in str(
+        info.value
+    )
+    assert info.value.series is None
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("n", "tail"),
+    [(4, "band = 4 (1 row, at position 3);"), (5, "band = 5 (1 row, at position 4);"),
+     (6, "band = 5 (1 row, at position 4) and 1 more key;"),
+     (8, "band = 5 (1 row, at position 4) and 3 more keys;")],
+)  # fmt: skip
+def test_at_most_five_unmatched_keys_are_listed_and_the_rest_counted(n, tail):
+    seg = dm.segmented({0: RETAIL}, by="band")
+
+    with pytest.raises(InputError) as info:
+        seg.predict({"band": list(range(1, n + 1)), "ltv": [0.5] * n})
+
+    text = str(info.value)
+    assert f"for the key of {n} rows: band = 1 (1 row, at position 0), " in text
+    assert tail in text
+    assert "band = 6" not in text
+
+
+# --- what the models raise, and their notes -------------------------------------------------
+
+
+@pytest.mark.core
+def test_a_models_error_names_the_model_its_key_and_the_position_in_the_data():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    data = {"segment": ["sme", "retail", "x", "retail"], "ltv": [0.5, 0.4, 0.3, np.inf],
+            "band": [1, 1, 1, 1]}  # fmt: skip
+
+    with pytest.raises(InputError) as info:
+        seg.predict(data)
+    assert str(info.value) == (
+        "model 'retail' (segment = 'retail'): a value is not finite (inf) in series 'ltv' at "
+        "position 3"
+    )
+    assert (info.value.series, info.value.period) == ("ltv", None)
+
+    data["ltv"][3], data["ltv"][2] = 0.5, np.nan
+    with pytest.raises(InputError, match=r"^model 'pooled' \(fallback\): .* at position 2$"):
+        seg.predict(data)
+
+    logged = dm.segmented({"retail": model("logged", [0.1, 0.2], series=("ltv",))}, by="segment")
+    spec = logged["logged"].to_dict()["spec"]
+    spec["terms"][1]["chain"] = [{"op": "log"}]
+    logged = dm.segmented({"a": RETAIL, "b": dm.Model("log_ltv", spec)}, by="segment")
+    with pytest.raises(InputError, match="at position 2") as info:
+        logged.predict({"segment": ["a", "b", "b"], "ltv": [-1.0, 1.0, -1.0], "band": [1] * 3})
+    assert info.value.period is None  # a position is not a period
+
+
+@pytest.mark.core
+def test_a_missing_column_or_rows_of_another_length_are_refused():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+
+    with pytest.raises(InputError, match=r"model 'sme' .* the data has no column 'band'"):
+        seg.predict({"segment": ["sme"], "ltv": [0.5]})
+    with pytest.raises(InputError, match="no column 'segment', which routes the rows") as info:
+        seg.predict({"ltv": [0.5], "band": [1]})
+    assert info.value.series == "segment"
+    with pytest.raises(InputError, match="'segment' has 2, 'ltv' has 1") as info:
+        seg.predict({"segment": ["sme", "sme"], "ltv": [0.5], "band": [1, 1]})
+    assert info.value.series == "ltv"
+    two = dm.segmented({("a", 1): RETAIL}, by=["segment", "band"])
+    with pytest.raises(InputError, match="key columns have different numbers of rows"):
+        two.predict({"segment": ["a", "a"], "band": [1], "ltv": [0.5, 0.5]})
+    with pytest.raises(InputError, match="is not one column"):
+        seg.predict({"segment": np.array([["sme"]]), "ltv": [0.5], "band": [1]})
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_with_two_key_columns_of_one_name_is_refused():
+    import pandas as pd
+
+    seg = dm.segmented({"sme": SME}, by="segment")
+    df = pd.DataFrame([["sme", "sme", 0.5, 1]], columns=["segment", "segment", "ltv", "band"])
+
+    with pytest.raises(InputError, match="two columns named 'segment'"):
+        seg.predict(df)
+
+
+@pytest.mark.core
+def test_notes_name_the_model_its_key_and_the_position_in_the_data():
+    ranged = model("ranged", [0.01, 0.02, 0.0], inputs={"ltv": {"range": [0.0, 1.0]}})
+    seg = dm.segmented({"retail": RETAIL, "sme": ranged}, by="segment")
+
+    p = seg.predict({"segment": ["retail", "sme", "sme", "sme"], "ltv": [2.0, 0.5, 1.5, 1.7],
+                     "band": [1] * 4})  # fmt: skip
+
+    assert p.notes == (
+        "model 'ranged' (segment = 'sme'): ltv is outside its fitted range [0.0, 1.0] at 2 "
+        "rows, first at position 2 (1.5)",
+    )
+
+
+@pytest.mark.core
+def test_history_what_and_data_of_another_type_are_refused_before_routing():
+    seg = dm.segmented({"retail": RETAIL}, by="segment")
+    data = {"segment": [], "ltv": [], "band": []}
+
+    with pytest.raises(InputError, match="no time layer"):
+        seg.predict(data, history={"ltv": [1.0]})
+    with pytest.raises(ValueError, match="what is 'mean' or 'link'"):
+        seg.predict(data, what="mode")
+    with pytest.raises(TypeError, match="not a list"):
+        seg.predict([1, 2])
+
+
+@pytest.mark.core
+def test_a_model_with_ar_errors_is_unsupported_whatever_rows_come():
+    ar = model("ar", [0.1, 0.2], series=("ltv",), errors={"ar": [0.5]})
+    seg = dm.segmented({"retail": RETAIL, "ar": ar}, by="segment")
+
+    with pytest.raises(UnsupportedError, match="model 'ar' has AR errors"):
+        seg.predict({"segment": ["retail"], "ltv": [0.5], "band": [1]})
+
+
+# --- the constructor ------------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_segmented_writes_the_block_of_design_5_6():
+    seg = dm.segmented({"retail": RETAIL, ("sme",): SME}, by="segment", fallback=POOLED)
+
+    assert seg.to_dict()["set"] == {
+        "kind": "segmented",
+        "by": ["segment"],
+        "routes": [
+            {"key": {"segment": "retail"}, "id": RETAIL.id},
+            {"key": {"segment": "sme"}, "id": SME.id},
+        ],
+        "fallback": POOLED.id,
+    }
+    assert seg.names == ("retail", "sme", "pooled")
+    assert dm.segmented({"retail": RETAIL}, by=["segment"]).set["fallback"] is None
+    assert dm.segmented({"retail": RETAIL}, by="segment", fallback=RETAIL).names == ("retail",)
+
+
+@pytest.mark.core
+def test_numpy_keys_are_written_as_the_values_they_hold():
+    seg = dm.segmented({(np.str_("north"), np.int64(2)): RETAIL}, by=("region", "band"))
+
+    key = seg.to_dict()["set"]["routes"][0]["key"]
+
+    assert key == {"region": "north", "band": 2}
+    assert type(key["band"]) is int and type(key["region"]) is str
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("models", "by", "fallback", "message"),
+    [
+        ([RETAIL], "segment", None, "models maps each key to its Model"),
+        ({"retail": RETAIL.to_dict()}, "segment", None, "the model of key 'retail' is a dict"),
+        ({"retail": RETAIL}, "segment", "pooled", "fallback is a Model or None, not a str"),
+        ({"retail": RETAIL}, 3, None, "by is a column name or a sequence"),
+        ({"retail": RETAIL}, ["a", 1], None, "by is a column name or a sequence"),
+    ],
+)
+def test_segmented_refuses_what_is_not_a_mapping_of_models(models, by, fallback, message):
+    with pytest.raises(TypeError, match=message):
+        dm.segmented(models, by=by, fallback=fallback)
+
+
+@pytest.mark.core
+def test_segmented_refuses_by_pointer_what_load_refuses():
+    with pytest.raises(ValidationError) as info:
+        dm.segmented({("north", 1): RETAIL, "south": SME}, by=["region", "band"])
+    assert pointers(info.value) == ["/set/routes/1/key"]
+    assert "has 1 value, and set.by names 2 columns ('region', 'band')" in str(info.value)
+
+    cases = [
+        ({True: RETAIL}, "segment", ["/set/routes/0/key/segment"]),
+        ({1.5: RETAIL}, "segment", ["/set/routes/0/key/segment"]),
+        ({"": RETAIL}, "segment", ["/set/routes/0/key/segment"]),
+        ({"a": RETAIL, 1: SME}, "segment", ["/set/routes/1/key/segment"]),
+        ({("a",): RETAIL}, [], ["/set/by", "/set/routes/0/key"]),
+        ({("a", "a"): RETAIL}, ["s", "s"], ["/set/by/1"]),
+        ({"a": RETAIL, "b": model("retail", [1.0, 2.0], series=("x",))}, "s", ["/models/1/name"]),
+    ]
+    for models, by, expected in cases:
+        with pytest.raises(ValidationError) as info:
+            dm.segmented(models, by=by)
+        assert pointers(info.value) == expected, (models, by)
+
+
+@pytest.mark.core
+def test_segmented_with_a_time_series_model_needs_a_newer_dazmodel():
+    ts = next(m for m in dm.load(FILES / "design-example.json") if m.state is not None)
+
+    with pytest.raises(UnsupportedError, match="'default_rate' have a time layer"):
+        dm.segmented({"a": RETAIL, "b": ts}, by="segment")
+    with pytest.raises(UnsupportedError, match="needs a newer dazmodel"):
+        ModelSet([RETAIL, ts], set=dm.segmented({"a": RETAIL}, by="s").to_dict()["set"] | {
+            "routes": [{"key": {"s": "a"}, "id": RETAIL.id}, {"key": {"s": "b"}, "id": ts.id}]
+        })  # fmt: skip
+
+
+# --- loading: the refusals by pointer ---------------------------------------------------------
+
+
+def segmented_doc() -> dict:
+    return example("segmented")
+
+
+@pytest.mark.core
+def test_the_example_file_loads_and_scores_each_key_with_its_model():
+    ms = dm.load(FILES / "segmented.json")
+    data = {"region": ["south", "north", "east", "north", "south"], "band": [2, 1, 1, 2, 1],
+            "ltv": [0.3, 0.6, 0.9, 0.2, 0.5]}  # fmt: skip
+    routes = {("north", 1): ms["retail_north"], ("south", 1): ms["retail_south"],
+              ("north", 2): ms["sme"], ("south", 2): ms["sme"]}  # fmt: skip
+
+    p = ms.predict(data)
+
+    assert ms.names == ("retail_north", "retail_south", "sme", "pooled")
+    assert_same(p, oracle(routes, data, ["region", "band"], fallback=ms["pooled"], levels=()))
+    assert p.notes == (
+        "1 row has no route and is scored by the fallback model 'pooled': region = 'east', "
+        "band = 1 (1 row, at position 2)",
+    )
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (lambda s, d: s["routes"][1].update(id="sha256:" + "0" * 64), ["/set/routes/1/id"]),
+        (lambda s, d: s.update(fallback="sha256:" + "1" * 64), ["/set/fallback"]),
+        (lambda s, d: s["routes"][0]["key"].pop("band"), ["/set/routes/0/key/band"]),
+        (lambda s, d: s["routes"][0]["key"].update(x=1), ["/set/routes/0/key/x"]),
+        (lambda s, d: s["routes"][3]["key"].update(region="north"), ["/set/routes/3/key"]),
+        (lambda s, d: s["routes"][3]["key"].update(band=2.0, region="north"),
+         ["/set/routes/3/key"]),  # 2.0 is 2
+        (lambda s, d: s["routes"][1]["key"].update(band="1"), ["/set/routes/1/key/band"]),
+        (lambda s, d: s.update(routes=s["routes"][1:]), ["/models/0"]),
+        (lambda s, d: s.update(fallback=None), ["/models/3"]),
+        (lambda s, d: s.update(selected={"id": d["models"][0]["id"]}), ["/set/selected"]),
+        (lambda s, d: s.update(entries={}), ["/set/entries"]),
+        (lambda s, d: s.update(search={}, incumbent={}), ["/set/incumbent", "/set/search"]),
+        (lambda s, d: s.update(by=["region", "region"]), ["/set/by/1"]),
+        (lambda s, d: s.update(by=[]), ["/set/by"]),
+        (lambda s, d: s.update(routes=[]), ["/set/routes"]),
+        (lambda s, d: s.pop("by"), ["/set/by"]),
+        (lambda s, d: s.pop("routes"), ["/set/routes"]),
+        (lambda s, d: s["routes"][0]["key"].update(band=True), ["/set/routes/0/key/band"]),
+        (lambda s, d: s["routes"][0]["key"].update(band=1.5), ["/set/routes/0/key/band"]),
+        (lambda s, d: s["routes"][0]["key"].update(region=""), ["/set/routes/0/key/region"]),
+        (lambda s, d: s["routes"][0]["key"].update(region=None), ["/set/routes/0/key/region"]),
+        (lambda s, d: s["routes"][0].pop("id"), ["/set/routes/0/id"]),
+        (lambda s, d: s["routes"].__setitem__(0, 1), ["/set/routes/0"]),
+        (lambda s, d: s.update(kind="collection"), ["/set/by", "/set/fallback", "/set/routes"]),
+        (lambda s, d: s.update(kind="stacked"), ["/set/kind"]),
+    ],
+)  # fmt: skip
+def test_each_refusal_of_a_segmented_set_is_at_its_pointer(edit, expected):
+    doc = segmented_doc()
+    edit(doc["set"], doc)
+
+    assert load_refusal(doc) == expected
+
+
+@pytest.mark.core
+def test_the_refusals_say_why():
+    doc = segmented_doc()
+    doc["set"]["routes"][3]["key"]["region"] = "north"
+    doc["set"]["routes"][1]["key"]["band"] = "1"
+    doc["set"]["kind"] = "segmented"
+
+    with pytest.raises(ValidationError) as info:
+        dm.load(io.StringIO(json.dumps(doc)))
+
+    text = str(info.value)
+    assert "/set/routes/3/key: the key {region = 'north', band = 2} is already that of " in text
+    assert (
+        "/set/routes/1/key/band: is a string, but /set/routes/0/key/band is an integer: one key "
+        "column's values are all strings or all integers"
+    ) in text
+    stacked = segmented_doc()
+    stacked["set"]["kind"] = "stacked"
+    with pytest.raises(ValidationError, match="does not know needs a newer dazmodel"):
+        ModelSet.from_dict(stacked)
+
+
+@pytest.mark.core
+def test_a_segmented_file_of_time_series_models_needs_a_newer_dazmodel():
+    doc = segmented_doc()
+    ts = example("design-example")["models"][0]
+    doc["models"][3] = ts
+    doc["set"]["fallback"] = ts["id"]
+
+    with pytest.raises(UnsupportedError, match="'default_rate' have a time layer"):
+        dm.load(io.StringIO(json.dumps(doc)))
+    doc["set"]["routes"][0]["id"] = "sha256:" + "0" * 64  # another problem comes first
+    with pytest.raises(ValidationError):
+        ModelSet.from_dict(doc)
+
+
+@pytest.mark.core
+def test_a_routes_annotation_and_unknown_set_keys_are_kept_and_ignored():
+    ms = dm.load(FILES / "segmented.json")
+    buffer = io.BytesIO()
+    ms.save(buffer)
+
+    saved = json.loads(buffer.getvalue())
+
+    assert saved["set"]["routes"][2]["x_label"] == "small business"
+    assert saved["set"]["x_set_note"] == "unknown keys of a set are kept"
+    assert dm.load(io.BytesIO(buffer.getvalue())) == ms
+
+
+@pytest.mark.core
+def test_each_members_checks_are_rescored_on_its_own_input():
+    doc = segmented_doc()
+    doc["models"][0]["checks"][0]["mean"][1] += 1e-6
+
+    assert load_refusal(doc) == ["/models/0/checks/0/mean/1"]
+
+
+# --- the set id -----------------------------------------------------------------------------
+
+
+def _hex(x: float) -> str:
+    import struct
+
+    return '"' + struct.pack(">d", float(x) + 0.0).hex() + '"'
+
+
+def _canonical(value) -> str:
+    """§7.1's canonical form, written here apart from the package."""
+    if isinstance(value, bool) or value is None:
+        return json.dumps(value)
+    if isinstance(value, int | float):
+        return _hex(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=True)
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical(v) for v in value) + "]"
+    return "{" + ",".join(json.dumps(k) + ":" + _canonical(value[k]) for k in sorted(value)) + "}"
+
+
+def _set_id(doc: dict) -> str:
+    the_set = doc["set"]
+    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent", "by") if k in the_set}
+    routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
+    body["routes"] = sorted(routes, key=_canonical)
+    if the_set.get("fallback") is not None:
+        body["fallback"] = the_set["fallback"]
+    document = {"dazmodel": 1, "models": [m["id"] for m in doc["models"]], "set": body}
+    return "sha256:" + hashlib.sha256(_canonical(document).encode("ascii")).hexdigest()
+
+
+@pytest.mark.core
+def test_the_set_id_hashes_the_routing_as_section_5_6_says():
+    doc = segmented_doc()
+
+    assert dm.load(FILES / "segmented.json").id == _set_id(doc) == SEGMENTED_SET_ID
+
+
+@pytest.mark.core
+def test_the_set_id_does_not_change_with_the_routes_order_or_annotations():
+    base = dm.load(FILES / "segmented.json").id
+    for edit in (
+        lambda s: s["routes"].reverse(),
+        lambda s: s["routes"][0].update(x_note="kept, not hashed"),
+        lambda s: s.pop("selected"),
+        lambda s: s.update(x_set_note="other"),
+        lambda s: s["routes"][1]["key"].update(band=1.0),  # 1.0 is 1
+    ):
+        doc = segmented_doc()
+        edit(doc["set"])
+        assert ModelSet.from_dict(doc).id == base
+
+
+@pytest.mark.core
+def test_null_and_absent_fallbacks_are_one_set_id():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    the_set = seg.to_dict()["set"]
+    del the_set["fallback"]
+
+    assert ModelSet(list(seg), set=the_set).id == seg.id
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda s, d: s["routes"][0]["key"].update(band=3),
+        lambda s, d: s["routes"].__setitem__(3, {**s["routes"][3], "id": d["models"][1]["id"]}),
+        lambda s, d: s.update(by=["band", "region"]),
+        lambda s, d: s.update(fallback=None) or s["routes"].append(
+            {"key": {"region": "east", "band": 1}, "id": d["models"][3]["id"]}),
+        lambda s, d: s["routes"].append(
+            {"key": {"region": "east", "band": 1}, "id": d["models"][3]["id"]}),
+    ],
+)  # fmt: skip
+def test_the_set_id_changes_with_the_routing(edit):
+    doc = segmented_doc()
+    edit(doc["set"], doc)
+
+    assert ModelSet.from_dict(doc).id not in (None, SEGMENTED_SET_ID)
+    assert ModelSet.from_dict(doc).id == _set_id(doc)
+
+
+# --- the rest of the set's interface ----------------------------------------------------------
+
+
+@pytest.mark.core
+def test_a_segmented_set_has_no_default_even_with_one_model():
+    for seg in (
+        dm.segmented({"retail": RETAIL}, by="segment"),
+        dm.load(FILES / "segmented.json"),
+    ):
+        with pytest.raises(AmbiguousModelError, match="so it has no default model"):
+            _ = seg.default
+
+
+@pytest.mark.core
+def test_select_and_add_are_refused_and_lookup_is_as_for_any_set():
+    ms = dm.load(FILES / "segmented.json")
+
+    with pytest.raises(ValidationError) as info:
+        ms.select("sme")
+    assert pointers(info.value) == ["/set/selected"]
+    with pytest.raises(ValidationError) as info:
+        ms.add(model("new", [1.0, 2.0], series=("x",)))
+    assert pointers(info.value) == ["/models/4"]
+    assert ms["sme"] is ms[2] and ms[ms["sme"].id[:12]] is ms[2] and "pooled" in ms
+    assert [row["name"] for row in ms.table()] == list(ms.names)
+    assert list(ms.table()[0]) == ["name", "id", "estimator", "terms", "r2"]
+
+
+@pytest.mark.core
+def test_extraction_keeps_the_model_id_and_cites_the_segmented_set(tmp_path):
+    ms = dm.load(FILES / "segmented.json")
+
+    ms["sme"].save(tmp_path / "sme.json")
+    alone = dm.load(tmp_path / "sme.json")
+
+    assert alone[0].id == ms["sme"].id
+    assert alone[0].provenance["set"] == ms.id == SEGMENTED_SET_ID
+    assert alone.set is None
+
+
+@pytest.mark.core
+def test_a_segmented_set_saves_loads_pickles_and_copies_to_an_equal_set():
+    seg = dm.segmented({("north", 1): RETAIL, ("south", 2): SME}, by=["region", "band"],
+                       fallback=POOLED)  # fmt: skip
+    buffer = io.BytesIO()
+    seg.save(buffer)
+
+    again = dm.load(io.BytesIO(buffer.getvalue()))
+
+    assert again == seg and again.id == seg.id
+    assert pickle.loads(pickle.dumps(seg)) == seg
+    assert copy.deepcopy(seg) is seg
+    data = {"region": ["south", "north", "west"], "band": [2, 1, 1], "ltv": [0.1, 0.2, 0.3]}
+    assert_same(again.predict(data), {"mean": seg.predict(data).mean,
+                                      "lower": seg.predict(data).lower,
+                                      "upper": seg.predict(data).upper})  # fmt: skip
+    assert not math.isnan(again.predict(data).mean.sum())
+
+
+# --- generated: any keys, any order ---------------------------------------------------------
+
+if hypothesis is not None:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    @pytest.mark.core
+    @given(
+        st.lists(
+            st.tuples(st.sampled_from(["a", "b", "c", "d"]), st.integers(1, 3),
+                      st.floats(0.05, 2.0)),
+            max_size=30,
+        ),
+        st.booleans(),
+    )  # fmt: skip
+    def test_any_rows_equal_each_segments_own_prediction(table, with_fallback):
+        routes = {("a", 1): RETAIL, ("b", 1): SME, ("b", 2): SME, ("c", 3): POOLED}
+        fallback = POOLED if with_fallback else None
+        seg = dm.segmented(routes, by=["segment", "band"], fallback=fallback)
+        data = {
+            "segment": [r[0] for r in table],
+            "band": np.array([r[1] for r in table], dtype=np.int64),
+            "ltv": np.array([r[2] for r in table], dtype=np.float64),
+        }
+        keys = set(zip(data["segment"], data["band"].tolist(), strict=True))
+        if not with_fallback and keys - set(routes):
+            with pytest.raises(InputError, match="has no route"):
+                seg.predict(data)
+            return
+
+        got = seg.predict(data)
+
+        assert_same(got, oracle(routes, data, ["segment", "band"], fallback=fallback))

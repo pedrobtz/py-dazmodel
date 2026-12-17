@@ -155,6 +155,11 @@ def _check(x: Any, schema: Any, pointer: str, out: list[Problem]) -> None:
             add(pointer, f"has {_count(len(x), 'item')}; at least {schema['minItems']} needed")
         if "maxItems" in schema and len(x) > schema["maxItems"]:
             add(pointer, f"has {_count(len(x), 'item')}; at most {schema['maxItems']} allowed")
+        if schema.get("uniqueItems") is True:
+            for j, item in enumerate(x):
+                first = next((i for i in range(j) if _equal(x[i], item)), None)
+                if first is not None:
+                    add(f"{pointer}/{j}", f"{_show(item)} repeats {pointer}/{first}")
         prefix = schema.get("prefixItems", [])
         for i, item in enumerate(x):
             if i < len(prefix):

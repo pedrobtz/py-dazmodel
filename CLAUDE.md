@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 13): version 0.1.0, not yet published.
+As of 2026-12-17 (Stage 14): version 0.1.0, not yet published.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
@@ -69,7 +69,10 @@ Stage 11: every row of `.agents/assurance.md` filled, the reader fuzzed
 (`.github/workflows/mutation.yml`); and the full profile green, with a
 coverage floor, after Stage 12; the 0.1.0 section of `CHANGELOG.md`,
 README installation from PyPI, and `.github/workflows/release.yml`
-(Stage 13). Stage 14 (Segmented models, #40) and Stage 15 (Review) are left before the release (#17).
+(Stage 13); segmented sets (`segmented`, a set of kind `segmented` whose
+`predict` routes each row to its segment's model, with an optional
+fallback; the CLI routes a segmented file's rows, Stage 14). Stage 15
+(Review) is left before the release (#17).
 
 ## Versions and dependents
 
@@ -219,6 +222,15 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   (`_in_set`), which `Model.save` writes to `provenance.set`; it is not
   one of the model's values. `ModelSet._unchecked` builds a set from
   models already checked. `_ids.set_identity` is the set id (§5.6).
+  `segmented()`, at its end, builds a segmented set through the
+  `ModelSet` constructor.
+- `src/dazmodel/_segmented.py`: segmented sets (§5.6, §8.7, D17): key
+  tokens (`token`, JSON equality, None for a missing value), the reader's
+  checks (`problems`, `refuse_time`), the `set` block `segmented` writes
+  (`block`) and routed scoring (`predict`, which `ModelSet.predict`
+  calls): one `_predict.predict` call per route on its rows alone, with
+  `rows=` the rows' positions in the data, so errors and notes name
+  them.
 - `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period
@@ -257,8 +269,8 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `Model.equation` calls (design §9).
 - `src/dazmodel/_cli.py`: the `dazmodel` command (`main`, the console
   script; `src/dazmodel/__main__.py` for `python -m dazmodel`). It reads
-  the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`)
-  and writes `Prediction.frame()`'s CSV by hand (`_write`), so it needs
+  the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`,
+  and `_routed_columns` for a segmented file) and writes `Prediction.frame()`'s CSV by hand (`_write`), so it needs
   no pandas; `_inputs.frame_periods` checks a `period` column.
 - `src/dazmodel/conformance.py`: the conformance runner, public (`run`,
   `run_case`, `Result`, `main`; `python -m dazmodel.conformance`).
@@ -310,8 +322,8 @@ All are fixed by the design; each breaks a promise the package makes.
 `dazflow`'s `Dataset.fingerprint()` hashes, on generated datasets;
 `tests/test_identity.py` stores the ids of design §11.
 `tests/test_schema.py` compares the validator's verdicts with
-`jsonschema`'s on the example files in `tests/files/` (§11's, and three
-that use every field), on mutations of them and on generated files;
+`jsonschema`'s on the example files in `tests/files/` (§11's, and four
+that use every field, a segmented set's among them), on mutations of them and on generated files;
 `tests/_documents.py` holds the examples, the mutations and the
 hypothesis strategy for valid files. `tests/test_parse.py` asserts each
 refusal's pointer, and each limit at limit − 1, limit and limit + 1;
@@ -357,6 +369,11 @@ past its tolerance fails and within it passes, checks what the corpus
 covers, reruns `tools/make_conformance.py` with `dazmodel`'s import
 blocked and finds the committed corpus again (numbers to a relative
 1e-13), and validates every file that loads with `jsonschema`.
+`tests/test_segmented.py` (`core`, with pandas and hypothesis tests
+guarded) compares a segmented set's prediction with each route's rows
+scored by its own `Model.predict`, bit for bit, and holds the matching
+rules, the refusals by pointer, the set id against `hashlib` and the
+constructor; `tests/files/segmented.json` is its example file.
 `tests/test_cli.py` compares `dazmodel predict`'s output with
 `Prediction.frame()` written by pandas, character for character, holds
 the `core` refusals (each exits 1 with the library's message) and runs

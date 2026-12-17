@@ -1,0 +1,66 @@
+{
+ "case": "seg-no-uncertainty",
+ "description": "a segmented set with a model without uncertainty: means only, statsmodels' and scikit-learn's",
+ "file": "files/seg-no-uncertainty.json",
+ "predict": {
+  "data": {
+   "segment": [
+    "sme",
+    "retail",
+    "retail",
+    "sme",
+    "retail",
+    "sme"
+   ],
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0,
+    1.1,
+    -0.4
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0,
+    38.0,
+    61.0
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "retail",
+    "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   ],
+   [
+    "sme_plain",
+    "sha256:8ba9d75457e039420997382485066c6d556ec5c8d051f79f7334ce7d9797d4ab"
+   ]
+  ],
+  "prediction": {
+   "mean": [
+    0.9986294361119891,
+    0.265486131455267,
+    0.43389892957781495,
+    1.060293327409299,
+    0.3822482768054723,
+    1.0964349545669325
+   ],
+   "levels": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scikit-learn": "1.10.0",
+  "scipy": "1.18.1",
+  "statsmodels": "0.15.0"
+ }
+}

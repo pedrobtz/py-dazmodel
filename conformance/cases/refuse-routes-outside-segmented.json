@@ -1,0 +1,20 @@
+{
+ "case": "refuse-routes-outside-segmented",
+ "description": "routes in a set of another kind",
+ "file": "files/refuse-routes-outside-segmented.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/by",
+   "/set/fallback",
+   "/set/routes"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

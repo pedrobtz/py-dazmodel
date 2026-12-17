@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-fallback-not-in-file",
+ "description": "a fallback that names no model of the file",
+ "file": "files/refuse-segmented-fallback-not-in-file.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/fallback"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

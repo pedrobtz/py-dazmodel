@@ -20,8 +20,10 @@ _INTEGER_LIMIT = 2**53
 # The version of the document an id hashes: {"dazmodel": 1, "spec": <spec>}.
 _ID_DOCUMENT_VERSION = 1
 
-# The keys of a `set` its id hashes (design §5.6); `selected` and `full_results` are not.
-_SET_HASHED = ("kind", "entries", "search", "incumbent")
+# The keys of a `set` its id hashes as the file has them (design §5.6); a segmented set's
+# `routes` and `fallback` are hashed too, as `set_identity` says; `selected` and
+# `full_results` are not.
+_SET_HASHED = ("kind", "entries", "search", "incumbent", "by")
 
 
 def _escape(key: str) -> str:
@@ -199,11 +201,20 @@ def set_identity(the_set: Mapping[str, Any], model_ids: Sequence[str]) -> str:
 
     ``"sha256:"`` and the hex SHA-256 of the canonical form of
     ``{"dazmodel": 1, "models": [<model ids in file order>], "set": {...}}``,
-    where the set holds its ``kind``, ``entries``, ``search`` and
-    ``incumbent`` as the file has them, absent keys left out. ``selected``,
+    where the set holds its ``kind``, ``entries``, ``search``,
+    ``incumbent`` and ``by`` as the file has them, absent keys left out.
+    A segmented set's ``routes`` are hashed as each route's ``key`` and
+    ``id`` alone, sorted by their canonical form, so their order in the file
+    and their annotations do not change the id; its ``fallback`` only when
+    it is an id, so ``null`` and no fallback are one id. ``selected``,
     ``full_results`` and unknown keys are not hashed, so recording a choice
     keeps the id.
     """
     body = {k: the_set[k] for k in _SET_HASHED if k in the_set}
+    if "routes" in the_set:
+        routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
+        body["routes"] = sorted(routes, key=canonical)
+    if the_set.get("fallback") is not None:
+        body["fallback"] = the_set["fallback"]
     document = {"dazmodel": _ID_DOCUMENT_VERSION, "models": list(model_ids), "set": body}
     return "sha256:" + hashlib.sha256(canonical(document)).hexdigest()

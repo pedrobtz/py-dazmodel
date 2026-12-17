@@ -18,6 +18,9 @@ any model by name, position or id. Documentation:
   with intervals. The mean is computed exactly, never simulated.
 - **Ids that mean something.** A model's id hashes its equation alone,
   so re-anchoring it keeps the id and editing a coefficient changes it.
+- **One model per segment.** A segmented set routes each row to the
+  model of its segment, by the values of its key columns, and returns
+  one prediction in the rows' order.
 - **Adapters that check themselves.** `from_statsmodels` and
   `from_sklearn` refuse to export a model unless the file reproduces the
   library's fitted values.

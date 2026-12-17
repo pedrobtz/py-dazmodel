@@ -5,6 +5,9 @@ the mapping form `Model.predict` takes (design §8.1), and the prediction is
 written with it, each number in shortest round-trip form, as pandas'
 ``to_csv`` writes ``Prediction.frame()``. pandas is never imported.
 
+A segmented file's rows are routed as `ModelSet.predict` routes them
+(design §8.7), each key column read as its routes' values are written.
+
 Every refusal of the library (a `DazmodelError`), a file that cannot be
 opened, a model the file does not have and a CSV that is not a table of
 numbers exit with status 1 and one message on stderr,
@@ -21,7 +24,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from typing import Any, TextIO
 
-from dazmodel import _inputs, _periods
+from dazmodel import _inputs, _periods, _segmented
 from dazmodel._container import Model, ModelSet, load
 from dazmodel._errors import AmbiguousModelError, DazmodelError, InputError
 
@@ -68,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
         "--model",
         metavar="NAME",
         help="the model to score (a name or an id prefix); by default the file's only or "
-        "selected model",
+        "selected model, and for a segmented file each row's model by its key",
     )
     return parser
 
@@ -113,10 +116,27 @@ def _show(path: str, out: TextIO) -> None:
     heading = f"{path}: {_count(len(ms))}"
     if chosen is not None:
         heading += f", selected: {chosen.name}"
+    segmented = _segmented.is_segmented(ms.set)
+    if segmented:
+        heading += f", segmented by {', '.join(ms.set['by'])}"
     lines = [heading, "", *_table(ms)]
+    if segmented:
+        lines += ["", *_routes(ms)]
     for m in ms:
         lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}"]
     out.write("\n".join(lines) + "\n")
+
+
+def _routes(ms: ModelSet) -> list[str]:
+    """A segmented set's routes, ``key -> model`` each, then what takes the other rows."""
+    by = ms.set["by"]
+    lines = []
+    for route in ms.set["routes"]:
+        key = _segmented.key_text(by, [_segmented.token(route["key"][c]) for c in by])
+        lines.append(f"{key} -> {ms[route['id']].name}")
+    fallback = ms.set.get("fallback")
+    lines.append("otherwise: refused" if fallback is None else f"otherwise -> {ms[fallback].name}")
+    return lines
 
 
 def _validate(path: str, out: TextIO) -> None:
@@ -174,6 +194,49 @@ def _columns(path: str, header: list[str], rows: list[list[str]], lines: list[in
                 raise InputError(f"{path}: line {line}: column {name!r} holds {what}", series=name)
             values.append(float(text))
         out[name] = values
+    return out
+
+
+def _routed_columns(path: str, header: list[str], rows: list[list[str]], ms: ModelSet) -> dict:
+    """Every column of `rows` for a segmented set: its keys as the routes write them.
+
+    A column some model reads is numbers, an empty cell NaN, which the model
+    that scores its row refuses at its position (line k + 2): a cell that is
+    neither is refused naming its line. Another key column is read as its
+    routes' values are written, numbers where they are integers and text
+    where they are strings, an empty cell missing (None); other columns are
+    text (design §9).
+    """
+    by = ms.set["by"]
+    numbers = {c for c in by if any(isinstance(r["key"][c], int) for r in ms.set["routes"])}
+    read = {t["series"] for m in ms for t in m.spec["terms"] if t["type"] == "series"}
+    out: dict[str, list[Any]] = {}
+    for j, name in enumerate(header):
+        cells = [row[j] for row in rows]
+        if name in read:
+            values = []
+            for line, cell in enumerate(cells, start=2):
+                text = cell.strip()
+                if not text:
+                    values.append(float("nan"))
+                elif _NUMBER.fullmatch(text):
+                    values.append(float(text))
+                else:
+                    raise InputError(
+                        f"{path}: line {line}: column {name!r} holds {cell!r}, which is not a "
+                        "number",
+                        series=name,
+                    )
+            out[name] = values
+        elif name in numbers:
+            out[name] = [
+                None if not c.strip() else float(c) if _NUMBER.fullmatch(c.strip()) else c
+                for c in cells
+            ]
+        elif name in by:
+            out[name] = [c if c else None for c in cells]
+        else:
+            out[name] = cells
     return out
 
 
@@ -240,6 +303,10 @@ def _model(ms: ModelSet, path: str, key: str | None) -> Model:
 
 def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> None:
     ms = load(path)
+    if key is None and _segmented.is_segmented(ms.set):
+        header, rows = _read_csv(csv_path)
+        _write(ms.predict(_routed_columns(csv_path, header, rows, ms)), out)
+        return
     model = _model(ms, path, key)
     header, rows = _read_csv(csv_path)
     if model.spec.get("time") is not None:
@@ -280,7 +347,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``dazmodel show FILE`` prints the table of `ModelSet.table` and each
     model's equation; ``dazmodel validate FILE`` loads the file as `load`
     does and says it is valid; ``dazmodel predict FILE CSV [--model NAME]``
-    writes the prediction as CSV on stdout (design §9).
+    writes the prediction as CSV on stdout, routing a segmented file's rows
+    (design §9).
     """
     args = _parser().parse_args(argv)
     out, err = sys.stdout, sys.stderr
