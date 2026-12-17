@@ -695,7 +695,10 @@ Settled 2026-12-17 (Stage 5). Where the table left a number open,
   applied to unit impulses with a zero history): errors are independent
   across horizons, as in `dazflow`'s linear rule. The bounds are
   head⁻¹(c ∓ q·S), q the quantile of `uncertainty.dist` (§8.5); a bound
-  outside the head's domain is an `InputError`, as in `dazflow`.
+  outside the head's domain is an `InputError`, as in `dazflow`. The
+  means below integrate over a normal variable, and `simulation` draws
+  standard normals, whatever `dist` is, as `dazflow` draws them: `dist`
+  sets only the quantile of the bounds.
 - **Smearing.** A `log` target's mean is exp(c)·f, with f the stored
   factor: adapters store Duan's f = mean(exp(e)) over the fit's
   model-scale residuals e. A `boxcox` target's mean is
