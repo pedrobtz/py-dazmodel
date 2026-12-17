@@ -183,6 +183,18 @@ def _comparable(doc: dict) -> dict:
     return doc
 
 
+@pytest.mark.core
+def test_the_committed_fit_params_hold_no_scikit_learn_sentinel_14():
+    """`fit.params` holds what the estimator used, not 1.10's "deprecated" C (#14)."""
+    churn = dm.load(MODELS)["churn"]
+
+    assert churn.fit["params"]["alpha"] == 1.0
+    assert not {"C", "dual", "intercept_scaling"} & set(churn.fit["params"])
+    assert not {"deprecated", "warn"} & {
+        v for v in churn.fit["params"].values() if isinstance(v, str)
+    }
+
+
 # scikit-learn 1.4 to 1.7 passes `iprint` to scipy's L-BFGS-B, which scipy 1.17 deprecates: a
 # warning raised inside the oracle's fit, ignored as tests/adapters/test_sklearn.py does.
 @pytest.mark.filterwarnings(
