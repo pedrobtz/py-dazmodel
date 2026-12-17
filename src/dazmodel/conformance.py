@@ -38,7 +38,7 @@ import numpy as np
 from ._container import load
 from ._errors import DazmodelError, InputError, ValidationError
 
-__all__ = ["Result", "main", "run"]
+__all__ = ["Result", "main", "run", "run_case"]
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,7 @@ class Result:
 
     @property
     def passed(self) -> bool:
+        """True when nothing differs from the case's expectations."""
         return not self.problems
 
 
@@ -86,7 +87,21 @@ def run(directory: Any = "conformance") -> list[Result]:
 
 
 def run_case(root: Any, path: Any) -> Result:
-    """Score one case, read from `path`, its file named relative to `root`."""
+    """Score one case, read from `path`, its file named relative to `root`.
+
+    Parameters
+    ----------
+    root
+        The conformance directory: the case's ``file`` is relative to it.
+    path
+        The case's JSON file, usually ``root / "cases" / "<name>.json"``.
+
+    Returns
+    -------
+    Result
+        Named after the case's file, with every difference from what the
+        case expects.
+    """
     path = Path(path)
     case = json.loads(path.read_text(encoding="utf-8"))
     problems: list[str] = []
@@ -211,7 +226,22 @@ def _numbers(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the conformance cases of a directory; return 0 if every case passes, else 1."""
+    """Run the conformance cases of a directory, as ``python -m dazmodel.conformance``.
+
+    Prints each failing case with its problems, then how many pass.
+
+    Parameters
+    ----------
+    argv
+        The command-line arguments, without the program name: an optional
+        directory, ``conformance`` by default. None reads ``sys.argv``.
+
+    Returns
+    -------
+    int
+        0 when every case passes; 1 when a case fails or the directory has
+        no cases.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m dazmodel.conformance",
         description="Score dazmodel's conformance cases (design §12).",

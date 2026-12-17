@@ -60,7 +60,7 @@ checks something the stage introduces and later stages build on.
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | [#25](https://github.com/pedrobtz/py-dazmodel/pull/25) | 2026-12-17 |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | [#26](https://github.com/pedrobtz/py-dazmodel/pull/26) | 2026-12-17 |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | [#27](https://github.com/pedrobtz/py-dazmodel/pull/27) | 2026-12-17 |
-| 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | |
+| 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | [#28](https://github.com/pedrobtz/py-dazmodel/pull/28) | 2026-12-17 |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | | |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | | |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | | |
@@ -698,6 +698,24 @@ API reference, as `py-dazflow`'s.
 - The quick profile is green.
 
 **Design.** [§9](design.md#9-api).
+
+**As built** (2026-12-17). great-docs is a dev-group dependency
+(`>=0.17.0`, py-dazflow's version; 0.18.0 locked), so the `Docs`
+workflow builds with the locked version on Quarto 1.11.9, where
+py-dazflow runs a pinned `uv run --with`. The reference has seven groups
+(loading and saving, prediction, adapters, transformations, ids, errors,
+conformance). `tests/test_guide.py` does more than run the blocks: each
+Python block's printed output, and each `dazmodel` line of an `sh`
+block, must match the output block pasted after it, numbers to a
+relative 1e-9; the README's block runs without pandas, as a `core`
+test. `tests/test_docs.py` also checks that each public function,
+method and class documents every parameter. The `Docs` workflow has a
+`changes` job, as `ci.yml` does: it builds only when the configuration,
+README, guide, `src/`, `pyproject.toml`, `uv.lock` or the workflow
+changed, and deploys from `main`. `ci.yml`'s documentation-only skip no
+longer covers `README.md`, whose code is now tested. GitHub Pages was not
+enabled when this stage merged, so the first deploy waits for it (a
+repository setting, Source: GitHub Actions).
 
 ## Stage 11 — Assurance
 

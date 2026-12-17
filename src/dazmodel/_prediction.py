@@ -116,34 +116,42 @@ class Prediction:
 
     @property
     def mean(self) -> np.ndarray:
+        """One value per row: the mean response, or the linear predictor for ``what="link"``."""
         return self._mean
 
     @property
     def lower(self) -> np.ndarray | None:
+        """Lower bounds, shape ``(len(levels), rows)``, row ``i`` at ``levels[i]``; None without levels."""
         return self._lower
 
     @property
     def upper(self) -> np.ndarray | None:
+        """Upper bounds, shape ``(len(levels), rows)``, row ``i`` at ``levels[i]``; None without levels."""
         return self._upper
 
     @property
     def levels(self) -> tuple[float, ...]:
+        """The interval levels, in the order asked for; empty without intervals."""
         return self._levels
 
     @property
     def origin(self) -> str | None:
+        """The period a time-series model projected from (``state.origin``); None without a time layer."""
         return self._origin
 
     @property
     def notes(self) -> tuple[str, ...]:
+        """Remarks that did not stop the prediction, such as values outside a series' fitted range."""
         return self._notes
 
     @property
     def scenario(self) -> tuple[str, ...] | None:
+        """One scenario name per row, for a time-series prediction; None otherwise."""
         return self._scenario
 
     @property
     def period(self) -> tuple[str, ...] | None:
+        """One period label per row, for a time-series prediction; None otherwise."""
         return self._period
 
     def frame(self) -> Any:

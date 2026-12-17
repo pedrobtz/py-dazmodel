@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A documentation site, <https://pedrobtz.github.io/py-dazmodel/>: the
+  README as its home page, a Get started page whose output is pasted
+  from a real run, and the API reference of every public name, with
+  numpy docstrings. `Documentation` is in the package's URLs.
+- `dazmodel.conformance.run_case` is in the module's `__all__`.
 - The `dazmodel` command: `dazmodel show FILE` prints the models, their
   ids and their equations; `dazmodel validate FILE` checks a file;
   `dazmodel predict FILE CSV [--model NAME]` scores a CSV. The CSV is

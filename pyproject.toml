@@ -33,6 +33,7 @@ dazmodel = "dazmodel._cli:main"
 
 [project.urls]
 Homepage = "https://github.com/pedrobtz/py-dazmodel"
+Documentation = "https://pedrobtz.github.io/py-dazmodel/"
 Issues = "https://github.com/pedrobtz/py-dazmodel/issues"
 Changelog = "https://github.com/pedrobtz/py-dazmodel/blob/main/CHANGELOG.md"
 
@@ -45,7 +46,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.sdist]
-exclude = [".agents", ".github", "CLAUDE.md", "uv.lock", ".python-version", "user_guide"]
+exclude = [".agents", ".github", "CLAUDE.md", "uv.lock", ".python-version", "great-docs.yml", "user_guide"]
 
 [dependency-groups]
 # The oracles of design §12.1 are dev dependencies, never runtime ones.
@@ -62,6 +63,7 @@ dev = [
     "scipy>=1.17.0",
     "jsonschema>=4.21",
     "dazflow>=0.1.0",
+    "great-docs>=0.17.0",
 ]
 
 [tool.ruff]

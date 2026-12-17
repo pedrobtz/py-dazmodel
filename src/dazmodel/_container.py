@@ -576,42 +576,52 @@ class Model:
 
     @property
     def name(self) -> str:
+        """The model's name, unique within a file (design §5.2)."""
         return self._name
 
     @property
     def id(self) -> str:
+        """``"sha256:"`` and 64 hex digits: ``identity(spec)``, the hash of `spec` alone (design §7.1)."""
         return self._id
 
     @property
     def spec(self) -> Mapping[str, Any]:
+        """Everything that changes a prediction (design §5.3), read-only: nested mappings, tuples for arrays."""
         return self._spec
 
     @property
     def state(self) -> Mapping[str, Any] | None:
+        """The time-series jump-off (design §5.4): ``origin``, ``gap`` and ``anchor``; None without a time layer."""
         return self._state
 
     @property
     def annotations(self) -> Mapping[str, Any]:
+        """Every key of the entry other than ``name``, ``id``, ``spec`` and ``state``, unknown ones included."""
         return self._annotations
 
     @property
     def inputs(self) -> Mapping[str, Any] | None:
+        """Each series' unit, fitted range and expected sign (design §5.5), or None."""
         return self._annotations.get("inputs")
 
     @property
     def fit(self) -> Mapping[str, Any] | None:
+        """The estimator, sample and fit statistics (design §5.5), or None."""
         return self._annotations.get("fit")
 
     @property
     def provenance(self) -> Mapping[str, Any] | None:
+        """Where the model came from: its producer, data and set (design §5.5), or None."""
         return self._annotations.get("provenance")
 
     @property
     def card(self) -> Mapping[str, Any] | None:
+        """The model card: purpose, owner and limitations (design §5.5), or None."""
         return self._annotations.get("card")
 
     @property
     def checks(self) -> tuple | None:
+        """Stored predictions the model must reproduce, rescored on loading (design §8.6), or None."""
         return self._annotations.get("checks")
 
     @property
@@ -764,7 +774,14 @@ class Model:
         return _predict.predict(self, data, levels=levels, history=history, what=what)
 
     def to_dict(self) -> dict[str, Any]:
-        """The model's entry as plain JSON values, in the order `save` writes it."""
+        """The model's entry as plain JSON values, in the order `save` writes it.
+
+        Returns
+        -------
+        dict
+            ``name``, ``id``, ``spec``, ``state`` when there is one, then
+            the annotations; ``Model.from_dict`` reads it back.
+        """
         out: dict[str, Any] = {"name": self._name, "id": self._id, "spec": _thaw(self._spec)}
         if self._state is not None:
             out["state"] = _thaw(self._state)
@@ -977,6 +994,7 @@ class ModelSet(Sequence[Model]):
 
     @property
     def set(self) -> Mapping[str, Any] | None:
+        """The ``set`` block (design §5.6): the search, its entries and the selection; None without one."""
         return self._set
 
     @property
@@ -995,6 +1013,7 @@ class ModelSet(Sequence[Model]):
 
     @property
     def names(self) -> tuple[str, ...]:
+        """The models' names, in file order."""
         return tuple(m.name for m in self._models)
 
     @property
@@ -1026,8 +1045,12 @@ class ModelSet(Sequence[Model]):
         """``self.default.predict(...)``: the only or the selected model's prediction (D15).
 
         Never a list: with several models and none selected this is an
-        `AmbiguousModelError`, whatever `data` holds. The arguments are
-        `Model.predict`'s.
+        `AmbiguousModelError`, whatever `data` holds.
+
+        Parameters
+        ----------
+        data, levels, history, what
+            As `Model.predict` takes them.
 
         Returns
         -------
@@ -1089,6 +1112,15 @@ class ModelSet(Sequence[Model]):
     def add(self, model: Model) -> "ModelSet":
         """A new set with `model` after the others, and the same ``set`` block.
 
+        Parameters
+        ----------
+        model : Model
+            The model to add; its name and id must be new to the set.
+
+        Returns
+        -------
+        ModelSet
+
         Raises
         ------
         TypeError
@@ -1108,6 +1140,10 @@ class ModelSet(Sequence[Model]):
         ``deviance``), in the order first seen, None where a model has
         none. Plain values only, so ``pandas.DataFrame(ms.table())`` is the
         table as a frame and no pandas is needed here.
+
+        Returns
+        -------
+        list of dict
         """
         base = ("name", "id", "estimator", "terms")
         statistics: dict[str, None] = {}
@@ -1194,7 +1230,14 @@ class ModelSet(Sequence[Model]):
         return iter(self._models)
 
     def to_dict(self) -> dict[str, Any]:
-        """The file's document as plain JSON values, in the order `save` writes it."""
+        """The file's document as plain JSON values, in the order `save` writes it.
+
+        Returns
+        -------
+        dict
+            ``schema``, ``models`` (each `Model.to_dict`) and ``set`` when
+            the set has one; ``ModelSet.from_dict`` reads it back.
+        """
         out: dict[str, Any] = {"schema": _FORMAT, "models": [m.to_dict() for m in self._models]}
         if self._set is not None:
             out["set"] = _thaw(self._set)

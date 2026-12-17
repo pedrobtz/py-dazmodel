@@ -140,10 +140,10 @@ class Operation(Mapping):
         if "op" in cls.__dict__:  # a concrete operation, not a shared base
             Operation._kinds[cls.op] = cls
 
-    def __init__(self, *values: Any) -> None:
+    def __init__(self, *_values: Any) -> None:
         if not hasattr(type(self), "op"):  # the base class, or a shared base
             raise TypeError("build an operation with Operation.from_dict or parse_chain")
-        object.__setattr__(self, "_values", values)
+        object.__setattr__(self, "_values", _values)
 
     @classmethod
     def from_dict(cls, obj: Any, pointer: str = "") -> "Operation":
@@ -239,13 +239,45 @@ class Operation(Mapping):
         raise NotImplementedError
 
     def forward(self, x: Any, *, series: str | None = None, periods: Any = None) -> np.ndarray:
-        """This operation applied to `x`; see `Chain.forward`."""
+        """This operation applied to the levels `x`, as a chain of one.
+
+        Parameters
+        ----------
+        x, series, periods
+            As `Chain.forward` takes them.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``n - consumed`` values, for the last periods of `x`.
+
+        Raises
+        ------
+        InputError
+            As `Chain.forward` raises it.
+        """
         return Chain([self]).forward(x, series=series, periods=periods)
 
     def inverse(
         self, y: Any, anchor: Any = (), *, series: str | None = None, periods: Any = None
     ) -> np.ndarray:
-        """This operation undone on `y`, after the levels `anchor`; see `Chain.inverse`."""
+        """This operation undone on `y`, continuing the levels `anchor`, as a chain of one.
+
+        Parameters
+        ----------
+        y, anchor, series, periods
+            As `Chain.inverse` takes them.
+
+        Returns
+        -------
+        numpy.ndarray
+            The levels, in `y`'s shape.
+
+        Raises
+        ------
+        InputError
+            As `Chain.inverse` raises it.
+        """
         return Chain([self]).inverse(y, anchor, series=series, periods=periods)
 
 
