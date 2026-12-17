@@ -1043,6 +1043,45 @@ def test_data_that_starts_too_late_for_the_target_chain_is_refused():
     assert pointer == "/spec/target" and "reads 8 levels" in message
 
 
+def _lagged_target_fit(lag: int, chain: str):
+    """An OLS of chain(rate) on rate lagged `lag` periods and unemployment (design §5.3)."""
+    import statsmodels.api as sm
+
+    levels = _quarterly()
+    y = levels["rate"].diff() if chain else levels["rate"]
+    X = sm.add_constant(
+        levels.assign(rate_lag=levels["rate"].shift(lag))[["rate_lag", "unemployment"]]
+    )
+    keep = y.notna() & X.notna().all(axis=1)
+    return sm.OLS(y[keep], X[keep]).fit(), levels
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(("lag", "chain"), [(2, "diff"), (1, "diff"), (1, ""), (0, "diff")])
+def test_a_term_on_the_targets_series_is_refused_at_the_readers_pointer_issue_45(lag, chain):
+    # The issue's fit is lag 2 on diff(rate); the reverse case, where the chain reads more.
+    res, levels = _lagged_target_fit(lag, chain)
+    terms = {"rate_lag": {"series": "rate", "lag": lag}, "unemployment": "unemployment"}
+    target = {"series": "rate", "chain": chain}
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, target=target, terms=terms, data=levels)
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms/1/series"
+    assert "'rate' is the target's series" in message
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_without_a_time_layer_a_term_on_the_targets_column_exports_issue_45():
+    res, _ = _lagged_target_fit(1, "")
+    terms = {"rate_lag": {"series": "rate", "lag": 0}, "unemployment": "unemployment"}
+
+    model = dm.from_statsmodels(res, target="rate", terms=terms)
+
+    assert [t.get("series") for t in model.spec["terms"]] == [None, "rate", "unemployment"]
+
+
 @pytest.mark.oracle("statsmodels", "dazflow", "pandas")
 @pytest.mark.parametrize(
     ("trend", "pointer", "message"),

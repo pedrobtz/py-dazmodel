@@ -197,6 +197,21 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
         else:
             seen[name] = k
 
+    # With time, the target is projected: a term on it would read the caller's path of the
+    # target, not the projection, so it is refused until a lagged target is scored (§5.3).
+    target = spec.get("target")
+    own = target.get("series") if isinstance(target, Mapping) else None
+    if isinstance(spec.get("time"), Mapping) and isinstance(own, str):
+        for k, term in enumerate(terms):
+            if isinstance(term, Mapping) and term.get("series") == own:
+                out.append(
+                    (
+                        f"{base}/spec/terms/{k}/series",
+                        f"{own!r} is the target's series: a model with spec.time projects it, "
+                        "and no term reads it, lagged or not (§5.3)",
+                    )
+                )
+
     uncertainty = spec.get("uncertainty")
     covariance = uncertainty.get("covariance") if isinstance(uncertainty, Mapping) else None
     matrix = covariance.get("matrix") if isinstance(covariance, Mapping) else None

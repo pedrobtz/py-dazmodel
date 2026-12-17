@@ -463,6 +463,69 @@ def test_with_time_lags_differences_and_a_target_chain_load():
     assert len(ModelSet.from_dict(doc)) == 2
 
 
+# With time, a term on the target's own series is refused until a lagged target is scored
+# from its projection (#37; design §5.3, 2026-12-17), as dazflow refuses such a driver.
+_TARGET_TERM = "/models/0/spec/terms/2/series"
+
+
+def _target_term(lag) -> dict:
+    doc = example("design-example")
+    term = doc["models"][0]["spec"]["terms"][2]
+    term["series"] = doc["models"][0]["spec"]["target"]["series"]
+    if lag is None:
+        term.pop("lag")
+    else:
+        term["lag"] = lag
+    return _refit(doc)
+
+
+@pytest.mark.parametrize("lag", [None, 0, 1, 2])
+def test_a_term_on_the_targets_own_series_is_refused_at_its_pointer_issue_45(lag):
+    doc = _target_term(lag)
+    entry = {k: v for k, v in doc["models"][0].items() if k != "checks"}
+
+    for problems in (
+        _problems(doc),
+        _problems(json.dumps(doc)),
+        _model_problems(lambda: dm.Model.from_dict(entry)),
+        _model_problems(lambda: dm.Model(entry["name"], entry["spec"], entry["state"])),
+    ):
+        ((pointer, message),) = [p for p in problems if p[0].endswith("/spec/terms/2/series")]
+        assert _TARGET_TERM.endswith(pointer)
+        assert "'default_rate' is the target's series" in message and "§5.3" in message
+
+
+def test_the_issues_lagged_target_is_refused_and_not_scored_from_the_scenario_issue_45():
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [
+            {"name": "c", "type": "const", "estimate": 1.0},
+            {"name": "y_lag1", "type": "series", "series": "y", "lag": 1, "estimate": 0.5},
+        ],
+        "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "none"},
+    }
+    state = {"origin": "2025Q4", "gap": 0.0, "anchor": {"y": [2.0]}}
+
+    problems = _model_problems(lambda: dm.Model("ar", spec, state))
+
+    assert [pointer for pointer, _ in problems] == ["/spec/terms/1/series"]
+
+
+def test_without_time_a_term_may_read_a_column_named_as_the_target_issue_45():
+    # Rows are independent without time: the column is the caller's data, not a projection.
+    spec = example("cross-section")["models"][1]["spec"]
+    spec["terms"][1]["series"] = spec["target"]["series"]
+
+    assert dm.Model("m", spec).id == dm.identity(spec)
+
+
+def _model_problems(build) -> list[tuple[str, str]]:
+    with pytest.raises(ValidationError) as caught:
+        build()
+    return list(caught.value.problems)
+
+
 @pytest.mark.parametrize(
     ("edit", "reason"),
     [

@@ -279,6 +279,20 @@ the Stage 2 note left to scoring, so a file that loads scores.
   (§8.5), naming it, which is the only place an indefinite matrix does
   harm.
 
+Settled 2026-12-17 (Stage 15, review, #45), by the coordinator: **with
+`time`, no `series` term reads the target's own series.** The reader
+refuses one at `/spec/terms/<k>/series`, whatever its lag or chain, and
+both adapters refuse such a fit at that pointer, since every export
+passes the reader. A model with `time` projects its target, but `predict`
+would read such a term from the scenario's column of the target: the
+caller's path of the target, not the model's projection, so a forecast
+from horizon 2 on would be conditional on the answer it gives. `dazflow`
+refuses a driver that is the target, so no projection of its would
+agree. Refusing is the reversible choice; scoring a lagged target
+recursively from the projected levels belongs to #37 after 0.1.0 (D18).
+Without `time` rows are independent and a column named as the target is
+the caller's data, so the rule does not apply.
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -1848,6 +1862,9 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   matching and a rule that is data in the file keep the routing
   reproducible in any language; time-series members, other key types and
   models no route reaches are refused for now, each reversible.
+- **D18, a lagged target** (2026-12-17, Stage 15, #45): with `time`, a
+  term on the target's own series is refused (§5.3), as `dazflow`
+  refuses such a driver, until recursive scoring (#37) is designed.
 
 ## 16. Roadmap
 

@@ -146,12 +146,13 @@ else:
     stateless_chains = st.lists(operations(tuple(STATELESS_OPERATIONS)), max_size=3)
 
     @st.composite
-    def terms(draw, name: str, frequency: str | None) -> dict:
+    def terms(draw, name: str, frequency: str | None, target: str) -> dict:
         kinds = ["const", "series"] + (["trend"] if frequency else [])
         kind = draw(st.sampled_from(kinds))
         term: dict[str, Any] = {"name": name, "type": kind}
         if kind == "series":
-            term["series"] = draw(names)
+            # With time, no term reads the target's series (design §5.3, 2026-12-17).
+            term["series"] = draw(names.filter(lambda s: s != target) if frequency else names)
             if draw(st.booleans()):
                 term["chain"] = draw(chains if frequency else stateless_chains)
             if draw(st.booleans()):
@@ -232,7 +233,7 @@ else:
         spec: dict[str, Any] = {
             "kind": "linear",
             "target": target,
-            "terms": [draw(terms(name, frequency)) for name in term_names],
+            "terms": [draw(terms(name, frequency, target["series"])) for name in term_names],
         }
         if link is not None:
             spec["link"] = link

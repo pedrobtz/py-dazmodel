@@ -778,6 +778,29 @@ def test_a_target_chain_whose_correction_needs_a_covariance_is_refused(chain):
     assert any(p.startswith("/spec/uncertainty") or p.startswith("/spec/time") for p, _ in caught.value.problems)  # fmt: skip
 
 
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize(("lag", "chain"), [(2, "diff(lag=1)"), (1, "diff(lag=1)"), (1, "")])
+def test_a_feature_on_the_targets_series_is_refused_at_the_readers_pointer_issue_45(lag, chain):
+    from sklearn.linear_model import LinearRegression
+
+    levels = _quarterly()
+    rate = levels["rate"]
+    y = rate.diff() if chain else rate
+    X = levels.assign(rate_lag=rate.shift(lag))[["rate_lag", "unemployment"]]
+    keep = y.notna() & X.notna().all(axis=1)
+    est = LinearRegression().fit(X[keep], y[keep])
+    features = {"rate_lag": {"series": "rate", "lag": lag}, "unemployment": "unemployment"}
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(
+            est, target={"series": "rate", "chain": chain}, features=features, data=levels[keep]
+        )
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms/1/series"
+    assert "'rate' is the target's series" in message
+
+
 @pytest.mark.oracle("scikit-learn", "dazflow", "pandas")
 def test_a_chain_lag_or_trend_without_data_indexed_by_period_is_refused():
     est, levels, _design, _X, _y = _ts_fit()
