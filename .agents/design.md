@@ -413,7 +413,9 @@ choice the reversible one where there was a doubt.
   an integer the same number, so the integral float 3.0 (a pandas
   integer column with a missing value holds floats) matches 3, and 3.5
   matches nothing; a boolean matches nothing (`true` is not 1), nor does
-  any other value. A value that is None, NaN or pandas' NA or NaT is
+  any other value: a number is a Python or NumPy integer or float, so a
+  `Fraction` or a `Decimal`, which JSON does not hold, matches nothing
+  either (settled 2026-12-17, Stage 15, review, #55). A value that is None, NaN or pandas' NA or NaT is
   missing and, as the owner decided, matches no route. Reason: JSON
   equality is what the id hashes (§7.1) and any language implements; one
   type per column lets a CSV cell be read without guessing (§9); floats,

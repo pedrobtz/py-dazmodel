@@ -18,7 +18,6 @@ their type's name, so pandas is never imported here.
 """
 
 import math
-import numbers
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -76,9 +75,10 @@ def token(value: Any) -> Token:
         return ("s", text(value))  # its value, as JSON compares it, whatever its __str__ (#54)
     if isinstance(value, bool | np.bool_):  # true is not 1
         return ("x", repr(bool(value)))
-    if isinstance(value, numbers.Integral):
+    # Python's and NumPy's numbers only: a Fraction or a Decimal is no JSON value (#55).
+    if isinstance(value, int | np.integer):
         return ("i", int(value))
-    if isinstance(value, numbers.Real):
+    if isinstance(value, float | np.floating):
         number = float(value)
         if math.isnan(number):
             return None

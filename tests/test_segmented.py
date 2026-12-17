@@ -12,7 +12,9 @@ tests/test_cli.py.
 """
 
 import copy
+import decimal
 import enum
+import fractions
 import hashlib
 import io
 import json
@@ -362,6 +364,26 @@ def test_models_that_read_no_column_count_a_pandas_key_columns_rows_issue_51(for
     ],
 )
 def test_an_integer_key_matches_numbers_equal_to_it_and_nothing_else(value, matches):
+    _matches_one(value, matches)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    "value",
+    [
+        fractions.Fraction(1, 1),
+        fractions.Fraction(3, 2),
+        decimal.Decimal(1),
+        decimal.Decimal("1.0"),
+    ],
+    ids=repr,
+)
+def test_a_number_that_is_not_a_json_value_matches_nothing_issue_55(value):
+    # Neither a Fraction nor a Decimal is a JSON number: both match no key, alike (#55 item 6).
+    _matches_one(value, False)
+
+
+def _matches_one(value, matches):
     one, other = (
         model("one", [0.1, 0.2], series=("ltv",)),
         model("other", [0.3, 0.4], series=("ltv",)),
