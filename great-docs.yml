@@ -1,0 +1,65 @@
+# Great Docs configuration: https://posit-dev.github.io/great-docs/
+# The site's home page is README.md; guide pages live in user_guide/.
+# Every name in a public module's __all__ (dazmodel, dazmodel.adapters,
+# dazmodel.conformance) belongs to one reference group, and every entry
+# names a real object (tests/test_docs.py checks both). The adapters are
+# re-exported by dazmodel and listed under that name.
+
+display_name: dazmodel
+parser: numpy
+dynamic: true
+site_url: https://pedrobtz.github.io/py-dazmodel/
+github_style: icon
+
+authors:
+  - name: pedrobtz
+    role: Author
+    github: pedrobtz
+
+user_guide:
+  - section: Guide
+    contents:
+      - get-started.qmd
+
+reference:
+  - title: "Loading and saving"
+    desc: "Open a file of models, checked as it loads, and get any model by name, position or id."
+    contents:
+      - load
+      - ModelSet
+      - Model
+  - title: "Prediction"
+    desc: "What `Model.predict` returns: the mean, the intervals and their labels."
+    contents:
+      - Prediction
+  - title: "Adapters"
+    desc: "A fitted statsmodels result or scikit-learn estimator as a `Model`, checked against the library's fitted values."
+    contents:
+      - from_statsmodels
+      - from_sklearn
+  - title: "Transformations"
+    desc: "The operations a term or target chain applies to a series, and their text form."
+    contents:
+      - parse_chain
+      - Chain
+      - Operation
+  - title: "Ids"
+    desc: "The canonical form a model's equation is hashed in, and the id it gives."
+    contents:
+      - identity
+      - canonical
+  - title: "Errors"
+    desc: "Every error dazmodel raises is a `DazmodelError`."
+    contents:
+      - DazmodelError
+      - ValidationError
+      - InputError
+      - UnsupportedError
+      - AmbiguousModelError
+  - title: "Conformance"
+    desc: "Score a directory of conformance cases, as another implementation of the format would."
+    contents:
+      - conformance.run
+      - conformance.run_case
+      - conformance.Result
+      - conformance.main
