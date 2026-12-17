@@ -1,6 +1,6 @@
-"""The reader's limits (design §7.3) and tolerances (§5.3, §8.6); each value and its reason is there."""
+"""The reader's limits (design §7.3) and tolerances (§5.3, §8.6, §10.1); each value and its reason is there."""
 
-__all__ = ["CHECK", "MAX_BYTES", "MAX_DEPTH", "MAX_DRAWS", "MAX_MODELS", "SYMMETRY"]
+__all__ = ["CHECK", "MAX_BYTES", "MAX_DEPTH", "MAX_DRAWS", "MAX_MODELS", "PARITY", "SYMMETRY"]
 
 # A file's size in bytes: 64 MiB. A 1,000-term covariance matrix is about 25 MB.
 MAX_BYTES = 64 * 2**20
@@ -24,3 +24,10 @@ SYMMETRY = 1e-10
 # the producer's double exactly (shortest round-trip decimals), so only the last bits of
 # another machine's arithmetic separate the two.
 CHECK = 1e-10
+
+# An adapter's export (design §10.1): each column rebuilt from `data`, the target through its
+# chain and the fitted values may differ from the library's by at most this times
+# max(1, |library's value|), absolute below 1 and relative above. The rebuilt columns go
+# through the same NumPy operations the library's caller used, so they differ by rounding at
+# most; a wrong series, chain, lag or row is far beyond it.
+PARITY = 1e-10

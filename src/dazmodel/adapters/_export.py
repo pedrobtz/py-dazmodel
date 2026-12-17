@@ -1,0 +1,785 @@
+"""What every adapter shares (design §10.1): from a library's fitted design to a `Model`.
+
+An adapter reads what its library knows into a `Fitted` (the coefficients
+and their columns, the design matrix and target it was fitted on, the
+library's fitted values, the link and the uncertainty) and calls `export`.
+`export` does the rest, the same for every library:
+
+- `terms` maps each column of the fitted design to a term (`columns`): a
+  series with its chain and lag, the constant or a trend;
+- `target` names the target and its chain (`target_of`);
+- without `data` the model is the coefficients on those terms;
+- with `data`, the raw frame, every column is rebuilt through its term and
+  compared with the fitted design, the target with what was fitted and the
+  fitted values with the library's, each to `_limits.PARITY`; a frame
+  indexed by period gives the model a time layer, whose `state` comes from
+  `data`; `inputs.range` and one check are filled.
+
+NumPy only: a pandas frame is read through its own methods, as `predict`
+reads one (`dazmodel._inputs`).
+"""
+
+import importlib.metadata
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from dazmodel import _corrections, _inputs, _periods
+from dazmodel._container import Model
+from dazmodel._errors import InputError, ValidationError
+from dazmodel._limits import PARITY
+from dazmodel._predict import _inverse_link
+from dazmodel._transforms import Chain, Operation, parse_chain
+
+__all__ = [
+    "ANCHORING",
+    "CHECK_HORIZON",
+    "CHECK_ROWS",
+    "DRAWS",
+    "SEED",
+    "Column",
+    "Fitted",
+    "Target",
+    "columns",
+    "export",
+    "target_of",
+]
+
+#: The anchoring an exported time-series model takes: `dazflow`'s default (design §8.3).
+ANCHORING = {"rule": "decay", "decay": 0.5}
+
+#: The draws and seed of a `growth` target's simulation: `dazflow`'s defaults (design §8.4).
+DRAWS, SEED = 2000, 0
+
+#: The rows of the fit a cross-sectional check holds (at most), and the periods of the one
+#: scenario a time-series check holds (design §8.6).
+CHECK_ROWS, CHECK_HORIZON = 5, 4
+
+_TERM_KEYS = ("type", "series", "chain", "lag", "start")
+_TYPES = ("const", "trend", "series")
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What a library's fitted object gives an export, read by its adapter.
+
+    Attributes
+    ----------
+    library
+        The library's name, for messages and ``fit.library`` (``statsmodels``).
+    version
+        Its installed version, or None when unknown.
+    estimator
+        ``fit.estimator``, such as ``statsmodels.OLS``.
+    columns
+        The names of the fitted design's columns, in coefficient order.
+    estimates
+        The coefficients, one per column.
+    exog
+        The fitted design, one row per observation and one column per term.
+    endog
+        The target as it was fitted, one value per row.
+    fitted
+        The library's fitted values on the mean scale (g⁻¹ of the linear
+        predictor), one per row.
+    fitted_name
+        What the library calls them, for messages (``fittedvalues``).
+    link
+        ``identity``, ``logit`` or ``log``.
+    uncertainty
+        ``spec.uncertainty``, or None.
+    target
+        The library's name for the target column, or None when it has no
+        single one.
+    rows
+        The fit's row labels (a frame's index), or None.
+    statistics
+        Numbers for the top of ``fit`` (``r2``, ``aic``).
+    params
+        ``fit.params``, or None.
+    """
+
+    library: str
+    version: str | None
+    estimator: str
+    columns: tuple[str, ...]
+    estimates: np.ndarray
+    exog: np.ndarray
+    endog: np.ndarray
+    fitted: np.ndarray
+    fitted_name: str
+    link: str
+    uncertainty: dict | None
+    target: Any
+    rows: Any = None
+    statistics: dict = field(default_factory=dict)
+    params: dict | None = None
+
+
+# --- terms and target -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Column:
+    """One column of the fitted design as a term: its name, type, series, chain, lag, start."""
+
+    name: str
+    type: str
+    series: str | None = None
+    chain: Chain = field(default_factory=Chain)
+    lag: int = 0
+    start: str | None = None
+
+    @property
+    def need(self) -> int:
+        """The levels before a period that the column's value there reads."""
+        return self.chain.consumed + self.lag
+
+    def described(self) -> str:
+        if self.type == "const":
+            return "the constant"
+        if self.type == "trend":
+            return "a trend" + (f" from {self.start}" if self.start else "")
+        return f"series {self.series!r}, chain {str(self.chain)!r}, lag {self.lag}"
+
+    def entry(self, estimate: float) -> dict[str, Any]:
+        """The term as ``spec.terms`` holds it, defaults left out (design §7.1)."""
+        out: dict[str, Any] = {"name": self.name, "type": self.type}
+        if self.type == "series":
+            out["series"] = self.series
+            if self.chain:
+                out["chain"] = [dict(o) for o in self.chain]
+            if self.lag:
+                out["lag"] = self.lag
+        elif self.type == "trend":
+            out["start"] = self.start
+        out["estimate"] = float(estimate)
+        return out
+
+
+@dataclass(frozen=True)
+class Target:
+    """The target's series and chain."""
+
+    series: str
+    chain: Chain = field(default_factory=Chain)
+
+    def entry(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"series": self.series}
+        if self.chain:
+            out["chain"] = [dict(o) for o in self.chain]
+        return out
+
+
+def _prefixed(err: ValidationError, pointer: str) -> list[tuple[str, str]]:
+    return [(pointer + p, m) for p, m in err.problems]
+
+
+def _chain(value: Any, pointer: str) -> Chain:
+    """A chain given as a `Chain`, text, objects, or a list of text forms and objects."""
+    if isinstance(value, Chain):
+        return value
+    try:
+        if isinstance(value, str):
+            return parse_chain(value)
+        if isinstance(value, Mapping | Operation) or not isinstance(value, Sequence):
+            raise ValidationError(
+                [("", "a chain is text (such as 'log, diff(lag=1)') or a list of operations")]
+            )
+        ops: list[Any] = []
+        problems: list[tuple[str, str]] = []
+        for i, item in enumerate(value):
+            if isinstance(item, str):
+                try:
+                    ops.extend(parse_chain(item))
+                except ValidationError as err:
+                    problems += _prefixed(err, f"/{i}")
+            else:
+                ops.append(item)
+        if problems:
+            raise ValidationError(problems)
+        return Chain(ops)
+    except ValidationError as err:
+        raise ValidationError(_prefixed(err, pointer)) from None
+
+
+def _column(name: str, given: Any, pointer: str) -> Column:
+    if isinstance(given, str):
+        if not given:
+            raise ValidationError([(pointer, f"column {name!r} is mapped to an empty series name")])
+        return Column(name, "series", series=given)
+    if not isinstance(given, Mapping):
+        raise TypeError(
+            f"terms maps column {name!r} to a series name or a mapping with 'series', "
+            f"'chain' and 'lag' (or 'type'), not a {type(given).__name__}"
+        )
+    problems = [
+        (f"{pointer}/{key}", f"is not a key of a term mapping, whose keys are {list(_TERM_KEYS)}")
+        for key in given
+        if key not in _TERM_KEYS
+    ]
+    kind = given.get("type", "series")
+    if kind not in _TYPES:
+        problems.append((f"{pointer}/type", f"is {kind!r}, not one of {list(_TYPES)}"))
+    if problems:
+        raise ValidationError(problems)
+    others = sorted(set(given) - {"type"})
+    if kind == "const":
+        if others:
+            raise ValidationError(
+                [(f"{pointer}/{others[0]}", "the constant has no series, chain, lag or start")]
+            )
+        return Column(name, "const")
+    if kind == "trend":
+        extra = [k for k in others if k != "start"]
+        if extra:
+            raise ValidationError(
+                [(f"{pointer}/{extra[0]}", "a trend has a start period only (or none)")]
+            )
+        start = given.get("start")
+        if start is not None and not isinstance(start, str):
+            raise ValidationError([(f"{pointer}/start", "is a period, such as '2012Q1'")])
+        return Column(name, "trend", start=start)
+    if "start" in given:
+        raise ValidationError([(f"{pointer}/start", "a series term has no start")])
+    series = given.get("series")
+    if not isinstance(series, str) or not series:
+        raise ValidationError(
+            [(f"{pointer}/series", f"column {name!r} is a series term: name its series")]
+        )
+    chain = _chain(given.get("chain", ()), f"{pointer}/chain")
+    lag = given.get("lag", 0)
+    if isinstance(lag, bool) or not isinstance(lag, int | np.integer) or lag < 0:
+        raise ValidationError([(f"{pointer}/lag", f"is an integer of 0 or more, not {lag!r}")])
+    return Column(name, "series", series=series, chain=chain, lag=int(lag))
+
+
+def columns(terms: Any, fitted: Fitted) -> list[Column]:
+    """Each column of the fitted design as a term, `terms` mapping some of them.
+
+    A column `terms` leaves out is the constant when every fitted value of it
+    is 1, and otherwise a series of its own name, with no chain and no lag.
+
+    Raises
+    ------
+    TypeError
+        `terms` is not a mapping, or maps a column to something other than
+        a series name or a mapping.
+    ValidationError
+        A column the fitted design does not have, or a mapping that is not
+        a term, at ``/spec/terms/<j>``.
+    """
+    if terms is None:
+        terms = {}
+    if not isinstance(terms, Mapping):
+        raise TypeError(
+            f"terms maps the fitted design's columns to terms, not a {type(terms).__name__}"
+        )
+    listed = ", ".join(repr(c) for c in fitted.columns)
+    unknown = [c for c in terms if c not in fitted.columns]
+    if unknown:
+        raise ValidationError(
+            [
+                ("", f"terms names column {c!r}, which the fitted design does not have: {listed}")
+                for c in unknown
+            ]
+        )
+    out: list[Column] = []
+    problems: list[tuple[str, str]] = []
+    for j, name in enumerate(fitted.columns):
+        pointer = f"/spec/terms/{j}"
+        if name not in terms:
+            ones = bool(np.all(fitted.exog[:, j] == 1.0))
+            out.append(Column(name, "const") if ones else Column(name, "series", series=name))
+            continue
+        try:
+            out.append(_column(name, terms[name], pointer))
+        except ValidationError as err:
+            problems += err.problems
+    if problems:
+        raise ValidationError(problems)
+    return out
+
+
+def target_of(target: Any, fitted: Fitted) -> Target:
+    """The target `target` names (a series name or ``{"series", "chain"}``), else the library's.
+
+    Raises
+    ------
+    TypeError
+        `target` is neither a string nor a mapping.
+    ValidationError
+        At ``/spec/target``: no target given where the library names no
+        single column, or a mapping that is not a target.
+    """
+    if target is None:
+        if not isinstance(fitted.target, str) or not fitted.target:
+            raise ValidationError(
+                [
+                    (
+                        "/spec/target",
+                        f"{fitted.library} names no single target column "
+                        f"({fitted.target!r}): name it with target=",
+                    )
+                ]
+            )
+        return Target(fitted.target)
+    if isinstance(target, str):
+        if not target:
+            raise ValidationError([("/spec/target/series", "the target's name is empty")])
+        return Target(target)
+    if not isinstance(target, Mapping):
+        raise TypeError(
+            "target is a series name or a mapping with 'series' and 'chain', "
+            f"not a {type(target).__name__}"
+        )
+    problems = [
+        (f"/spec/target/{k}", "is not a key of a target, whose keys are ['series', 'chain']")
+        for k in target
+        if k not in ("series", "chain")
+    ]
+    series = target.get("series")
+    if not isinstance(series, str) or not series:
+        problems.append(("/spec/target/series", "the target names its series"))
+    if problems:
+        raise ValidationError(problems)
+    return Target(series, _chain(target.get("chain", ()), "/spec/target/chain"))
+
+
+# --- data -------------------------------------------------------------------------------------
+
+
+def _frequency(index: Any) -> str | None:
+    """``M``, ``Q`` or ``Y`` when `index` holds periods (a PeriodIndex or their text), else None.
+
+    Raises
+    ------
+    InputError
+        A PeriodIndex of another frequency.
+    """
+    if index is None or len(index) == 0:
+        return None
+    periodic = type(index).__name__ == "PeriodIndex"
+    if not periodic and not all(isinstance(label, str) for label in index):
+        return None
+    texts = [_inputs._text(label) for label in index]
+    for frequency in ("Q", "M", "Y"):
+        if all(_periods.ordinal(t, frequency) is not None for t in texts):
+            return frequency
+    if periodic:
+        raise InputError(
+            f"data is indexed by periods of frequency {getattr(index, 'freqstr', '?')!r}; a "
+            "time-series model's are monthly, quarterly or yearly (M, Q or Y)",
+            period=texts[0],
+        )
+    return None
+
+
+@dataclass
+class _Data:
+    """The raw data an export reads: its columns, rows and, indexed by period, its periods."""
+
+    columns: dict[str, np.ndarray]
+    n: int
+    index: Any
+    frequency: str | None
+    labels: list[str] | None
+    first: int | None
+
+    def where(self, i: int) -> str:
+        return self.labels[i] if self.labels is not None else f"row {i}"
+
+
+def _read(data: Any, names: Sequence[str], target: str) -> _Data:
+    frame = _inputs.is_frame(data)
+    if not frame and not isinstance(data, Mapping):
+        raise TypeError(
+            "data is the raw frame the design was built from (a pandas DataFrame, indexed by "
+            f"period for a time-series model) or a mapping of columns, not a {type(data).__name__}"
+        )
+    present = data.columns if frame else data
+    wanted = [*names, target] if target in present else list(names)
+    found, n, index = _inputs.columns(data, wanted)
+    frequency = _frequency(index) if frame else None
+    labels = first = None
+    if frequency is not None:
+        start = _periods.ordinal(_inputs._text(index[0]), frequency)
+        labels = _inputs._frame_periods(index, frequency, start, "data")
+        first = start
+    return _Data(found, n, index, frequency, labels, first)
+
+
+def _positions(fitted: Fitted, data: _Data) -> np.ndarray:
+    """The row of `data` each row of the fitted design came from, in the design's order.
+
+    By the fit's row labels when it has them: periods with a time layer, a
+    frame's index labels without one. Otherwise by position: with a time
+    layer the fit is data's last periods, without one data has its rows.
+    """
+    nobs = fitted.exog.shape[0]
+    rows = None if fitted.rows is None else list(fitted.rows)
+    if data.frequency is not None:
+        if rows is not None:
+            texts = [_inputs._text(r) for r in rows]
+            ordinals = [_periods.ordinal(t, data.frequency) for t in texts]
+            if all(o is not None for o in ordinals):
+                pos = np.array(ordinals, dtype=np.int64) - data.first
+                outside = np.flatnonzero((pos < 0) | (pos >= data.n))
+                if outside.size:
+                    t = texts[int(outside[0])]
+                    raise InputError(
+                        f"data has no period {t}, which the fit used: data runs from "
+                        f"{data.labels[0]} to {data.labels[-1]}",
+                        period=t,
+                    )
+                return pos
+        if data.n < nobs:
+            raise InputError(
+                f"data has {data.n} periods and the fit {nobs} rows: give the periods it was "
+                "fitted on and the levels before them that its chains and lags read"
+            )
+        return np.arange(data.n - nobs, data.n)
+    if rows is not None and data.index is not None:
+        where: dict[Any, int] = {}
+        for i, label in enumerate(data.index):
+            where.setdefault(label, i)
+        missing = [r for r in rows if r not in where]
+        if missing:
+            raise InputError(
+                f"the fit used the row labelled {missing[0]!r}, which data's index does not "
+                "have: give the frame the model was fitted on"
+            )
+        return np.array([where[r] for r in rows], dtype=np.int64)
+    if data.n != nobs:
+        raise InputError(
+            f"data has {data.n} rows and the fit {nobs}: give the rows it was fitted on, in "
+            "order, or the frame it was fitted on"
+        )
+    return np.arange(nobs)
+
+
+def _first_differing(ours: np.ndarray, theirs: np.ndarray) -> int | None:
+    """The first position where `ours` and `theirs` differ by more than `PARITY`, or None."""
+    with np.errstate(invalid="ignore"):
+        close = np.abs(ours - theirs) <= PARITY * np.maximum(1.0, np.abs(theirs))
+    bad = np.flatnonzero(~close)
+    return int(bad[0]) if bad.size else None
+
+
+def _through(chain: Chain, levels: np.ndarray, data: _Data, pos: np.ndarray, *, lag: int,
+             series: str) -> np.ndarray | None:  # fmt: skip
+    """`levels` through `chain` and `lag` at each row of `pos`, or None when data starts too late.
+
+    With a time layer the chain reads the levels before each row; without one
+    it is stateless and reads each row alone.
+    """
+    if data.frequency is None:
+        return chain.forward(levels[pos], lag=lag, series=series)
+    first, last = int(pos.min()), int(pos.max())
+    start = first - chain.consumed - lag
+    if start < 0:
+        return None
+    out = chain.forward(
+        levels[start : last + 1], lag=lag, series=series, periods=data.labels[start : last + 1]
+    )
+    return out[pos - first]
+
+
+def _rebuilt(cols: list[Column], fitted: Fitted, data: _Data, pos: np.ndarray) -> np.ndarray:
+    """The fitted design rebuilt from `data`, each column compared with the library's."""
+    x = np.empty(fitted.exog.shape)
+    first = int(pos.min())
+    for j, c in enumerate(cols):
+        pointer = f"/spec/terms/{j}"
+        if c.type == "const":
+            x[:, j] = 1.0
+        elif c.type == "trend":
+            start = _periods.ordinal(c.start, data.frequency)
+            x[:, j] = (data.first + pos - start + 1).astype(np.float64)
+        else:
+            values = _through(
+                c.chain, data.columns[c.series], data, pos, lag=c.lag, series=c.series
+            )
+            if values is None:
+                raise ValidationError(
+                    [
+                        (
+                            pointer,
+                            f"column {c.name!r} ({c.described()}) reads {c.need} levels of "
+                            f"{c.series!r} before {data.labels[first]}, and data starts at "
+                            f"{data.labels[0]}: give data from {c.need} periods before the "
+                            "sample, or map the column to the chain and lag it was made from",
+                        )
+                    ]
+                )
+            x[:, j] = values
+        k = _first_differing(x[:, j], fitted.exog[:, j])
+        if k is not None:
+            raise ValidationError(
+                [
+                    (
+                        pointer,
+                        f"column {c.name!r}, rebuilt from data as {c.described()}, is "
+                        f"{float(x[k, j])!r} at {data.where(int(pos[k]))}, where the fitted "
+                        f"design has {float(fitted.exog[k, j])!r}: terms maps each column to "
+                        "the series, chain and lag it was made from",
+                    )
+                ]
+            )
+    return x
+
+
+def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) -> None:
+    """The target's column, through its chain, is what the library fitted (when data has it)."""
+    levels = data.columns.get(goal.series)
+    if levels is None:
+        return
+    y = _through(goal.chain, levels, data, pos, lag=0, series=goal.series)
+    through = f" through {str(goal.chain)!r}" if goal.chain else ""
+    if y is None:
+        raise ValidationError(
+            [
+                (
+                    "/spec/target",
+                    f"the target {goal.series!r}{through} reads {goal.chain.consumed} levels "
+                    f"before {data.labels[int(pos.min())]}, and data starts at {data.labels[0]}",
+                )
+            ]
+        )
+    k = _first_differing(y, fitted.endog)
+    if k is not None:
+        raise ValidationError(
+            [
+                (
+                    "/spec/target",
+                    f"the target {goal.series!r}{through} is {float(y[k])!r} at "
+                    f"{data.where(int(pos[k]))}, where {fitted.library} fitted "
+                    f"{float(fitted.endog[k])!r}: the target is the column the model was "
+                    "fitted on, named by target= (with its chain, for a time-series model)",
+                )
+            ]
+        )
+
+
+def _link_scale(link: str, y: float) -> float:
+    with np.errstate(all="ignore"):
+        if link == "logit":
+            return float(np.log(y / (1.0 - y)))
+        if link == "log":
+            return float(np.log(y))
+    return float(y)
+
+
+def _refuse_history(cols: list[Column], goal: Target, data: Any) -> None:
+    """Without a time layer nothing reads an earlier row (design §5.3): refuse what would."""
+    how = (
+        "pass data, the raw frame indexed by period"
+        if data is None
+        else "index data by period (a PeriodIndex)"
+    )
+    problems = []
+    for j, c in enumerate(cols):
+        if c.type == "trend":
+            problems.append(
+                (
+                    f"/spec/terms/{j}",
+                    f"column {c.name!r} is a trend, which counts periods: {how}, which gives "
+                    "the model a time layer",
+                )
+            )
+        elif c.type == "series" and c.need:
+            problems.append(
+                (
+                    f"/spec/terms/{j}",
+                    f"column {c.name!r} ({c.described()}) reads earlier values of "
+                    f"{c.series!r}: {how}, which gives the model a time layer",
+                )
+            )
+    if goal.chain:
+        problems.append(
+            (
+                "/spec/target",
+                f"the target chain {str(goal.chain)!r} belongs to a time layer: {how}; "
+                "without one the target is the column the model was fitted on, such as "
+                "target='log_y' for a fit on log(y)",
+            )
+        )
+    if problems:
+        raise ValidationError(problems)
+
+
+def _version() -> str:
+    try:
+        return importlib.metadata.version("dazmodel")
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - a source tree
+        return "0+unknown"
+
+
+# --- export -----------------------------------------------------------------------------------
+
+
+def export(
+    fitted: Fitted, *, name: Any = None, target: Any = None, terms: Any = None, data: Any = None
+) -> Model:
+    """The model of design §10.1 from what an adapter read; see `from_statsmodels`."""
+    goal = target_of(target, fitted)
+    cols = columns(terms, fitted)
+    if name is None:
+        name = goal.series
+    drivers = list(dict.fromkeys(c.series for c in cols if c.type == "series"))
+    raw = None if data is None else _read(data, drivers, goal.series)
+    time = raw is not None and raw.frequency is not None
+    if not time:
+        _refuse_history(cols, goal, data)
+
+    nobs = fitted.exog.shape[0]
+    fit: dict[str, Any] = {
+        "estimator": fitted.estimator,
+        "library": fitted.library + (f" {fitted.version}" if fitted.version else ""),
+        "sample": {"n": nobs},
+        **fitted.statistics,
+    }
+    if fitted.params is not None:
+        fit["params"] = fitted.params
+    provenance = {"producer": f"dazmodel {_version()}"}
+
+    def spec_of(cols: list[Column], time_layer: dict | None = None) -> dict[str, Any]:
+        spec: dict[str, Any] = {
+            "kind": "linear",
+            "target": goal.entry(),
+            "terms": [c.entry(b) for c, b in zip(cols, fitted.estimates, strict=True)],
+        }
+        if fitted.link != "identity":
+            spec["link"] = fitted.link
+        spec["uncertainty"] = fitted.uncertainty
+        if time_layer is not None:
+            spec["time"] = time_layer
+        return spec
+
+    if raw is None:
+        return Model(name, spec_of(cols), fit=fit, provenance=provenance)
+
+    pos = _positions(fitted, raw)
+    first, last = int(pos.min()), int(pos.max())
+    if time:
+        cols = [_with_start(c, j, fitted, raw, pos) for j, c in enumerate(cols)]
+    x = _rebuilt(cols, fitted, raw, pos)
+    _check_target(goal, fitted, raw, pos)
+    mean = _inverse_link(fitted.link, x @ fitted.estimates)
+    k = _first_differing(mean, fitted.fitted)
+    if k is not None:
+        raise ValidationError(
+            [
+                (
+                    "/spec/terms",
+                    f"the fitted values rebuilt from data are {float(mean[k])!r} at "
+                    f"{raw.where(int(pos[k]))}, where {fitted.library}'s {fitted.fitted_name} "
+                    f"are {float(fitted.fitted[k])!r}",
+                )
+            ]
+        )
+
+    need = {s: max(c.need for c in cols if c.series == s) for s in drivers}
+    inputs: dict[str, Any] = {}
+    for s in drivers:
+        seen = raw.columns[s][first - need[s] : last + 1] if time else raw.columns[s][pos]
+        inputs[s] = {"range": [float(np.min(seen)), float(np.max(seen))]}
+
+    if not time:
+        model = Model(name, spec_of(cols), inputs=inputs, fit=fit, provenance=provenance)
+        rows = pos[:CHECK_ROWS]
+        check_input = {s: raw.columns[s][rows].tolist() for s in drivers}
+        means = model.predict(check_input, levels=()).mean
+        check = {"input": check_input, "mean": means.tolist()}
+        return Model(
+            name, spec_of(cols), inputs=inputs, fit=fit, provenance=provenance, checks=[check]
+        )
+
+    frequency = raw.frequency
+    origin = raw.labels[last]
+    at = int(np.argmax(pos))
+    eta = fitted.exog @ fitted.estimates
+    gap = _link_scale(fitted.link, float(fitted.endog[at])) - float(eta[at])
+    if not math.isfinite(gap):
+        raise ValidationError(
+            [
+                (
+                    "/state/gap",
+                    f"the gap at the origin {origin} is the observed target minus the fitted "
+                    f"value on the {fitted.link} link's scale, and the observed "
+                    f"{goal.series!r} there is {float(fitted.endog[at])!r}, which has none",
+                )
+            ]
+        )
+    correction = _corrections.assigned(goal.chain) or "none"
+    time_layer: dict[str, Any] = {
+        "frequency": frequency,
+        "anchoring": dict(ANCHORING),
+        "correction": correction,
+    }
+    kind = _corrections.smearing_kind(goal.chain)
+    if kind is not None:
+        residuals = fitted.endog - eta  # the fit's model-scale residuals
+        time_layer["smearing"] = (
+            {"factor": float(np.mean(np.exp(residuals)))}
+            if kind == "factor"
+            else {"residuals": residuals.tolist()}
+        )
+    if correction == "simulation":
+        time_layer["draws"], time_layer["seed"] = DRAWS, SEED
+    anchor = {s: raw.columns[s][last - n + 1 : last + 1].tolist() for s, n in need.items() if n}
+    if goal.chain.consumed:
+        if goal.series not in raw.columns:
+            raise InputError(
+                f"the data has no column {goal.series!r}, the target, whose last "
+                f"{goal.chain.consumed} levels up to the origin {origin} its chain "
+                f"{str(goal.chain)!r} reads",
+                series=goal.series,
+            )
+        anchor[goal.series] = raw.columns[goal.series][
+            last - goal.chain.consumed + 1 : last + 1
+        ].tolist()
+    state = {"origin": origin, "gap": gap, "anchor": anchor}
+    fit["sample"] = {"start": raw.labels[first], "end": origin, "n": nobs}
+    spec = spec_of(cols, time_layer)
+    model = Model(name, spec, state, inputs=inputs, fit=fit, provenance=provenance)
+    scenario = {s: [float(raw.columns[s][last])] * CHECK_HORIZON for s in drivers}
+    means = model.predict({"check": scenario}, levels=()).mean
+    check = {"input": scenario, "mean": means.tolist(), "origin": origin}
+    return Model(name, spec, state, inputs=inputs, fit=fit, provenance=provenance, checks=[check])
+
+
+def _with_start(c: Column, j: int, fitted: Fitted, data: _Data, pos: np.ndarray) -> Column:
+    """A trend with its start: given, or the period where the fitted column counts 1."""
+    if c.type != "trend":
+        return c
+    pointer = f"/spec/terms/{j}"
+    if c.start is not None:
+        if _periods.ordinal(c.start, data.frequency) is None:
+            raise ValidationError(
+                [
+                    (
+                        f"{pointer}/start",
+                        f"is {c.start!r}, not a period of frequency {data.frequency!r} "
+                        f"(such as {_periods.EXAMPLES[data.frequency]})",
+                    )
+                ]
+            )
+        return c
+    k = int(np.argmin(pos))
+    value = float(fitted.exog[k, j])
+    if not value.is_integer():
+        raise ValidationError(
+            [
+                (
+                    pointer,
+                    f"column {c.name!r} is mapped to a trend, which counts periods, but its "
+                    f"fitted value at {data.labels[int(pos[k])]} is {value!r}",
+                )
+            ]
+        )
+    start = data.first + int(pos[k]) - int(value) + 1
+    return Column(c.name, "trend", start=_periods.label(start, data.frequency))
