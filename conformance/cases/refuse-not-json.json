@@ -1,0 +1,18 @@
+{
+ "case": "refuse-not-json",
+ "description": "text that is not JSON",
+ "file": "files/refuse-not-json.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   ""
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

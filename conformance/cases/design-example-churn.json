@@ -1,0 +1,45 @@
+{
+ "case": "design-example-churn",
+ "description": "design §11's churn, a logistic regression without uncertainty, by its name",
+ "file": "files/design-example.json",
+ "model": "churn",
+ "predict": {
+  "data": {
+   "tenure": [
+    3.0,
+    12.0,
+    24.0,
+    60.0
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "default_rate",
+    "sha256:28a8672dbc62a2a0d05b178a03828643b647f52f3ec1e677071c70e65ca20bff"
+   ],
+   [
+    "churn",
+    "sha256:a93c5d9a51dd8e338d94b84f02205263454d796671c277149c67657624dc1d04"
+   ]
+  ],
+  "prediction": {
+   "mean": [
+    0.22758467924863704,
+    0.1782864981307029,
+    0.1260879568292025,
+    0.040699053571466484
+   ],
+   "levels": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scikit-learn": "1.10.0"
+ }
+}

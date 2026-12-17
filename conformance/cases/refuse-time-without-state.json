@@ -1,0 +1,18 @@
+{
+ "case": "refuse-time-without-state",
+ "description": "a time-series model without a state",
+ "file": "files/refuse-time-without-state.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/state"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

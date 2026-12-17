@@ -1,0 +1,48 @@
+{
+ "case": "ts-missing-driver",
+ "description": "a scenario without a driver's column is refused, naming the series",
+ "file": "files/ts-diff.json",
+ "predict": {
+  "data": {
+   "base": {
+    "unemployment": [
+     4.2,
+     4.4,
+     4.5,
+     4.5,
+     4.4
+    ],
+    "hpi": [
+     186.0,
+     187.1,
+     188.0,
+     189.4,
+     190.2
+    ]
+   },
+   "adverse": {
+    "unemployment": [
+     5.0
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ]
+  ],
+  "error": "InputError",
+  "series": "hpi",
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-wrong-correction",
+ "description": "a correction other than the one its target chain takes",
+ "file": "files/refuse-wrong-correction.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/time/correction"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

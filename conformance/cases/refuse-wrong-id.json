@@ -1,0 +1,18 @@
+{
+ "case": "refuse-wrong-id",
+ "description": "an id that is not the hash of its spec",
+ "file": "files/refuse-wrong-id.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/id"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

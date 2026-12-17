@@ -1,0 +1,18 @@
+{
+ "case": "refuse-duplicate-name",
+ "description": "two models of one name",
+ "file": "files/refuse-duplicate-name.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/1/name"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

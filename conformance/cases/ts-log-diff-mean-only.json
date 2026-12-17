@@ -1,0 +1,100 @@
+{
+ "case": "ts-log-diff-mean-only",
+ "description": "levels [] gives the mean alone, which no level changes",
+ "file": "files/ts-log-diff.json",
+ "predict": {
+  "data": {
+   "base": {
+    "unemployment": [
+     4.2,
+     4.4,
+     4.5,
+     4.5,
+     4.4
+    ],
+    "hpi": [
+     186.0,
+     187.1,
+     188.0,
+     189.4,
+     190.2
+    ]
+   },
+   "adverse": {
+    "unemployment": [
+     4.9,
+     5.8,
+     6.9,
+     7.6,
+     8.0
+    ],
+    "hpi": [
+     183.0,
+     179.0,
+     174.5,
+     171.0,
+     169.8
+    ]
+   }
+  },
+  "levels": []
+ },
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:644d93a14bdcc7bdd7963e898cfc5bffec4cf11a8fa0606099c0e6f24374968e"
+   ]
+  ],
+  "prediction": {
+   "mean": [
+    0.03257034443142856,
+    0.03448178158441565,
+    0.036416337388095237,
+    0.038432382591895145,
+    0.04046670926238653,
+    0.03328544899970781,
+    0.036012698480504104,
+    0.039504458458510285,
+    0.04340397759802516,
+    0.04786790235654401
+   ],
+   "levels": [],
+   "origin": "2025Q4",
+   "scenario": [
+    "base",
+    "base",
+    "base",
+    "base",
+    "base",
+    "adverse",
+    "adverse",
+    "adverse",
+    "adverse",
+    "adverse"
+   ],
+   "period": [
+    "2026Q1",
+    "2026Q2",
+    "2026Q3",
+    "2026Q4",
+    "2027Q1",
+    "2026Q1",
+    "2026Q2",
+    "2026Q3",
+    "2026Q4",
+    "2027Q1"
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "dazflow": "0.1.0",
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "scipy": "1.18.1"
+ }
+}

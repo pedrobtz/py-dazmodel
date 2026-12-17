@@ -1,0 +1,61 @@
+{
+ "case": "xs-ols-t-mean-only",
+ "description": "OLS, nonrobust covariance, t intervals: log, logit and boxcox term chains; levels []",
+ "file": "files/xs-ols-t.json",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0
+   ],
+   "share": [
+    0.2,
+    0.45,
+    0.7,
+    0.05
+   ],
+   "size": [
+    3.0,
+    10.0,
+    0.5,
+    25.0
+   ]
+  },
+  "levels": []
+ },
+ "expect": {
+  "models": [
+   [
+    "xs-ols-t",
+    "sha256:9f33bf7c5f4fd40ba5bdfe273d3264fbb43e950fb4a01f2a025ed5031ce4414f"
+   ]
+  ],
+  "prediction": {
+   "mean": [
+    -0.8178242424166675,
+    -0.11369825596395766,
+    -0.6348490497224191,
+    -1.4917098336521275
+   ],
+   "levels": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "scipy": "1.18.1",
+  "statsmodels": "0.15.0"
+ }
+}

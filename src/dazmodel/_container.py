@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _corrections, _json, _periods, _predict, _schema
+from dazmodel import _corrections, _equation, _json, _periods, _predict, _schema
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
 from dazmodel._limits import CHECK, MAX_MODELS, SYMMETRY
@@ -613,6 +613,52 @@ class Model:
     @property
     def checks(self) -> tuple | None:
         return self._annotations.get("checks")
+
+    @property
+    def coefficients(self) -> Mapping[str, float]:
+        """Each term's estimate by the term's name, in ``spec.terms`` order (design §9).
+
+        A read-only mapping of floats, on the scale of the inputs the caller
+        passes (design §5.3): ``m.coefficients["d_unemp"]``.
+        """
+        return MappingProxyType({t["name"]: float(t["estimate"]) for t in self._spec["terms"]})
+
+    def equation(self, *, latex: bool = False) -> str:
+        """The model's linear predictor written as an equation (design §8.2, §9).
+
+        The target on the model's scale (through its chain, or the link of its
+        mean) equals the sum of each estimate times its term, in ``spec``
+        order. The error, the anchoring and the correction back to the
+        target's levels are not written: the file holds them.
+
+        Parameters
+        ----------
+        latex
+            False for text, whose numbers are the file's in shortest
+            round-trip form and whose operations are written as functions
+            named and parametrised as their text form (design §6), each
+            series read at ``[t]`` or ``[t-<lag>]`` with a time layer. True
+            for the same equation in LaTeX math, without delimiters.
+
+        Returns
+        -------
+        str
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> m = dm.Model("churn", {"kind": "linear", "target": {"series": "churned"},
+        ...                        "link": "logit",
+        ...                        "terms": [{"name": "const", "type": "const", "estimate": -1.12},
+        ...                                  {"name": "tenure", "type": "series",
+        ...                                   "series": "tenure", "estimate": -0.034}],
+        ...                        "uncertainty": None})
+        >>> m.equation()
+        'logit(E[churned]) = -1.12 - 0.034*tenure'
+        >>> m.equation(latex=True)
+        '\\\\operatorname{logit}(\\\\mathrm{E}[\\\\text{churned}]) = -1.12 - 0.034\\\\,\\\\text{tenure}'
+        """
+        return _equation.equation(self._spec, latex=latex)
 
     def predict(
         self, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"

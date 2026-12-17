@@ -1,0 +1,18 @@
+{
+ "case": "refuse-unknown-key-term",
+ "description": "an unknown key in spec/terms/1 needs a newer dazmodel",
+ "file": "files/refuse-unknown-key-term.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/terms/1/reversion"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

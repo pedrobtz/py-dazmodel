@@ -1,0 +1,128 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "m",
+   "id": "sha256:9c110556a4d7387e8e4aa2be92395f1e4bed4446178408268f6eb11625618c1c",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "rate",
+     "chain": [
+      {
+       "op": "boxcox",
+       "lmbda": 0.5
+      }
+     ]
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.02
+     },
+     {
+      "name": "d_unemp",
+      "type": "series",
+      "series": "unemployment",
+      "chain": [
+       {
+        "op": "diff",
+        "lag": 1
+       }
+      ],
+      "estimate": 0.031
+     },
+     {
+      "name": "hpi_g4_l2",
+      "type": "series",
+      "series": "hpi",
+      "chain": [
+       {
+        "op": "growth",
+        "lag": 4
+       }
+      ],
+      "lag": 2,
+      "estimate": -0.42
+     },
+     {
+      "name": "trend",
+      "type": "trend",
+      "start": "2020Q1",
+      "estimate": 0.0015
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        4e-05,
+        -1e-06,
+        2e-06,
+        -1e-07
+       ],
+       [
+        -1e-06,
+        6e-05,
+        -3e-06,
+        0.0
+       ],
+       [
+        2e-06,
+        -3e-06,
+        0.011,
+        1e-08
+       ],
+       [
+        -1e-07,
+        0.0,
+        1e-08,
+        4e-09
+       ]
+      ]
+     },
+     "residual_sd": 0.004,
+     "dist": "normal"
+    },
+    "time": {
+     "frequency": "Q",
+     "anchoring": {
+      "rule": "carry"
+     },
+     "correction": "smearing",
+     "smearing": {
+      "residuals": [
+       -0.004,
+       0.002,
+       0.003,
+       -0.001,
+       0.0005
+      ]
+     }
+    }
+   },
+   "state": {
+    "origin": "2025Q4",
+    "gap": 0.0015,
+    "anchor": {
+     "rate": [
+      0.031
+     ],
+     "unemployment": [
+      4.1
+     ],
+     "hpi": [
+      179.0,
+      181.2,
+      182.0,
+      183.5,
+      184.1,
+      184.9
+     ]
+    }
+   }
+  }
+ ]
+}

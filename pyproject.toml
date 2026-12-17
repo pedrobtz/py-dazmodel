@@ -28,6 +28,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.scripts]
+dazmodel = "dazmodel._cli:main"
+
 [project.urls]
 Homepage = "https://github.com/pedrobtz/py-dazmodel"
 Issues = "https://github.com/pedrobtz/py-dazmodel/issues"

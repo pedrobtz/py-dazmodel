@@ -1044,6 +1044,59 @@ table), `dazmodel validate models.json` and
 `dazmodel predict models.json scenarios.csv [--model NAME]`, where the
 CSV is long, with a `scenario` column for time-series models.
 
+- Settled 2026-12-17 (Stage 9), the coefficients and the equation:
+  - **`Model.coefficients`** is a read-only mapping of each term's name
+    to its estimate as a float, in term order.
+  - **`Model.equation(*, latex=False)`** returns the equation as one
+    line of text. Each operation is a function of its argument, with its
+    parameters, as §6's text form names them:
+    `diff(logit(default_rate), lag=1)`. With a time layer the target and
+    every series term carry their period, `[t]` or `[t-2]`, and a trend
+    is `trend(start=2020Q1)[t]`. A logit or log link puts the link on
+    the left, `logit(E[churned])`. Terms are joined with ` + ` and
+    ` - `. Products are `estimate*term`. Numbers are in shortest
+    round-trip form, so the text reads back to the file's estimates bit
+    for bit. §11's models read
+    `diff(logit(default_rate), lag=1)[t] = 0.0021 + 0.231*diff(unemployment, lag=1)[t] - 1.874*growth(hpi, lag=4)[t-2]`
+    and `logit(E[churned]) = -1.12 - 0.034*tenure`.
+  - **`latex=True`** gives the same equation in LaTeX: `\Delta` and
+    `\Delta_{k}` for the differences, `\Delta_{k} \log` for `logdiff`,
+    and `\log`, `\operatorname{logit}`, `\operatorname{growth}_{k}` and
+    `\operatorname{boxcox}_{\lambda}` for the others. Names go in
+    `\text{}`, with LaTeX's special characters escaped. Periods are
+    subscripts (`_{t-2}`), products are `\,` and exponents are
+    `\times 10^{n}`.
+- Settled 2026-12-17 (Stage 9), the command line. It is `dazmodel`, a
+  console script and `python -m dazmodel`, with `--version`.
+  - **Output and exit codes.** Each command writes its result on stdout
+    and exits with 0. A `DazmodelError`, a file that cannot be opened,
+    or a CSV it refuses (below) writes `dazmodel: error: <message>` on
+    stderr and exits with 1; the message is the library's own. A usage
+    error exits with 2, as argparse does.
+  - **`show FILE`** prints the number of models and the selected one,
+    then `ModelSet.table()` aligned in columns. Ids are cut to 19
+    characters, terms are counted and numbers are printed with `.6g`.
+    Last, each model's full id and its equation.
+  - **`validate FILE`** prints `FILE: valid, N models (names)`.
+  - **`predict FILE CSV [--model NAME]`** scores the default model, or
+    the one `--model` names (a name, position or id prefix, as
+    `ms[key]` takes it). Its output equals `Prediction.frame()` written
+    by pandas' `to_csv(index=False)`, character for character: numbers
+    in shortest round-trip form, with `\n` line endings.
+  - **The CSV** is UTF-8, a byte order mark allowed, with a header row.
+    A time-series model needs a `scenario` column. Its rows are each
+    scenario's periods after the origin, in order, and scenarios come in
+    their first appearance's order. An optional `period` column is
+    checked against those periods. The series the model reads must hold
+    decimal numbers; other columns are not looked at. A CSV with no
+    header, two columns of one name, a row of the wrong length, a value
+    that is not a number or bytes that are not UTF-8 is refused, naming
+    its line and column. `--levels` and `--history` are not offered,
+    because §9 does not name them: the default levels are used and the
+    anchor is the history.
+  - **No pandas.** The command line uses the `csv` module and
+    `ModelSet.table()`, so it works with NumPy alone.
+
 ## 10. Producers
 
 ### 10.1 Adapters
@@ -1339,6 +1392,57 @@ Figures are illustrative.
 - **Challenger sets:** an incumbent's frozen out-of-time scores equal
   `predict` with the actual driver values; every challenger's `changes`
   turn the incumbent's terms into its own.
+
+Settled 2026-12-17 (Stage 9), the conformance cases:
+
+- **Where they live.** The corpus is `conformance/` at the top of the
+  repository: `files/` holds the `dazmodel/1` files, `cases/` one JSON
+  object per case, and `README.md` describes the format. It ships in the
+  sdist but not in the wheel. The corpus is the format's contract for
+  other implementations, which take it from the repository; the wheel is
+  for scoring and needs none of it.
+- **The runner.** `python -m dazmodel.conformance [DIRECTORY]`, with
+  `conformance` in the current directory as the default, reads the
+  corpus. It prints each failing case and a count, and exits with 1 if
+  any case fails. `dazmodel.conformance.run(directory)` returns one
+  `Result` per case. The runner uses NumPy alone. The CI's `package` job
+  runs it from the installed wheel on the checkout's corpus.
+- **A case** names a file and optionally a model and a prediction. It
+  expects the models the file loads (names and ids in order), or the
+  error that refuses it, and then the prediction or its error. An error
+  is checked by its class. A `ValidationError` must report exactly the
+  JSON pointers listed, in any order. An `InputError` must report its
+  `series` and `period`.
+- **Tolerance.** Numbers agree when |got − expected| ≤ 1e-12 ·
+  |expected| + 1e-14. The absolute part covers values near 0, such as a
+  bound found by cancellation; on the corpus, `dazmodel`'s worst relative
+  difference is 1.7e-14. A `growth` case adds five Monte Carlo standard
+  errors. Each standard error is for the difference between two
+  estimates from independent draws, taken from 100 replications with
+  other seeds. A prediction's notes are not compared.
+- **Generation.** `tools/make_conformance.py` never imports `dazmodel`;
+  the test that reruns it blocks the import. It computes ids with its own
+  canonical form and checks them against §11's.
+  - Expected values come from statsmodels' `get_prediction`, on results
+    whose numbers are replaced with the file's, and from scikit-learn's
+    `predict`, `predict_proba` and `decision_function`.
+  - Time-series values come from `dazflow`'s `Design.future`,
+    `adjustment` and `back_transform`. Closed forms and quadrature use
+    `scipy.integrate.quad`, centred and spread by `dazflow`'s linear
+    rule. A `growth` case's paths are `dazflow`'s; NumPy's replications
+    give the same paths at the file's seed and supply the tolerance.
+  - `jsonschema` gives its verdict on every file. A file that loads is
+    valid. A refusal the schema states is invalid, and a refusal it
+    cannot state is valid.
+  - The cases stay within the limits found at Stage 5: S ≤ 1 for logit,
+    and Box-Cox edges at least 10 S from the centre.
+- **"Regenerating changes nothing."** Model files hold hand-written
+  numbers, so they are the same bytes everywhere; check means come from
+  the oracles. Rerunning the generator, on the locked versions and on
+  the lowest direct ones, gives the same files and cases. Strings and
+  structure are exact. Numbers agree to a relative 1e-13, for the
+  oracles' last bits. The recorded oracle versions are the only thing
+  allowed to change.
 
 ### 12.1 Oracles
 

@@ -1,0 +1,20 @@
+{
+ "case": "load-depth-limit",
+ "description": "nesting 64 deep loads",
+ "file": "files/load-depth-limit.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:19bd20d07a04467fe28ac6d785ef4afc9ff6b6300e2465ea09e8da9c18304883"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

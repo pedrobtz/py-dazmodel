@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 8): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 9): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -56,9 +56,11 @@ extraction citing it, and `checks` rescored on every way in;
 refusal, `inputs.range`, a check and, from a frame indexed by period, a
 time layer and `state`; `from_sklearn` (the linear estimators of §4,
 binary LogisticRegression, PoissonRegressor, pipelines with affine
-scalers folded in), checked against `predict`. No command line or
-conformance cases yet; the roadmap in `.agents/roadmap.md` takes it to
-v0.1.0.
+scalers folded in), checked against `predict`; `Model.coefficients`
+and `Model.equation()`; the `dazmodel` command (`show`, `validate`,
+`predict`); the conformance corpus in `conformance/`, its generator
+and its runner; `examples/models.json`, written by both adapters. The
+roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -90,6 +92,11 @@ uv add --dev '<pkg>>=<lowest>'                # a dev-group tool
 uv run --resolution lowest-direct --isolated --all-extras --python 3.12 pytest
 git checkout uv.lock          # the run above rewrites uv.lock in lowest-direct mode
 HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
+uv run dazmodel show examples/models.json      # also validate FILE, predict FILE CSV [--model NAME]
+uv run dazmodel predict examples/models.json examples/scenarios.csv --model default_rate
+uv run python -m dazmodel.conformance          # run conformance/ (or a DIRECTORY)
+uv run python tools/make_conformance.py        # rewrite conformance/files and cases from the oracles
+uv run python tools/make_examples.py           # rewrite examples/ through the adapters
 ```
 
 Test markers (`tests/conftest.py`, `--strict-markers` is on): `core` marks
@@ -102,13 +109,17 @@ because the NumPy-only job installs pytest and pytest-randomly alone.
 A new dependency's lower bound is the oldest release that installs on
 Python 3.12 and passes the lowest-direct run above.
 `uv.lock` is committed and CI runs with `--frozen`, so relock (`uv lock`)
-whenever `pyproject.toml` changes. The design also plans a `dazmodel`
-command (`show`, `validate`, `predict`), from Stage 9.
+whenever `pyproject.toml` changes. A change to scoring that moves a
+conformance number is a bug in one of the two, never a reason to
+regenerate the corpus; regenerate it only when the generator gains cases
+(its test fails until the committed corpus matches).
 
 CI (`.github/workflows/ci.yml`): pull requests run `quick` (lint, then
 pytest with every extra and coverage on Ubuntu / 3.13); pushes to `main`,
 manual runs and pull requests labelled `full-ci` run `full` (the matrix,
-lowest direct dependencies, NumPy only, package). Its `changes` job skips
+lowest direct dependencies, NumPy only, package; the package job also
+runs the installed wheel's `dazmodel` on `examples/` and its conformance
+runner on `conformance/`). Its `changes` job skips
 every other job when a pull request touches only `*.md` files or
 `.agents/`. Labels: `full-ci`, `ci:docs`, `stage`.
 
@@ -170,6 +181,20 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `exog=None` and a `predict` function, and `export` rebuilds the design
   from `data` alone (all its rows, from the first period its chains read)
   and compares `predict` there.
+- `src/dazmodel/_equation.py`: `equation(spec, *, latex=False)`, which
+  `Model.equation` calls (design §9).
+- `src/dazmodel/_cli.py`: the `dazmodel` command (`main`, the console
+  script; `src/dazmodel/__main__.py` for `python -m dazmodel`). It reads
+  the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`)
+  and writes `Prediction.frame()`'s CSV by hand (`_write`), so it needs
+  no pandas; `_inputs.frame_periods` checks a `period` column.
+- `src/dazmodel/conformance.py`: the conformance runner, public (`run`,
+  `run_case`, `Result`, `main`; `python -m dazmodel.conformance`).
+  `conformance/` (in the sdist, not the wheel) holds `files/`, `cases/`
+  and `README.md`, the case format; `tools/make_conformance.py` writes
+  `files/` and `cases/` from the oracles and never imports `dazmodel`.
+  `examples/` holds `models.json`, `scenarios.csv` and `customers.csv`,
+  written by `tools/make_examples.py` through the adapters.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -248,7 +273,21 @@ time-series export with `dazflow`'s projection scored by `predict`; it
 holds the refusals (class, pipeline step, multiclass, several targets,
 float32, features, target, trend start) and `core` tests on estimators
 made of classes named like scikit-learn's (recognition, the fold, both
-parity paths straddled at 1e-10). A module with
+parity paths straddled at 1e-10).
+`tests/test_conformance.py` runs every case of `conformance/` (one test
+each, `core`) and the runner as a module, shows that a case tampered
+past its tolerance fails and within it passes, checks what the corpus
+covers, reruns `tools/make_conformance.py` with `dazmodel`'s import
+blocked and finds the committed corpus again (numbers to a relative
+1e-13), and validates every file that loads with `jsonschema`.
+`tests/test_cli.py` compares `dazmodel predict`'s output with
+`Prediction.frame()` written by pandas, character for character, holds
+the `core` refusals (each exits 1 with the library's message) and runs
+the command without pandas. `tests/test_equation.py` evaluates the text
+equation with `dazflow.transforms` against `predict(what="link")` and
+compares `coefficients` with statsmodels' `params`.
+`tests/test_examples.py` checks `examples/` against §11 and reruns
+`tools/make_examples.py`. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract

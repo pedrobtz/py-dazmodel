@@ -1,0 +1,63 @@
+{
+ "case": "ts-levels-invalid",
+ "description": "a level outside (0, 1) is refused",
+ "file": "files/ts-diff.json",
+ "predict": {
+  "data": {
+   "base": {
+    "unemployment": [
+     4.2,
+     4.4,
+     4.5,
+     4.5,
+     4.4
+    ],
+    "hpi": [
+     186.0,
+     187.1,
+     188.0,
+     189.4,
+     190.2
+    ]
+   },
+   "adverse": {
+    "unemployment": [
+     4.9,
+     5.8,
+     6.9,
+     7.6,
+     8.0
+    ],
+    "hpi": [
+     183.0,
+     179.0,
+     174.5,
+     171.0,
+     169.8
+    ]
+   }
+  },
+  "levels": [
+   0.8,
+   1.0
+  ]
+ },
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ]
+  ],
+  "error": "InputError",
+  "series": null,
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

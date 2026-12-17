@@ -1,0 +1,74 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "annual",
+   "id": "sha256:58df7c5dbd57e1cd06e59aea339c98656e994cb82d5c4035df9643f33e266575",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "sales",
+     "chain": [
+      {
+       "op": "log"
+      }
+     ]
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 1.7
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "chain": [
+       {
+        "op": "log"
+       }
+      ],
+      "estimate": 0.84
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.02
+       ],
+       [
+        -0.02,
+        0.004
+       ]
+      ]
+     },
+     "residual_sd": 0.065,
+     "dist": "normal"
+    },
+    "time": {
+     "frequency": "Y",
+     "anchoring": {
+      "rule": "none"
+     },
+     "correction": "smearing",
+     "smearing": {
+      "factor": 1.0021
+     }
+    }
+   },
+   "state": {
+    "origin": "2025",
+    "gap": 0.0,
+    "anchor": {
+     "sales": [
+      120.5
+     ]
+    }
+   }
+  }
+ ]
+}

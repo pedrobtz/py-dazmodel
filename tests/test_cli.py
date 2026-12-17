@@ -1,0 +1,537 @@
+"""The command line (design §9): ``dazmodel show``, ``validate`` and ``predict``.
+
+The oracle of ``predict`` is the library through pandas: the same CSV read
+by ``pandas.read_csv`` into the frames (or arrays) `Model.predict` takes,
+and ``Prediction.frame()`` written by ``to_csv(index=False)``, which the
+command's output equals character for character. Without pandas (`core`)
+the numbers it writes, read back with ``float``, are the library's
+prediction bit for bit, and a subprocess that cannot import pandas writes
+the same output.
+
+Every refusal exits with 1 and writes ``dazmodel: error: <message>`` on
+stderr, the message being the library's own for the same input (`load`,
+`predict`, indexing, `open`), or written out here for the command's own
+refusals (a CSV that is not a table of numbers, no scenario column, no
+model chosen).
+"""
+
+import importlib.metadata
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from _documents import FILES, example
+
+import dazmodel as dm
+from dazmodel._cli import main
+
+DESIGN = str(FILES / "design-example.json")
+SCENARIOS = """scenario,period,unemployment,hpi
+baseline,2026Q1,4.2,186.4
+baseline,2026Q2,4.3,187.1
+baseline,2026Q3,4.3,188.0
+adverse,2026Q1,4.8,183.0
+adverse,2026Q2,5.6,179.2
+adverse,2026Q3,6.3,175.5
+"""
+CUSTOMERS = "customer,tenure\nc1,12\nc2,24\nc3,3.5\n"
+
+
+def _run(capsys, *argv) -> tuple[int, str, str]:
+    code = main([str(a) for a in argv])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def _csv(tmp_path: Path, text: str, name: str = "inputs.csv") -> str:
+    path = tmp_path / name
+    path.write_bytes(text.encode("utf-8"))
+    return str(path)
+
+
+def _refused(capsys, message: str, *argv) -> None:
+    code, out, err = _run(capsys, *argv)
+    assert (code, out, err) == (1, "", f"dazmodel: error: {message}\n")
+
+
+def _rows(text: str) -> list[list[str]]:
+    return [line.split(",") for line in text.splitlines()]
+
+
+# --- predict against the library through pandas ------------------------------------------------
+
+
+def _frame_csv(prediction) -> str:
+    return prediction.frame().to_csv(index=False, lineterminator="\n")
+
+
+def _read_csv(path, numeric):
+    """The CSV as pandas reads it, its numbers converted by Python's float as the command's."""
+    import pandas as pd
+
+    return pd.read_csv(path, converters={c: float for c in numeric})
+
+
+@pytest.mark.oracle("pandas")
+def test_predict_writes_the_frame_of_a_time_series_prediction_as_csv(capsys, tmp_path):
+    path = _csv(tmp_path, SCENARIOS)
+    df = _read_csv(path, ("unemployment", "hpi"))
+    scenarios = {
+        name: g.drop(columns="scenario").set_index("period")
+        for name, g in df.groupby("scenario", sort=False)
+    }
+
+    code, out, err = _run(capsys, "predict", DESIGN, path, "--model", "default_rate")
+
+    assert (code, err) == (0, "")
+    assert out == _frame_csv(dm.load(DESIGN)["default_rate"].predict(scenarios))
+
+
+@pytest.mark.oracle("pandas")
+def test_predict_without_a_period_column_reads_each_scenarios_rows_in_order(capsys, tmp_path):
+    text = "\n".join(",".join(r[:1] + r[2:]) for r in _rows(SCENARIOS)) + "\n"
+    path = _csv(tmp_path, text)
+    df = _read_csv(path, ("unemployment", "hpi"))
+    scenarios = {
+        name: {c: g[c].to_numpy() for c in ("unemployment", "hpi")}
+        for name, g in df.groupby("scenario", sort=False)
+    }
+
+    code, out, _ = _run(capsys, "predict", DESIGN, path, "--model", "default_rate")
+
+    assert code == 0
+    assert out == _frame_csv(dm.load(DESIGN)["default_rate"].predict(scenarios))
+    assert out == _run(capsys, "predict", DESIGN, _csv(tmp_path, SCENARIOS, "p.csv"),
+                       "--model", "default_rate")[1]  # fmt: skip
+
+
+@pytest.mark.oracle("pandas")
+def test_predict_writes_the_frame_of_a_prediction_without_a_time_layer_as_csv(capsys, tmp_path):
+    path = _csv(tmp_path, CUSTOMERS)
+    expected = dm.load(DESIGN)["churn"].predict(_read_csv(path, ("tenure",)))
+
+    code, out, _ = _run(capsys, "predict", DESIGN, path, "--model", "churn")
+
+    assert code == 0
+    assert out == _frame_csv(expected)
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize(
+    ("file", "name"), [(DESIGN, "default_rate"), (str(FILES / "time-series.json"), "sales")]
+)
+def test_predict_writes_quoted_scenario_names_and_every_level_as_pandas_does(
+    capsys, tmp_path, file, name
+):
+    model = dm.load(file)[name]
+    drivers = sorted({t["series"] for t in model.spec["terms"] if t["type"] == "series"})
+    lines = ["scenario," + ",".join(drivers)]
+    for scenario in ('base, "q"', "adverse \u00e9t\u00e9"):
+        for h in range(3):
+            values = ",".join(f"{4.5 + 0.25 * h + 50 * k}" for k in range(len(drivers)))
+            lines.append('"' + scenario.replace('"', '""') + '",' + values)
+    path = _csv(tmp_path, "\n".join(lines) + "\n")
+    df = _read_csv(path, drivers)
+    scenarios = {
+        s: {c: g[c].to_numpy() for c in drivers} for s, g in df.groupby("scenario", sort=False)
+    }
+
+    code, out, err = _run(capsys, "predict", file, path, "--model", name)
+
+    assert (code, err) == (0, "")
+    assert out == _frame_csv(model.predict(scenarios))
+    assert '"base, ""q"""' in out
+
+
+# --- predict without pandas ---------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_predict_writes_the_librarys_numbers_bit_for_bit(capsys, tmp_path):
+    path = _csv(tmp_path, SCENARIOS)
+    model = dm.load(DESIGN)["default_rate"]
+    rows = _rows(SCENARIOS)[1:]
+    data: dict = {}
+    for scenario, _, u, h in rows:
+        data.setdefault(scenario, {"unemployment": [], "hpi": []})
+        data[scenario]["unemployment"].append(float(u))
+        data[scenario]["hpi"].append(float(h))
+    fc = model.predict(data)
+
+    code, out, _ = _run(capsys, "predict", DESIGN, path, "--model", "default_rate")
+
+    header, *lines = _rows(out)
+    assert code == 0
+    assert header == ["scenario", "period", "mean", "lower_0.8", "upper_0.8",
+                      "lower_0.95", "upper_0.95"]  # fmt: skip
+    assert [line[:2] for line in lines] == [
+        list(p) for p in zip(fc.scenario, fc.period, strict=True)
+    ]
+    got = [[float(v) for v in line[2:]] for line in lines]
+    columns = [fc.mean, fc.lower[0], fc.upper[0], fc.lower[1], fc.upper[1]]
+    expected = [[float(c[i]) for c in columns] for i in range(len(lines))]
+    assert [[v.hex() for v in r] for r in got] == [[v.hex() for v in r] for r in expected]
+
+
+@pytest.mark.core
+def test_predict_works_where_pandas_cannot_be_imported(capsys, tmp_path):
+    path = _csv(tmp_path, SCENARIOS)
+    code = (
+        "import sys; sys.modules['pandas'] = None; from dazmodel._cli import main; "
+        f"sys.exit(main(['predict', {DESIGN!r}, {path!r}, '--model', 'default_rate']))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert (run.returncode, run.stderr) == (0, "")
+    assert run.stdout == _run(capsys, "predict", DESIGN, path, "--model", "default_rate")[1]
+
+
+@pytest.mark.core
+def test_predict_scores_the_only_or_the_selected_model_by_default(capsys, tmp_path):
+    path = _csv(tmp_path, CUSTOMERS)
+    one = tmp_path / "one.json"
+    dm.load(DESIGN)["churn"].save(one)
+    chosen = tmp_path / "chosen.json"
+    dm.load(DESIGN).select("churn", date="2026-12-17").save(chosen)
+    by_name = _run(capsys, "predict", DESIGN, path, "--model", "churn")
+
+    assert _run(capsys, "predict", one, path) == by_name
+    assert _run(capsys, "predict", chosen, path) == by_name
+    assert _run(capsys, "predict", DESIGN, path, "--model", "sha256:a93c") == by_name
+
+
+@pytest.mark.core
+def test_a_model_that_reads_no_series_scores_one_row_per_line(capsys, tmp_path):
+    file = tmp_path / "const.json"
+    dm.ModelSet([dm.Model("c", {"kind": "linear", "target": {"series": "y"},
+                                "terms": [{"name": "const", "type": "const", "estimate": 2.5}]})]
+                ).save(file)  # fmt: skip
+
+    code, out, _ = _run(capsys, "predict", file, _csv(tmp_path, "id\na\nb\nc\n"))
+
+    assert (code, out) == (0, "mean\n2.5\n2.5\n2.5\n")
+
+
+# --- show and validate ------------------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_show_prints_the_table_and_each_models_equation(capsys):
+    ms = dm.load(DESIGN)
+
+    code, out, err = _run(capsys, "show", DESIGN)
+
+    assert (code, err) == (0, "")
+    assert out == (
+        f"{DESIGN}: 2 models\n"
+        "\n"
+        "name          id                   estimator                   terms  r2\n"
+        "default_rate  sha256:28a8672dbc62  statsmodels.OLS             3      0.62\n"
+        "churn         sha256:a93c5d9a51dd  sklearn.LogisticRegression  2\n"
+        "\n"
+        f"default_rate  {ms[0].id}\n"
+        f"  {ms[0].equation()}\n"
+        "\n"
+        f"churn  {ms[1].id}\n"
+        f"  {ms[1].equation()}\n"
+    )
+    for row in ms.table():
+        assert row["id"][:19] in out and row["estimator"] in out
+
+
+@pytest.mark.core
+def test_show_says_which_model_is_selected(capsys, tmp_path):
+    file = tmp_path / "chosen.json"
+    dm.load(DESIGN).select("churn", date="2026-12-17").save(file)
+
+    code, out, _ = _run(capsys, "show", file)
+
+    assert code == 0
+    assert out.splitlines()[0] == f"{file}: 2 models, selected: churn"
+
+
+@pytest.mark.core
+def test_validate_says_the_file_is_valid(capsys):
+    assert _run(capsys, "validate", DESIGN) == (
+        0,
+        f"{DESIGN}: valid, 2 models (default_rate, churn)\n",
+        "",
+    )
+
+
+# --- refusals ---------------------------------------------------------------------------------
+
+
+def _library_error(call):
+    with pytest.raises((dm.DazmodelError, OSError, KeyError)) as caught:
+        call()
+    exc = caught.value
+    return exc.args[0] if isinstance(exc, KeyError) else str(exc)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("command", ["show", "validate"])
+def test_a_file_that_does_not_load_is_refused_with_every_problem(capsys, tmp_path, command):
+    doc = example("design-example")
+    doc["models"][1]["checks"][0]["mean"] = 0.5
+    doc["models"][0]["spec"]["terms"][0]["estimate"] = 1.0
+    file = tmp_path / "bad.json"
+    file.write_text(json.dumps(doc), encoding="utf-8")
+
+    message = _library_error(lambda: dm.load(file))
+
+    assert "2 problems" in message
+    _refused(capsys, message, command, file)
+
+
+@pytest.mark.core
+def test_a_newer_file_is_refused_as_unsupported(capsys, tmp_path):
+    doc = example("design-example")
+    doc["schema"] = "dazmodel/2"
+    file = tmp_path / "newer.json"
+    file.write_text(json.dumps(doc), encoding="utf-8")
+
+    _refused(capsys, _library_error(lambda: dm.load(file)), "validate", file)
+
+
+@pytest.mark.core
+def test_a_missing_file_is_refused_with_the_os_error(capsys, tmp_path):
+    missing = tmp_path / "missing.json"
+
+    _refused(capsys, _library_error(lambda: dm.load(str(missing))), "show", missing)
+    path = _csv(tmp_path, CUSTOMERS)
+    _refused(capsys, _library_error(lambda: dm.load(str(missing))), "predict", missing, path)
+    gone = tmp_path / "gone.csv"
+    _refused(capsys, _library_error(lambda: gone.read_text(encoding="utf-8")),
+             "predict", DESIGN, gone, "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_a_model_the_file_does_not_have_is_refused_naming_the_names(capsys, tmp_path):
+    message = _library_error(lambda: dm.load(DESIGN)["nope"])
+
+    assert "default_rate" in message
+    _refused(capsys, message, "predict", DESIGN, _csv(tmp_path, CUSTOMERS), "--model", "nope")
+
+
+@pytest.mark.core
+def test_several_models_none_selected_need_a_model(capsys, tmp_path):
+    _refused(
+        capsys,
+        f"{DESIGN} has 2 models and none is selected: pass --model with one of default_rate, churn",
+        "predict",
+        DESIGN,
+        _csv(tmp_path, CUSTOMERS),
+    )
+
+
+@pytest.mark.core
+def test_a_missing_driver_is_refused_with_the_librarys_message(capsys, tmp_path):
+    text = "scenario,period,unemployment\nbase,2026Q1,4.2\n"
+    model = dm.load(DESIGN)["default_rate"]
+    message = _library_error(lambda: model.predict({"base": {"unemployment": [4.2]}}))
+
+    assert "'hpi'" in message
+    _refused(capsys, message, "predict", DESIGN, _csv(tmp_path, text), "--model", "default_rate")
+
+
+@pytest.mark.core
+def test_a_value_outside_a_chains_domain_is_refused_with_the_librarys_message(capsys, tmp_path):
+    file = str(FILES / "time-series.json")
+    model = dm.load(file)["sales"]
+    message = _library_error(lambda: model.predict({"base": {"income": [33.5, 0.0]}}))
+
+    assert "'income'" in message
+    _refused(capsys, message, "predict", file, _csv(tmp_path, "scenario,income\nbase,33.5\nbase,0\n"),
+             "--model", "sales")  # fmt: skip
+
+
+@pytest.mark.core
+def test_periods_that_are_not_those_after_the_origin_are_refused(capsys, tmp_path):
+    lines = SCENARIOS.splitlines()
+    gap = "\n".join([lines[0], lines[1], lines[3]]) + "\n"
+    late = "\n".join([lines[0], lines[2]]) + "\n"
+    word = "\n".join([lines[0], lines[1].replace("2026Q1", "soon")]) + "\n"
+    args = ("--model", "default_rate")
+
+    _refused(capsys, "scenario 'baseline' has 2026Q3 after 2026Q1, where 2026Q2 comes next: "
+             "its periods are consecutive", "predict", DESIGN, _csv(tmp_path, gap), *args)  # fmt: skip
+    _refused(capsys, "scenario 'baseline' starts at 2026Q2, not at 2026Q1: its periods are "
+             "consecutive", "predict", DESIGN, _csv(tmp_path, late), *args)  # fmt: skip
+    code, _, err = _run(capsys, "predict", DESIGN, _csv(tmp_path, word), *args)
+    assert code == 1 and "'soon', which is not a period of frequency 'Q'" in err
+
+
+@pytest.mark.core
+def test_a_time_series_csv_without_a_scenario_column_is_refused(capsys, tmp_path):
+    path = _csv(tmp_path, "unemployment,hpi\n4.2,186\n")
+
+    _refused(
+        capsys,
+        f"{path} has no 'scenario' column: a time-series model's CSV has one row per "
+        "scenario and period after the origin, each scenario named in that column",
+        "predict",
+        DESIGN,
+        path,
+        "--model",
+        "default_rate",
+    )
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("value", "what"),
+    [("abc", "'abc', which is not a number"), ("", "no value"), ("nan", "'nan', which is not a "
+     "number"), ("1_0", "'1_0', which is not a number"), ("inf", "'inf', which is not a number")],
+)  # fmt: skip
+def test_a_value_that_is_not_a_number_is_refused_naming_its_line_and_column(
+    capsys, tmp_path, value, what
+):
+    path = _csv(tmp_path, f"customer,tenure\nc1,12\nc2,{value}\n")
+
+    _refused(capsys, f"{path}: line 3: column 'tenure' holds {what}", "predict", DESIGN, path,
+             "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_an_interleaved_scenarios_line_numbers_are_the_files(capsys, tmp_path):
+    text = "scenario,unemployment,hpi\na,4.2,186\nb,4.0,185\na,4.3,x\n"
+    path = _csv(tmp_path, text)
+
+    _refused(capsys, f"{path}: line 4: column 'hpi' holds 'x', which is not a number",
+             "predict", DESIGN, path, "--model", "default_rate")  # fmt: skip
+
+
+@pytest.mark.core
+def test_numbers_with_spaces_and_signs_are_read(capsys, tmp_path):
+    spaced = _csv(tmp_path, "tenure\n 12 \n+2.5e1\n-.5\n", "spaced.csv")
+    plain = _csv(tmp_path, "tenure\n12\n25\n-0.5\n", "plain.csv")
+
+    assert _run(capsys, "predict", DESIGN, spaced, "--model", "churn") == _run(
+        capsys, "predict", DESIGN, plain, "--model", "churn"
+    )
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("", "has no header row naming its columns"),
+        ("\n1,2\n", "has no header row naming its columns"),
+        ("tenure,tenure\n1,2\n", "has two columns named 'tenure'"),
+        ("customer,tenure\nc1,12\nc2\n", ": line 3 has 1 fields, but the header names 2"),
+        (
+            "tenure\n" + "1" * 131_073 + "\n",
+            "is not a CSV file: field larger than field limit (131072)",
+        ),
+    ],
+)
+def test_a_csv_that_is_not_a_table_is_refused(capsys, tmp_path, text, problem):
+    path = _csv(tmp_path, text)
+    sep = "" if problem.startswith(":") else " "
+
+    _refused(capsys, f"{path}{sep}{problem}", "predict", DESIGN, path, "--model", "churn")
+
+
+@pytest.mark.core
+def test_a_csv_that_is_not_utf8_is_refused(capsys, tmp_path):
+    path = tmp_path / "latin1.csv"
+    path.write_bytes(b"tenure\n\xe9\n")
+
+    _refused(capsys, f"{path} is not UTF-8 text: invalid continuation byte at byte 7",
+             "predict", DESIGN, path, "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_a_byte_order_mark_is_read_as_excel_writes_it(capsys, tmp_path):
+    marked = tmp_path / "bom.csv"
+    marked.write_bytes(b"\xef\xbb\xbf" + CUSTOMERS.encode())
+
+    assert _run(capsys, "predict", DESIGN, marked, "--model", "churn") == _run(
+        capsys, "predict", DESIGN, _csv(tmp_path, CUSTOMERS), "--model", "churn"
+    )
+
+
+@pytest.mark.core
+def test_levels_given_to_a_model_without_uncertainty_are_never_asked_for(capsys, tmp_path):
+    """The command line asks for the default levels: none for a model without uncertainty."""
+    code, out, _ = _run(capsys, "predict", DESIGN, _csv(tmp_path, CUSTOMERS), "--model", "churn")
+
+    assert code == 0 and out.splitlines()[0] == "mean"
+
+
+# --- the program ------------------------------------------------------------------------------
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    "argv", [[], ["frobnicate"], ["show"], ["predict", DESIGN], ["validate", DESIGN, "--model"]]
+)
+def test_usage_errors_exit_with_2(capsys, argv):
+    with pytest.raises(SystemExit) as caught:
+        main(argv)
+
+    assert caught.value.code == 2
+    assert "usage: dazmodel" in capsys.readouterr().err
+
+
+@pytest.mark.core
+def test_version_prints_the_installed_version(capsys):
+    with pytest.raises(SystemExit) as caught:
+        main(["--version"])
+
+    assert caught.value.code == 0
+    assert capsys.readouterr().out == f"dazmodel {importlib.metadata.version('dazmodel')}\n"
+
+
+@pytest.mark.core
+def test_the_dazmodel_script_is_registered():
+    (script,) = importlib.metadata.entry_points(group="console_scripts", name="dazmodel")
+
+    assert script.value == "dazmodel._cli:main"
+    assert script.load() is main
+
+
+@pytest.mark.core
+def test_python_m_dazmodel_runs_the_command_line(capsys):
+    run = subprocess.run(
+        [sys.executable, "-m", "dazmodel", "show", DESIGN], capture_output=True, text=True
+    )
+
+    assert (run.returncode, run.stdout, run.stderr) == (0, *_run(capsys, "show", DESIGN)[1:])
+
+
+@pytest.mark.core
+def test_python_m_dazmodel_exits_with_mains_code(monkeypatch, capsys):
+    import runpy
+
+    monkeypatch.setattr(sys, "argv", ["dazmodel", "validate", "/nonexistent/models.json"])
+    with pytest.raises(SystemExit) as caught:
+        runpy.run_module("dazmodel", run_name="__main__")
+
+    assert caught.value.code == 1
+    assert capsys.readouterr().err.startswith("dazmodel: error: ")
+
+
+@pytest.mark.core
+def test_the_command_line_needs_no_pandas_to_import():
+    code = "import sys, dazmodel._cli; print('pandas' in sys.modules)"
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert run.stdout.strip() == "False", run.stderr
+
+
+@pytest.mark.core
+def test_output_goes_to_the_given_stream(capsys):
+    """`main` writes to sys.stdout as it is when called, so a caller can capture it."""
+    saved = sys.stdout
+    sys.stdout = buffer = io.StringIO()
+    try:
+        code = main(["validate", DESIGN])
+    finally:
+        sys.stdout = saved
+
+    assert code == 0 and buffer.getvalue().startswith(DESIGN)

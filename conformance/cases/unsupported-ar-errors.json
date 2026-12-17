@@ -1,0 +1,39 @@
+{
+ "case": "unsupported-ar-errors",
+ "description": "a model with AR errors loads, and predict refuses it as unsupported (design §8.4)",
+ "file": "files/unsupported-ar-errors.json",
+ "predict": {
+  "data": {
+   "one": {
+    "price": [
+     1.0,
+     1.0
+    ],
+    "rate": [
+     1.0,
+     1.0
+    ],
+    "spread": [
+     1.0,
+     1.0
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "gdp_growth",
+    "sha256:901c5dd2ac6f743c9ea1ffa01c8e70e02e76562f5ab8a60bdbb31376b36bd269"
+   ]
+  ],
+  "error": "UnsupportedError"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

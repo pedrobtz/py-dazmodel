@@ -1,0 +1,51 @@
+# dazmodel/1 conformance cases
+
+A reader of the `dazmodel/1` format, in any language, is conformant when it
+passes these cases (design §12). They cover every operation, lag, link,
+anchoring rule and correction, and every refusal of design §7.
+
+`tools/make_conformance.py` writes them from the oracles of design §12.1
+(statsmodels, scikit-learn, `dazflow`, scipy, `jsonschema`), never from
+`dazmodel`. Regenerating them writes the same files and cases: numbers
+may move in their last bits between oracle versions.
+
+## Layout
+
+- `files/`: `dazmodel/1` files, valid or not, some not JSON at all.
+- `cases/`: one JSON object per case, which names a file in `files/`.
+
+## A case
+
+| Key | Meaning |
+| --- | --- |
+| `case` | Its name, the file name without `.json`. |
+| `description` | What it checks. |
+| `file` | The file, relative to this directory; or `{"path": ..., "pad_to": n}`, the file with spaces appended up to n bytes. |
+| `model` | Optional: the model to predict with, by name. Without it, the file's single or selected model. |
+| `predict` | Optional: `data`, and optionally `levels`, `what` and `history`, as `predict` takes them. Arrays are of numbers, `null` standing for NaN. A time-series model's `data` maps scenario names, in order, to series. |
+| `expect` | See below. |
+| `tolerance` | `relative` and `absolute`: numbers agree when \|got − expected\| ≤ relative · \|expected\| + absolute. A simulated `growth` target adds `monte_carlo`: `k` and the standard errors `mean`, `lower` and `upper` of the difference between two estimates from independent draws. Each number may then also differ by k times its standard error. |
+| `oracles` | The versions of the libraries the expected values came from. |
+
+`expect` holds:
+
+- `models`: the `[name, id]` of each model, in order, when the file loads.
+- `error`: the error class when the file, or the prediction, is refused:
+  `ValidationError`, `UnsupportedError`, `InputError` or
+  `AmbiguousModelError`. A `ValidationError` lists `pointers`, the JSON
+  pointer of every problem it reports, in any order. An `InputError` gives
+  its `series` and `period`, `null` when it names none.
+- `prediction`: `mean` (one number per row), `levels`, `lower` and `upper`
+  (one array per level, absent without levels), and for a time-series model
+  `origin`, `scenario` and `period` (one label per row, scenario after
+  scenario). A prediction's notes are not compared.
+
+A case with `predict` expects `models` and then either `prediction` or
+`error`. A case without it expects either `models` or `error`.
+
+## Running them
+
+```sh
+python -m dazmodel.conformance [DIRECTORY]   # default: ./conformance
+uv run python tools/make_conformance.py      # rewrite files/ and cases/
+```

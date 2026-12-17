@@ -201,5 +201,50 @@ jobs:
             echo "::error::the wheel does not contain dazmodel/schema/dazmodel-1.json"
             exit 1
           fi
-      # From Stage 9 this job also runs `dazmodel validate` and `dazmodel predict`
-      # from the installed wheel on the example file.
+      - name: The sdist ships the examples, the conformance cases and their generators
+        run: |
+          for path in examples/models.json conformance/README.md conformance/cases/ \
+                      conformance/files/ tools/make_conformance.py tools/make_examples.py; do
+            if ! tar tzf dist/*.tar.gz | grep -q "/$path"; then
+              echo "::error::the sdist does not contain $path"
+              exit 1
+            fi
+          done
+      - name: The wheel ships the runner but not the cases
+        run: |
+          python3 -m zipfile -l dist/*.whl | grep -q 'dazmodel/conformance.py'
+          if python3 -m zipfile -l dist/*.whl | grep -E 'cases/|files/|examples/'; then
+            echo "::error::the wheel contains the conformance cases or the examples"
+            exit 1
+          fi
+      # A clean environment of the wheel alone (NumPy its only dependency), used
+      # from outside the checkout.
+      - name: Install the wheel alone
+        run: |
+          uv venv "$RUNNER_TEMP/wheel-env"
+          VIRTUAL_ENV="$RUNNER_TEMP/wheel-env" uv pip install dist/*.whl
+      - name: The installed command line validates, shows and scores the example file
+        working-directory: ${{ runner.temp }}
+        run: |
+          dazmodel="$RUNNER_TEMP/wheel-env/bin/dazmodel"
+          examples="$GITHUB_WORKSPACE/examples"
+          "$dazmodel" --version
+          "$dazmodel" validate "$examples/models.json"
+          "$dazmodel" show "$examples/models.json"
+          "$dazmodel" predict "$examples/models.json" "$examples/scenarios.csv" --model default_rate
+          "$dazmodel" predict "$examples/models.json" "$examples/customers.csv" --model churn
+          # Two models and none selected: refused with exit 1 and the message on stderr.
+          set +e
+          "$dazmodel" predict "$examples/models.json" "$examples/customers.csv" 2> refused.txt
+          code=$?
+          set -e
+          cat refused.txt
+          if [ "$code" -ne 1 ] || ! grep -q '^dazmodel: error: ' refused.txt; then
+            echo "::error::predict without --model on two models exited $code"
+            exit 1
+          fi
+      - name: The installed wheel passes the conformance cases
+        working-directory: ${{ runner.temp }}
+        run: >-
+          "$RUNNER_TEMP/wheel-env/bin/python" -m dazmodel.conformance
+          "$GITHUB_WORKSPACE/conformance"

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-byte-order-mark",
+ "description": "a byte order mark",
+ "file": "files/refuse-byte-order-mark.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   ""
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

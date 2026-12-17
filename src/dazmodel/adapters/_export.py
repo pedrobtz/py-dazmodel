@@ -435,7 +435,7 @@ def _read(data: Any, names: Sequence[str], target: str, *, always: bool = True) 
     labels = first = None
     if frequency is not None:
         start = _periods.ordinal(_inputs._text(index[0]), frequency)
-        labels = _inputs._frame_periods(index, frequency, start, "data")
+        labels = _inputs.frame_periods(index, frequency, start, "data")
         first = start
     return _Data(found, n, index, frequency, labels, first)
 

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-unknown-key-state",
+ "description": "an unknown key in state needs a newer dazmodel",
+ "file": "files/refuse-unknown-key-state.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/state/reversion"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

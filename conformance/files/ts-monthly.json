@@ -1,0 +1,90 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "monthly",
+   "id": "sha256:5d3d3460cfd60528edd9acb10f0c53b7a4e3d86d49f9bc4210951d74f385b0b3",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y",
+     "chain": [
+      {
+       "op": "diff",
+       "lag": 1
+      }
+     ]
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.05
+     },
+     {
+      "name": "d_x",
+      "type": "series",
+      "series": "x",
+      "chain": [
+       {
+        "op": "diff",
+        "lag": 1
+       }
+      ],
+      "estimate": 0.4
+     },
+     {
+      "name": "trend",
+      "type": "trend",
+      "start": "2025-01",
+      "estimate": 0.002
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.0004,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0025,
+        -1e-05
+       ],
+       [
+        0.0,
+        -1e-05,
+        1e-06
+       ]
+      ]
+     },
+     "residual_sd": 0.05,
+     "df": 60.0,
+     "dist": "t"
+    },
+    "time": {
+     "frequency": "M",
+     "anchoring": {
+      "rule": "carry"
+     },
+     "correction": "none"
+    }
+   },
+   "state": {
+    "origin": "2025-12",
+    "gap": 0.01,
+    "anchor": {
+     "y": [
+      2.5
+     ],
+     "x": [
+      11.0
+     ]
+    }
+   }
+  }
+ ]
+}
