@@ -1405,7 +1405,10 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   `conformance` in the current directory as the default, reads the
   corpus. It prints each failing case and a count, and exits with 1 if
   any case fails. `dazmodel.conformance.run(directory)` returns one
-  `Result` per case. The runner uses NumPy alone. The CI's `package` job
+  `Result` per case. Settled 2026-12-17 (Stage 10), as the reference
+  lists the module's `__all__`: `run_case(root, path)`, one case's
+  `Result`, is public too, with `run`, `Result` and `main`. The runner
+  uses NumPy alone. The CI's `package` job
   runs it from the installed wheel on the checkout's corpus.
 - **A case** names a file and optionally a model and a prediction. It
   expects the models the file loads (names and ids in order), or the
