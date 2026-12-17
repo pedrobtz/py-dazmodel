@@ -84,8 +84,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
 - Missing drivers, gaps in the periods, non-finite or overflowing
   values (a masked entry of a NumPy masked array is missing), and a
   `history` that disagrees with the anchor or holds a level that is not
-  finite are `InputError`s that name the series and the period. Values outside an
-  input's fitted range are scored, with a note.
+  finite are `InputError`s that name the series and the period. Values
+  outside an input's fitted range are scored, with a note.
 
 ### Model sets
 
@@ -100,10 +100,11 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   with its segment's model and returns one `Prediction` in the rows'
   order, equal number for number to each segment's rows scored on their
   own. Its columns may be of any array type (NumPy, a pandas Series,
-  array, Categorical or Index, a masked array). A row whose key has no
-  route, or is missing, is an `InputError`
-  naming the keys, unless the set has a `fallback` model, which scores
-  those rows and adds a note. The file holds the routes (`by`, `routes`,
+  array, Categorical or Index, a masked array). A key matches by JSON
+  equality: strings, booleans and Python or NumPy numbers (a `Fraction`
+  or a `Decimal` matches no route). A row whose key has no route, or is
+  missing, is an `InputError` naming the keys, unless the set has a
+  `fallback` model, which scores those rows and adds a note. The file holds the routes (`by`, `routes`,
   `fallback`), which the set's id hashes; `load` refuses a route to a
   model not in the file, a key without exactly the `by` columns, two
   routes with one key, a key column of strings and integers, and a model
@@ -134,8 +135,9 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   They refuse to export unless the file reproduces the library's fitted
   values to 1e-10. With `data`, the frame the model was fitted on, they
   write the inputs' fitted range and one check, and a frame
-  indexed by period gives a time-series model. Other classes, families,
-  links and pipeline steps are refused with `UnsupportedError`.
+  indexed by period gives a time-series model; a fit with a term on the
+  target's own series is refused, as `load` refuses it. Other classes,
+  families, links and pipeline steps are refused with `UnsupportedError`.
 
 ### Command line
 
@@ -149,8 +151,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
 - A refusal writes `dazmodel: error: <message>` on stderr and exits
   with 1. `predict` writes each of the prediction's notes (rows a
   fallback scored, values outside their fitted range) on stderr as
-  `dazmodel: note: <note>`, and exits with 0. The command needs only NumPy, also runs as `python -m
-  dazmodel`, and has `--version`.
+  `dazmodel: note: <note>`, and exits with 0. The command needs only
+  NumPy, also runs as `python -m dazmodel`, and has `--version`.
 
 ### Conformance cases, examples and documentation
 
