@@ -286,6 +286,11 @@ required (`anchor` may be `{}`); each anchor is a non-empty array of
 numbers; `origin`, a trend's `start` and a check's `origin` must be
 periods of `spec.time.frequency`.
 
+Settled 2026-12-17 (Stage 5): a year has four digits, `0998Q1`, as
+pandas prints it from 3.1. Earlier pandas prints `998Q1`, so a pandas
+`Period` in a frame's index is read with its year padded to four digits,
+and the labels of a prediction are the same on every pandas.
+
 ### 5.5 Annotations
 
 | Field | Content |

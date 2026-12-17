@@ -641,12 +641,25 @@ def test_periods_count_and_print_as_pandas_does(frequency, text, after):
 def test_period_labels_equal_pandas_periods(frequency):
     import pandas as pd
 
-    index = pd.period_range("0998-01", periods=40, freq=frequency).append(
-        pd.period_range("1999-01", periods=40, freq=frequency)
-    )
+    index = pd.period_range("1999-01", periods=40, freq=frequency)
 
-    labels = [
-        _periods.labels(_periods.ordinal(str(index[k]), frequency), 40, frequency) for k in (0, 40)
-    ]
+    labels = _periods.labels(_periods.ordinal(str(index[0]), frequency), 40, frequency)
 
-    assert labels[0] + labels[1] == [str(p) for p in index]
+    assert labels == [str(p) for p in index]
+
+
+@pytest.mark.oracle("pandas")
+def test_a_period_index_before_the_year_1000_reads_alike_on_every_pandas():
+    """pandas before 3.1 prints the year 998 as 998 (998Q1), from 3.1 as 0998 (design §5.4)."""
+    import pandas as pd
+
+    state = dict(_model().to_dict()["state"], origin="0997Q4")
+    model = Model("m", _spec(), state)
+    index = pd.period_range("0998Q1", periods=5, freq="Q")
+    frame = pd.DataFrame(SCENARIOS["base"], index=index)
+    history = pd.DataFrame({"hpi": HPI}, index=pd.period_range("0996Q1", periods=8, freq="Q"))
+
+    fc = model.predict({"base": frame}, history=history)
+
+    assert fc.period == ("0998Q1", "0998Q2", "0998Q3", "0998Q4", "0999Q1")
+    assert fc.to_dict() == model.predict({"base": SCENARIOS["base"]}).to_dict()

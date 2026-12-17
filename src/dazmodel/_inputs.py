@@ -105,9 +105,23 @@ class Scenario(NamedTuple):
     periods: list[str]
 
 
+def _text(label: Any) -> str:
+    """A frame's label as period text, a year below 1000 in four digits (design §5.4).
+
+    pandas from 3.1 prints the period of the year 998 as ``0998Q1``, earlier
+    versions as ``998Q1``; a pandas ``Period`` is padded so both read alike.
+    """
+    text = str(label)
+    if type(label).__name__ == "Period":
+        year = str(label.year)
+        if len(year) < 4 and text.startswith(year):
+            text = year.zfill(4) + text[len(year) :]
+    return text
+
+
 def _frame_periods(index: Any, frequency: str, first: int, what: str) -> list[str]:
     """The labels of a frame's index, which must be consecutive periods from `first`."""
-    labels = [str(p) for p in index]
+    labels = [_text(p) for p in index]
     for i, label in enumerate(labels):
         n = _periods.ordinal(label, frequency)
         if n is None:
@@ -215,7 +229,7 @@ def history(data: Any, names: Iterable[str], frequency: str, origin: int) -> dic
         return {name: values(data[name], name) for name in wanted}
     found, n, index = columns(data, wanted)
     if n:
-        first = _periods.ordinal(str(index[0]), frequency)
+        first = _periods.ordinal(_text(index[0]), frequency)
         labels = _frame_periods(index, frequency, origin if first is None else first, "the history")
         if first + n - 1 != origin:
             raise InputError(

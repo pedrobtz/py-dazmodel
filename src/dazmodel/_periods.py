@@ -3,7 +3,8 @@
 A period is text: ``2025`` (``Y``), ``2025Q4`` (``Q``), ``2025-03`` (``M``).
 `ordinal` turns it into a count of periods, so consecutive periods differ by
 one, and `label` turns the count back into text. No pandas: a frame's
-``PeriodIndex`` is read through ``str()`` of each period.
+``PeriodIndex`` is read through ``str()`` of each period, its year padded to
+four digits (`dazmodel._inputs`).
 """
 
 import re
