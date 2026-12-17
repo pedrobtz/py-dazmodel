@@ -1256,7 +1256,14 @@ CSV is long, with a `scenario` column for time-series models.
     and exits with 0. A `DazmodelError`, a file that cannot be opened,
     or a CSV it refuses (below) writes `dazmodel: error: <message>` on
     stderr and exits with 1; the message is the library's own. A usage
-    error exits with 2, as argparse does.
+    error exits with 2, as argparse does. Settled 2026-12-17 (Stage 15,
+    review, #53), by the coordinator: `predict` writes each of the
+    prediction's notes to stderr after the CSV, in `Prediction.notes`'
+    order, one `dazmodel: note: <note>` line each, and still exits with
+    0; stdout is unchanged. A fallback that scores rows (D17, §8.7) and a
+    value outside its fitted range (§8.1) are then seen in a batch job,
+    as the library shows them. Whether a note should fail the command (a
+    `--strict` flag) is left to the owner.
   - **`show FILE`** prints the number of models and the selected one,
     then `ModelSet.table()` aligned in columns. Ids are cut to 19
     characters, terms are counted and numbers are printed with `.6g`.

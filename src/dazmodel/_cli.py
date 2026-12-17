@@ -12,7 +12,9 @@ Every refusal of the library (a `DazmodelError`), a file that cannot be
 opened, a model the file does not have and a CSV that is not a table of
 numbers exit with status 1 and one message on stderr,
 ``dazmodel: error: <message>``. Usage errors exit with 2, as `argparse`
-does.
+does. A prediction's notes (rows a fallback scored, values outside their
+fitted range) go to stderr after the CSV, one ``dazmodel: note: <note>``
+line each, and the exit status stays 0.
 """
 
 import argparse
@@ -301,19 +303,22 @@ def _model(ms: ModelSet, path: str, key: str | None) -> Model:
         ) from None
 
 
-def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> None:
+def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> tuple[str, ...]:
+    """Write the prediction to `out` and return its notes, which `main` writes to stderr."""
     ms = load(path)
     if key is None and _segmented.is_segmented(ms.set):
         header, rows = _read_csv(csv_path)
-        _write(ms.predict(_routed_columns(csv_path, header, rows, ms)), out)
-        return
-    model = _model(ms, path, key)
-    header, rows = _read_csv(csv_path)
-    if model.spec.get("time") is not None:
-        data = _scenarios(csv_path, header, rows, model)
+        prediction = ms.predict(_routed_columns(csv_path, header, rows, ms))
     else:
-        data = _columns(csv_path, header, rows, list(range(2, len(rows) + 2)), model)
-    _write(model.predict(data), out)
+        model = _model(ms, path, key)
+        header, rows = _read_csv(csv_path)
+        if model.spec.get("time") is not None:
+            data = _scenarios(csv_path, header, rows, model)
+        else:
+            data = _columns(csv_path, header, rows, list(range(2, len(rows) + 2)), model)
+        prediction = model.predict(data)
+    _write(prediction, out)
+    return tuple(prediction.notes)
 
 
 @contextlib.contextmanager
@@ -352,6 +357,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = _parser().parse_args(argv)
     out, err = sys.stdout, sys.stderr
+    notes: tuple[str, ...] = ()
     try:
         if args.command == "show":
             _show(args.file, out)
@@ -359,10 +365,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             _validate(args.file, out)
         else:
             with _untranslated(out) as csv_out:
-                _predict(args.file, args.csv, args.model, csv_out)
+                notes = _predict(args.file, args.csv, args.model, csv_out)
     except (DazmodelError, _Refusal, OSError) as exc:
         err.write(f"dazmodel: error: {exc}\n")
         return 1
+    for note in notes:  # after the CSV: a fallback's rows, a value outside its range (§9)
+        err.write(f"dazmodel: note: {note}\n")
     return 0
 
 
