@@ -52,4 +52,4 @@
      "time": {"frequency": "Q", "anchoring": {"rule": "decay", "decay": 0.25},
               "correction": "smearing", "smearing": {"residuals": [-0.02, 0.01, 0.015, -0.005]}}},
    "state": {"origin": "2026Q1", "gap": 0.002, "anchor": {"share": [0.41], "x": [0.37]}},
-   "checks": [{"origin": "2026Q1", "input": {"x": [0.38, 0.39]}, "mean": [0.4123, 0.4141]}]}]}
+   "checks": [{"origin": "2026Q1", "input": {"x": [0.38, 0.39]}, "mean": [0.6747072260508991, 0.6785677191845583]}]}]}

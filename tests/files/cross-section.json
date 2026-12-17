@@ -20,7 +20,7 @@
                   "supersedes": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
                   "set": null, "inference": "naive", "x_extra": [1, 2, 3]},
    "x_review": {"note": "unknown keys of an entry are annotations, kept as they are"},
-   "checks": [{"input": {"age": 40, "exposure": 1.0}, "mean": 0.2}]},
+   "checks": [{"input": {"age": 40, "exposure": 1.0}, "mean": 0.3985190410845142}]},
   {"name": "price", "id": "sha256:83448809f55ccacf19da64caf81b9d8e3379637ab82d4f8fceb8c91599827f33",
    "spec": {"kind": "linear", "target": {"series": "price"}, "link": "identity",
      "terms": [

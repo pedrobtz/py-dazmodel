@@ -14,6 +14,7 @@ module.
 
 import copy
 import json
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,7 @@ try:  # absent from the NumPy-only job
 except ImportError:  # pragma: no cover - only in the core-only environment
     pass
 else:
+    from hypothesis import assume
     from hypothesis import strategies as st
 
     from dazmodel._corrections import assigned, smearing_kind
@@ -252,6 +254,33 @@ else:
         return spec, frequency
 
     @st.composite
+    def checks(draw, entry: dict, frequency: str | None) -> dict | None:
+        """A check that rescores (design §8.6): `predict`'s mean on drawn input, or None.
+
+        The input gives every series the terms read, one value per row or
+        period; a model that cannot score it (an anchor too short, a value
+        outside a chain's domain, AR errors) gets no check.
+        """
+        series = sorted({t["series"] for t in entry["spec"]["terms"] if t["type"] == "series"})
+        rows = draw(st.integers(min_value=1, max_value=3))
+        values = st.lists(st.floats(min_value=0.01, max_value=0.99), min_size=rows, max_size=rows)
+        data = {s: draw(values) for s in series}
+        if not frequency and rows == 1 and draw(st.booleans()):
+            data = {s: v[0] for s, v in data.items()}  # a scalar is one row
+        check: dict[str, Any] = {"input": data}
+        try:
+            model = dm.Model.from_dict({k: v for k, v in entry.items() if k != "checks"})
+            with warnings.catch_warnings():  # an overflow on the way is no check either
+                warnings.simplefilter("error", RuntimeWarning)
+                mean = model.predict({"check": data} if frequency else data, levels=()).mean
+        except (dm.DazmodelError, TypeError, RuntimeWarning):
+            return None
+        check["mean"] = mean.tolist() if frequency or rows > 1 else mean.item()
+        if frequency:
+            check["origin"] = entry["state"]["origin"]
+        return check
+
+    @st.composite
     def model_entries(draw, name: str) -> dict:
         spec, frequency = draw(specs())
         entry: dict[str, Any] = {"name": name, "id": dm.identity(spec), "spec": spec}
@@ -305,13 +334,9 @@ else:
                 )
             )
         if draw(st.booleans()):
-            check: dict[str, Any] = {
-                "input": draw(st.dictionaries(names, small, max_size=2)),
-                "mean": draw(small),
-            }
-            if frequency:
-                check["origin"] = draw(periods(frequency))
-            entry["checks"] = [check]
+            check = draw(checks(entry, frequency))
+            if check is not None:
+                entry["checks"] = [check]
         for key in draw(st.lists(unknown_keys, max_size=2, unique=True)):
             entry[key] = draw(json_values)
         return entry
@@ -320,6 +345,8 @@ else:
     def documents(draw) -> dict:
         model_names = draw(st.lists(names, min_size=1, max_size=4, unique=True))
         models = [draw(model_entries(name)) for name in model_names]
+        # One spec is one model in a file (design §5.6).
+        assume(len({m["id"] for m in models}) == len(models))
         doc: dict[str, Any] = {"schema": "dazmodel/1", "models": models}
         if draw(st.booleans()):
             ids = [m["id"] for m in models]

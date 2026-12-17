@@ -6,21 +6,24 @@ Loading is validating. Every way into a `Model` or a `ModelSet` (`load`,
 schema cannot state (`_semantic_problems`). All problems found are raised
 together in one `ValidationError`.
 
-`Model.predict` scores a model (`_predict`); indexing by name or id,
-`default`, `select` and `checks` rescoring come in later stages (roadmap
-Stages 5 and 6).
+`Model.predict` scores a model (`_predict`), and every way in rescores a
+model's `checks` with it (`_check_problems`, design §8.6) once the model has
+no other problem. A `ModelSet` gives a model by position, name or id prefix,
+its `default` model, and a new set from `select` and `add` (design §9, D15).
 """
 
+import datetime
 import math
+import operator
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
 from dazmodel import _corrections, _json, _periods, _predict, _schema
-from dazmodel._errors import UnsupportedError, ValidationError
-from dazmodel._ids import canonical, identity
-from dazmodel._limits import MAX_MODELS, SYMMETRY
+from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
+from dazmodel._ids import canonical, identity, set_identity
+from dazmodel._limits import CHECK, MAX_MODELS, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
@@ -31,6 +34,12 @@ _VERSION = re.compile(r"dazmodel/([0-9]+)")
 
 # The parts of an entry that are not annotations (design §5.2).
 _PARTS = ("name", "id", "spec", "state")
+
+# What starts an id, and so a key that `ModelSet` reads as an id prefix (design §9).
+_ID_PREFIX = "sha256:"
+
+# The name of the one scenario a time-series check holds, in messages (design §8.6).
+_CHECK_SCENARIO = "check"
 
 
 Problem = tuple[str, str]
@@ -213,10 +222,28 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
         state = entry.get("state")
         if isinstance(state, Mapping):
             out += _period_problems(state.get("origin"), frequency, f"{base}/state/origin")
+        origin = state.get("origin") if isinstance(state, Mapping) else None
         checks = entry.get("checks")
         for k, check in enumerate(checks if isinstance(checks, list) else []):
-            if isinstance(check, Mapping):
-                out += _period_problems(check.get("origin"), frequency, f"{base}/checks/{k}/origin")
+            if not isinstance(check, Mapping):
+                continue
+            where = f"{base}/checks/{k}/origin"
+            wrong = _period_problems(check.get("origin"), frequency, where)
+            out += wrong
+            assumed = check.get("origin")
+            if (
+                not wrong
+                and isinstance(assumed, str)
+                and isinstance(origin, str)
+                and _periods.ordinal(assumed, frequency) != _periods.ordinal(origin, frequency)
+            ):
+                out.append(
+                    (
+                        where,
+                        f"is {assumed!r}, but the state's origin is {origin!r}: a check is "
+                        "rescored from the file's state, so it assumes that origin (§8.6)",
+                    )
+                )
     return out
 
 
@@ -232,6 +259,100 @@ def _name_problems(names: Sequence[Any]) -> list[Problem]:
             )
         else:
             seen[name] = i
+    return out
+
+
+def _id_problems(ids: Sequence[Any], names: Sequence[Any]) -> list[Problem]:
+    """One model per id in a file (design §5.6): `set.entries` and lookup are keyed by id."""
+    out: list[Problem] = []
+    seen: dict[str, int] = {}
+    for i, model_id in enumerate(ids):
+        if not isinstance(model_id, str):
+            continue
+        if model_id in seen:
+            j = seen[model_id]
+            out.append(
+                (
+                    f"/models/{i}/id",
+                    f"the id {model_id} is already that of /models/{j} ({names[j]!r}): two "
+                    "models of one spec are one model, and a file holds each once (§5.6)",
+                )
+            )
+        else:
+            seen[model_id] = i
+    return out
+
+
+def _number(x: Any) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool)
+
+
+def _check_problems(model: "Model", base: str) -> list[Problem]:
+    """Each of `model`'s checks rescored with `predict` (design §8.6).
+
+    Without a time layer a check's ``input`` is `predict`'s data; with one it
+    is a single scenario, scored from the model's own ``state`` (whose
+    origin the check names, as `_model_problems` has made sure). The mean is
+    compared with the stored one value by value, to `CHECK` times
+    max(1, |stored|).
+    """
+    checks = model.checks
+    if not checks:
+        return []
+    name = model.name
+    if model.spec.get("errors") is not None:
+        return [
+            (
+                f"{base}/checks",
+                f"model {name!r} has AR errors (spec.errors), which dazmodel scores from "
+                "version 0.2: this model needs a newer dazmodel to rescore its checks (§8.6)",
+            )
+        ]
+    out: list[Problem] = []
+    for k, check in enumerate(checks):
+        where = f"{base}/checks/{k}"
+        data = _thaw(check["input"])
+        if model.state is not None:
+            data = {_CHECK_SCENARIO: data}
+        try:
+            got = model.predict(data, levels=()).mean
+        except (InputError, TypeError) as exc:
+            at = (
+                f"{where}/input"
+                if getattr(exc, "series", None) or isinstance(exc, TypeError)
+                else where
+            )
+            out.append((at, f"model {name!r}: the check cannot be rescored: {exc}"))
+            continue
+        stored = check["mean"]
+        values = list(stored) if isinstance(stored, tuple) else [stored]
+        if len(values) != len(got):
+            out.append(
+                (
+                    f"{where}/mean",
+                    f"model {name!r}: has {_count(len(values), 'value')}, but the input gives "
+                    f"{_count(len(got), 'row')}",
+                )
+            )
+            continue
+        bad = [
+            j
+            for j, (g, v) in enumerate(zip(got.tolist(), values, strict=True))
+            if not abs(g - v) <= CHECK * max(1.0, abs(v))
+        ]
+        if not bad:
+            continue
+        j = bad[0]
+        at = f"{where}/mean/{j}" if isinstance(stored, tuple) else f"{where}/mean"
+        more = f"; {len(bad)} of {len(values)} values differ" if len(bad) > 1 else ""
+        out.append(
+            (
+                at,
+                f"model {name!r}: rescores to {got[j].item()!r}, not {values[j]!r}: they "
+                f"differ by {abs(got[j].item() - values[j]):.3g}, more than {CHECK:g} times "
+                f"max(1, |mean|) (§8.6){more}",
+            )
+        )
     return out
 
 
@@ -266,10 +387,22 @@ def _document_problems(doc: Any) -> list[Problem]:
     out = list(found)
     for i, entry in enumerate(models):
         out += _model_problems(entry, f"/models/{i}", found)
-    out += _name_problems([m.get("name") if isinstance(m, Mapping) else None for m in models])
+    names = [m.get("name") if isinstance(m, Mapping) else None for m in models]
+    out += _name_problems(names)
+    # Only ids that are right for their spec: a wrong one has its own problem.
+    ids = [
+        m.get("id") if isinstance(m, Mapping) and not _under(f"/models/{i}/id", out) else None
+        for i, m in enumerate(models)
+    ]
+    out += _id_problems(ids, names)
     ids = {m["id"] for m in models if isinstance(m, Mapping) and isinstance(m.get("id"), str)}
     out += _set_problems(doc.get("set"), ids)
     return list(dict.fromkeys(out))
+
+
+def _today() -> str:
+    """The date `ModelSet.select` records when it is given none, as ISO 8601."""
+    return datetime.date.today().isoformat()
 
 
 def _refuse_newer(doc: Any) -> None:
@@ -327,7 +460,10 @@ class Model:
     ValidationError
         Listing every problem, by JSON pointer into the model entry
         (``/spec/terms/0/estimate``): values that are not finite JSON, the
-        schema's rules and the checks of design §7.3.
+        schema's rules and the checks of design §7.3. A model with no
+        other problem then has each of its `checks` rescored with
+        `predict` (design §8.6); one that does not reproduce its mean to
+        1e-10 is a problem at ``/checks/<k>/mean``.
 
     Examples
     --------
@@ -344,7 +480,7 @@ class Model:
     -0.034
     """
 
-    __slots__ = ("_annotations", "_id", "_key", "_name", "_spec", "_state")
+    __slots__ = ("_annotations", "_id", "_key", "_name", "_set_id", "_spec", "_state")
 
     def __init__(
         self,
@@ -377,6 +513,9 @@ class Model:
         if problems:
             raise ValidationError(problems)
         self._set(_schema.shaped(entry, "#/$defs/model"))
+        problems = _check_problems(self, "")
+        if problems:
+            raise ValidationError(problems)
 
     def _set(self, entry: dict[str, Any]) -> None:
         put = object.__setattr__
@@ -386,6 +525,17 @@ class Model:
         put(self, "_state", _freeze(entry["state"]) if "state" in entry else None)
         put(self, "_annotations", _freeze({k: v for k, v in entry.items() if k not in _PARTS}))
         put(self, "_key", None)
+        put(self, "_set_id", None)
+
+    def _in_set(self, set_id: str | None) -> Self:
+        """This model as a member of the set whose id is `set_id`, which `save` cites (§5.6)."""
+        if set_id == self._set_id:
+            return self
+        model = object.__new__(type(self))
+        for slot in self.__slots__:
+            object.__setattr__(model, slot, getattr(self, slot))
+        object.__setattr__(model, "_set_id", set_id)
+        return model
 
     @classmethod
     def _shaped(cls, entry: dict[str, Any]) -> Self:
@@ -411,13 +561,18 @@ class Model:
         Raises
         ------
         ValidationError
-            Listing every problem, by JSON pointer into `entry`.
+            Listing every problem, by JSON pointer into `entry`, a check
+            that does not rescore included.
         """
         entry = _json.plain(entry)
         problems = _entry_problems(entry, "")
         if problems:
             raise ValidationError(problems)
-        return cls._shaped(_schema.shaped(entry, "#/$defs/model"))
+        model = cls._shaped(_schema.shaped(entry, "#/$defs/model"))
+        problems = _check_problems(model, "")
+        if problems:
+            raise ValidationError(problems)
+        return model
 
     @property
     def name(self) -> str:
@@ -571,14 +726,26 @@ class Model:
         return out
 
     def save(self, path_or_file: Any) -> None:
-        """Write a file holding this model alone, with the same id (design §9).
+        """Write a file holding this model alone, with the same id: extraction (design §5.6, §9).
+
+        A model taken from a `ModelSet` that has a ``set`` block is written
+        with ``provenance.set`` set to that set's id (`ModelSet.id`), which
+        does not change when a choice is recorded, so the file says which
+        search or review it came from. The model itself is not changed:
+        ``provenance`` is not part of the id.
 
         Parameters
         ----------
         path_or_file
             A path, or a file object open for writing (binary or text).
         """
-        ModelSet([self]).save(path_or_file)
+        if self._set_id is None:
+            ModelSet([self]).save(path_or_file)
+            return
+        entry = self.to_dict()
+        entry["provenance"] = {**entry.get("provenance", {}), "set": self._set_id}
+        cited = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
+        ModelSet._unchecked((cited,), None).save(path_or_file)
 
     def _canonical(self) -> bytes:
         if self._key is None:
@@ -606,10 +773,17 @@ class Model:
         return self
 
     def __reduce__(self) -> tuple:
-        return (type(self).from_dict, (self.to_dict(),))
+        if self._set_id is None:
+            return (type(self).from_dict, (self.to_dict(),))
+        return (_member, (type(self), self.to_dict(), self._set_id))
 
     def __repr__(self) -> str:
         return f"Model(name={self._name!r}, id={self._id[:19] + '...'!r})"
+
+
+def _member(cls: type[Model], entry: dict[str, Any], set_id: str) -> Model:
+    """A pickled member of a set: read as `from_dict` reads it, still citing its set."""
+    return cls.from_dict(entry)._in_set(set_id)
 
 
 # --- ModelSet ---------------------------------------------------------------------------------
@@ -618,13 +792,17 @@ class Model:
 class ModelSet(Sequence[Model]):
     """The models of one file, in file order, with the file's optional `set` (design §5.1, §5.6).
 
-    A read-only sequence of `Model`: ``len``, iteration, ``in`` and
-    indexing by position. `load` returns one; `save` writes one.
+    A read-only sequence of `Model`: ``len``, iteration, and indexing by
+    position, by name and by id, where a unique prefix of an id is enough
+    (``ms["sha256:28a8"]``). ``in`` takes a `Model`, a name or an id
+    prefix. `load` returns one; `save` writes one. `select` and `add`
+    return a new set.
 
     Parameters
     ----------
     models
-        `Model` objects, at most 1,000, with distinct names.
+        `Model` objects, at most 1,000, with distinct names and distinct
+        ids (one spec is one model, design §5.6).
     set
         The ``set`` block of design §5.6 (``kind``, ``entries``,
         ``selected``, ...), or None. Its ``entries`` and ``selected`` must
@@ -634,6 +812,10 @@ class ModelSet(Sequence[Model]):
     ----------
     set : Mapping or None
         The ``set`` block, read-only.
+    id : str or None
+        The set id (design §5.6), or None without a ``set`` block.
+    names : tuple of str
+        The models' names, in file order.
 
     Raises
     ------
@@ -642,9 +824,24 @@ class ModelSet(Sequence[Model]):
     ValidationError
         Listing every problem by JSON pointer into the file the set would
         save (``/models/1/name``, ``/set/kind``).
+
+    Examples
+    --------
+    >>> import dazmodel as dm
+    >>> def const(name, estimate):
+    ...     return dm.Model(name, {"kind": "linear", "target": {"series": "y"},
+    ...                            "terms": [{"name": "const", "type": "const",
+    ...                                       "estimate": estimate}]})
+    >>> ms = dm.ModelSet([const("a", 1.0), const("b", 2.0)])
+    >>> ms.names
+    ('a', 'b')
+    >>> ms["b"].predict({"x": [0, 0]}).mean
+    array([2., 2.])
+    >>> ms.select("b", date="2026-12-17").predict({"x": [0]}).mean
+    array([2.])
     """
 
-    __slots__ = ("_key", "_models", "_set")
+    __slots__ = ("_id", "_key", "_models", "_set")
 
     def __init__(
         self, models: Iterable[Model] = (), *, set: Mapping[str, Any] | None = None
@@ -659,7 +856,9 @@ class ModelSet(Sequence[Model]):
         problems: list[Problem] = []
         if len(models) > MAX_MODELS:
             problems.append(("/models", f"has {len(models)} models; at most {MAX_MODELS} allowed"))
-        problems += _name_problems([m.name for m in models])
+        names = [m.name for m in models]
+        problems += _name_problems(names)
+        problems += _id_problems([m.id for m in models], names)
         the_set = None
         if set is not None:
             try:
@@ -675,9 +874,18 @@ class ModelSet(Sequence[Model]):
 
     def _init(self, models: tuple[Model, ...], the_set: dict | None) -> None:
         put = object.__setattr__
-        put(self, "_models", models)
+        set_id = None if the_set is None else set_identity(the_set, [m.id for m in models])
+        put(self, "_models", tuple(m._in_set(set_id) for m in models))
         put(self, "_set", None if the_set is None else _freeze(the_set))
+        put(self, "_id", set_id)
         put(self, "_key", None)
+
+    @classmethod
+    def _unchecked(cls, models: tuple[Model, ...], the_set: dict | None) -> Self:
+        """A set of models already checked, with a `set` already validated and shaped."""
+        out = object.__new__(cls)
+        out._init(models, the_set)
+        return out
 
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> Self:
@@ -698,7 +906,8 @@ class ModelSet(Sequence[Model]):
         UnsupportedError
             When ``schema`` names a later major version than ``dazmodel/1``.
         ValidationError
-            Listing every problem, by JSON pointer into `doc`.
+            Listing every problem, by JSON pointer into `doc`, a check
+            that does not rescore included.
         """
         _refuse_newer(doc)
         return cls._from_plain(_json.plain(doc))
@@ -707,29 +916,233 @@ class ModelSet(Sequence[Model]):
     def _from_plain(cls, doc: Any) -> Self:
         _refuse_newer(doc)
         problems = _document_problems(doc)
+        entries = doc.get("models") if isinstance(doc, Mapping) else None
+        models: list[Model] = []
+        for i, entry in enumerate(entries if isinstance(entries, list) else []):
+            if _under(f"/models/{i}", problems):
+                continue  # a model with a problem cannot be scored: its own problem says why
+            model = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
+            models.append(model)
+            problems += _check_problems(model, f"/models/{i}")
         if problems:
             raise ValidationError(problems)
-        models = tuple(Model._shaped(_schema.shaped(m, "#/$defs/model")) for m in doc["models"])
         the_set = _schema.shaped(doc["set"], "#/$defs/set") if "set" in doc else None
-        out = object.__new__(cls)
-        out._init(models, the_set)
-        return out
+        return cls._unchecked(tuple(models), the_set)
 
     @property
     def set(self) -> Mapping[str, Any] | None:
         return self._set
 
+    @property
+    def id(self) -> str | None:
+        """The set id (design §5.6), or None for a set without a ``set`` block.
+
+        ``"sha256:"`` and the hex SHA-256 of the canonical form of
+        ``{"dazmodel": 1, "models": [<model ids in file order>],
+        "set": {"kind": ..., "entries": ..., "search": ..., "incumbent": ...}}``,
+        keys the ``set`` block lacks left out. ``selected``,
+        ``full_results`` and unknown keys are not in it, so `select` keeps
+        it; it is what a model extracted with `Model.save` cites in
+        ``provenance.set``.
+        """
+        return self._id
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(m.name for m in self._models)
+
+    @property
+    def default(self) -> Model:
+        """The only model, else the selected one (design §9, D15).
+
+        Raises
+        ------
+        AmbiguousModelError
+            When the set has several models and none is selected.
+        LookupError
+            When the set has no model.
+        """
+        if len(self._models) == 1:
+            return self._models[0]
+        selected = self._set.get("selected") if self._set is not None else None
+        if selected is not None:
+            return self[selected["id"]]
+        if not self._models:
+            raise LookupError("the set has no model")
+        raise AmbiguousModelError(
+            f"the set has {len(self._models)} models and none is selected: take one by name, "
+            f"ms[{self._models[0].name!r}], or record a choice with ms.select(...) (D15)"
+        )
+
+    def predict(
+        self, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"
+    ) -> Prediction:
+        """``self.default.predict(...)``: the only or the selected model's prediction (D15).
+
+        Never a list: with several models and none selected this is an
+        `AmbiguousModelError`, whatever `data` holds. The arguments are
+        `Model.predict`'s.
+
+        Returns
+        -------
+        Prediction
+
+        Raises
+        ------
+        AmbiguousModelError
+            When the set has several models and none is selected.
+        """
+        return self.default.predict(data, levels=levels, history=history, what=what)
+
+    def select(
+        self,
+        key: Any,
+        *,
+        reviewer: str | None = None,
+        date: str | None = None,
+        reason: str | None = None,
+    ) -> "ModelSet":
+        """A new set that records `key`'s model as the chosen one (design §5.6, §10.2).
+
+        ``set.selected`` becomes ``{"id", "reviewer", "date", "reason"}``,
+        the keys given; everything else is kept, so the set id and every
+        model id stay as they are. A set without a ``set`` block gets
+        ``{"kind": "collection"}``.
+
+        Parameters
+        ----------
+        key
+            Anything indexing takes: a position, a name or an id prefix.
+        reviewer, reason
+            Who chose, and why; left out when None.
+        date
+            When, as text; None records today's date, ``YYYY-MM-DD``.
+
+        Returns
+        -------
+        ModelSet
+
+        Raises
+        ------
+        KeyError, IndexError, AmbiguousModelError, TypeError
+            As indexing raises them for `key`.
+        ValidationError
+            When `reviewer`, `date` or `reason` is not a string.
+        """
+        model = self[key]
+        chosen: dict[str, Any] = {"id": model.id}
+        if reviewer is not None:
+            chosen["reviewer"] = reviewer
+        chosen["date"] = _today() if date is None else date
+        if reason is not None:
+            chosen["reason"] = reason
+        the_set = {"kind": "collection"} if self._set is None else _thaw(self._set)
+        the_set["selected"] = chosen
+        return ModelSet(self._models, set=the_set)
+
+    def add(self, model: Model) -> "ModelSet":
+        """A new set with `model` after the others, and the same ``set`` block.
+
+        Raises
+        ------
+        TypeError
+            When `model` is not a `Model`.
+        ValidationError
+            When the set already has a model of its name or of its id.
+        """
+        the_set = None if self._set is None else _thaw(self._set)
+        return ModelSet((*self._models, model), set=the_set)
+
+    def table(self) -> list[dict[str, Any]]:
+        """One row per model, in file order: what ``dazmodel show`` prints (design §9).
+
+        Each row has ``name``, ``id``, ``estimator`` (``fit.estimator``, or
+        None), ``terms`` (the term names, a tuple) and then every numeric
+        value at the top of any model's ``fit`` (``r2``, ``aic``,
+        ``deviance``), in the order first seen, None where a model has
+        none. Plain values only, so ``pandas.DataFrame(ms.table())`` is the
+        table as a frame and no pandas is needed here.
+        """
+        base = ("name", "id", "estimator", "terms")
+        statistics: dict[str, None] = {}
+        for m in self._models:
+            for key, value in (m.fit or {}).items():
+                if key not in base and _number(value):
+                    statistics.setdefault(key)
+        rows = []
+        for m in self._models:
+            fit = m.fit or {}
+            row: dict[str, Any] = {
+                "name": m.name,
+                "id": m.id,
+                "estimator": fit.get("estimator"),
+                "terms": tuple(t["name"] for t in m.spec["terms"]),
+            }
+            for key in statistics:
+                row[key] = fit[key] if _number(fit.get(key)) else None
+            rows.append(row)
+        return rows
+
     def __len__(self) -> int:
         return len(self._models)
 
     @overload
-    def __getitem__(self, index: SupportsIndex) -> Model: ...
+    def __getitem__(self, key: SupportsIndex | str) -> Model: ...
     @overload
-    def __getitem__(self, index: slice) -> Sequence[Model]: ...
-    def __getitem__(self, index):
-        if isinstance(index, slice):
-            return self._models[index]
-        return self._models[index]
+    def __getitem__(self, key: slice) -> Sequence[Model]: ...
+    def __getitem__(self, key):
+        """A model by position, name or id (a unique prefix is enough); a slice gives a tuple.
+
+        A string that starts with ``sha256:`` is an id prefix (no name
+        does, design §9); any other string is a name.
+
+        Raises
+        ------
+        IndexError
+            A position past the end.
+        KeyError
+            No model of that name, or whose id starts with that prefix.
+        AmbiguousModelError
+            An id prefix that matches several models, which it names.
+        TypeError
+            A key that is not a position, a slice or a string.
+        """
+        if isinstance(key, slice):
+            return self._models[key]
+        if isinstance(key, str):
+            return self._find(key)
+        try:
+            position = operator.index(key)
+        except TypeError:
+            raise TypeError(
+                "a ModelSet is indexed by position, name or id prefix, "
+                f"not by a {type(key).__name__}"
+            ) from None
+        return self._models[position]
+
+    def _find(self, key: str) -> Model:
+        if key.startswith(_ID_PREFIX):
+            found = [m for m in self._models if m.id.startswith(key)]
+            if len(found) > 1:
+                listed = ", ".join(repr(m.name) for m in found)
+                raise AmbiguousModelError(
+                    f"the id prefix {key!r} matches {len(found)} models, {listed}: "
+                    "give more of the id"
+                )
+            if not found:
+                raise KeyError(f"no model's id starts with {key!r}")
+            return found[0]
+        for m in self._models:
+            if m.name == key:
+                return m
+        raise KeyError(f"no model is named {key!r}; the names are {list(self.names)!r}")
+
+    def __contains__(self, value: object) -> bool:
+        if isinstance(value, str):
+            if value.startswith(_ID_PREFIX):
+                return any(m.id.startswith(value) for m in self._models)
+            return any(m.name == value for m in self._models)
+        return isinstance(value, Model) and any(m == value for m in self._models)
 
     def __iter__(self) -> Iterator[Model]:
         return iter(self._models)

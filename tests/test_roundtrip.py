@@ -207,8 +207,9 @@ def test_a_model_saves_alone_with_its_id(tmp_path):
 
     assert len(back) == 1
     assert back.set is None
-    assert back[0] == ms[1]
     assert back[0].id == ms[1].id
+    # Extracted from a set block, it cites the set (design §5.6); nothing else changes.
+    assert back[0].to_dict() == {**ms[1].to_dict(), "provenance": {"set": ms.id}}
 
 
 @pytest.mark.core
