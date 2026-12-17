@@ -978,3 +978,71 @@ def test_canonical_counts_the_depth_of_objects_as_of_arrays():
     assert caught.value.problems == (
         ("/a" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
     )
+
+
+# --- set.by (design §5.6, §7.3, #52) ----------------------------------------------------------
+
+BY_LIMIT = 64  # design §7.3, written out: `_limits.MAX_BY` must say the same
+
+
+def _by(n: int) -> tuple[list[dm.Model], dict]:
+    """One constant model, routed by a key of `n` columns, and the segmented document."""
+    m = dm.Model("a", {"kind": "linear", "target": {"series": "y"},
+                       "terms": [{"name": "const", "type": "const", "estimate": 1.0}]})  # fmt: skip
+    columns = [f"c{i}" for i in range(n)]
+    doc = {"schema": "dazmodel/1", "models": [m.to_dict()],
+           "set": {"kind": "segmented", "by": columns,
+                   "routes": [{"key": dict.fromkeys(columns, "v"), "id": m.id}]}}  # fmt: skip
+    return [m], doc
+
+
+def _every_way_in(n: int) -> list:
+    """`load`, `ModelSet.from_dict`, the constructor and `segmented()` on a key of `n` columns."""
+    models, doc = _by(n)
+    columns = doc["set"]["by"]
+    return [
+        lambda: _load_text(json.dumps(doc)),
+        lambda: ModelSet.from_dict(doc),
+        lambda: ModelSet(models, set=doc["set"]),
+        lambda: dm.segmented({("v",) * n: models[0]}, by=columns),
+    ]
+
+
+def test_the_by_limit_is_the_designs_issue_52():
+    from dazmodel import _limits
+
+    assert _limits.MAX_BY == BY_LIMIT
+
+
+@pytest.mark.parametrize("n", [BY_LIMIT - 1, BY_LIMIT])
+def test_by_up_to_the_limit_loads_by_every_way_in_issue_52(n):
+    for way in _every_way_in(n):
+        assert len(way().set["by"]) == n
+
+
+def test_by_past_the_limit_is_refused_at_set_by_by_every_way_in_issue_52():
+    for way in _every_way_in(BY_LIMIT + 1):
+        with pytest.raises(ValidationError) as caught:
+            way()
+        assert caught.value.problems == (
+            ("/set/by", f"has {BY_LIMIT + 1} items; at most {BY_LIMIT} allowed"),
+        )
+
+
+def test_a_long_by_is_refused_in_linear_time_issue_52():
+    """`uniqueItems` and the key checks were quadratic: 16,000 columns took 32 s (#52)."""
+    import time
+
+    _, doc = _by(200_000)
+    doc["set"]["by"][-1] = "c0"  # one repeated column, found too
+    text = json.dumps(doc)
+
+    start = time.perf_counter()
+    problems = _problems(text)
+    elapsed = time.perf_counter() - start
+
+    assert problems == [
+        ("/set/by", f"has 200000 items; at most {BY_LIMIT} allowed"),
+        ("/set/by/199999", '"c0" repeats /set/by/0'),
+    ]
+    assert elapsed < 20, f"{elapsed:.1f} s: quadratic in the columns"

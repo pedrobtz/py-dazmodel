@@ -357,6 +357,7 @@
           "description": "The key columns of a segmented set, in the order a tuple key lists them.",
           "type": "array",
           "minItems": 1,
+          "maxItems": 64,
           "uniqueItems": true,
           "items": {"type": "string", "minLength": 1}
         },

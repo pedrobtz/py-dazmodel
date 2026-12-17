@@ -234,6 +234,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
     by = the_set.get("by")
     if _under("/set/by", found) or not isinstance(by, list):
         by = None  # the schema has refused the columns: the keys are not checked against them
+    columns = frozenset(by or ())  # membership in linear time (#52)
     routes = the_set.get("routes")
     routes = routes if isinstance(routes, list) else []
     seen: dict[bytes, int] = {}
@@ -254,7 +255,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                     (f"{here}/key/{_escape(column)}", f"{column!r} is required: set.by names it")
                 )
         for column in key:
-            if column not in by:
+            if column not in columns:
                 out.append(
                     (
                         f"{here}/key/{_escape(column)}",
@@ -274,7 +275,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                         f"{first[0]}: one key column's values are all strings or all integers",
                     )
                 )
-        if set(key) == set(by) and not _under(f"{here}/key", found):
+        if key.keys() == columns and not _under(f"{here}/key", found):
             try:
                 text = canonical(dict(key))
             except ValidationError:  # pragma: no cover - the schema has refused such a value

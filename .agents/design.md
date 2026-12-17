@@ -650,6 +650,7 @@ tested at limit − 1, limit and limit + 1:
 | Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
 | `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
 | Models in a file | 1,000 | Finalists and segments (D7) are tens to hundreds. In the schema as `maxItems`; `ModelSet` applies it too. |
+| Key columns of a segmented set, `set.by` | 64 | Settled 2026-12-17 (Stage 15, review, #52). A segment is named by a few columns (a region, a band), and every route's key holds all of them, so a longer `by` is not a routing but a file built to be slow. In the schema as `maxItems`, so every way in refuses it at `/set/by`. `uniqueItems` groups the items by their JSON value and the key checks look columns up in a set, so both are linear in the columns; they were quadratic (16,000 columns took 32 s). |
 
 Strict parsing refuses, besides duplicate keys and `NaN`, `Infinity` and
 `-Infinity`: a number that overflows binary64 (`1e400`, which Python

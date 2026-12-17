@@ -1,6 +1,15 @@
 """The reader's limits (design §7.3) and tolerances (§5.3, §8.6, §10.1); each value and its reason is there."""
 
-__all__ = ["CHECK", "MAX_BYTES", "MAX_DEPTH", "MAX_DRAWS", "MAX_MODELS", "PARITY", "SYMMETRY"]
+__all__ = [
+    "CHECK",
+    "MAX_BY",
+    "MAX_BYTES",
+    "MAX_DEPTH",
+    "MAX_DRAWS",
+    "MAX_MODELS",
+    "PARITY",
+    "SYMMETRY",
+]
 
 # A file's size in bytes: 64 MiB. A 1,000-term covariance matrix is about 25 MB.
 MAX_BYTES = 64 * 2**20
@@ -13,6 +22,10 @@ MAX_MODELS = 1000
 
 # `spec.time.draws`; the schema's maximum states the same number.
 MAX_DRAWS = 1_000_000
+
+# A segmented set's key columns, `set.by`; the schema's `maxItems` states the same number. A
+# segment is named by a few columns (a region, a band); a key holds every one of them.
+MAX_BY = 64
 
 # The covariance matrix's symmetry, in correlation units: |S[i][j] - S[j][i]| may be at most
 # this times sqrt(|S[i][i]| |S[j][j]|) (design §5.3). Rounding in a fitted covariance is

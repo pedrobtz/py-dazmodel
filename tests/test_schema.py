@@ -18,7 +18,7 @@ import pytest
 from _documents import EXAMPLES, example, mutations
 
 from dazmodel import _schema
-from dazmodel._limits import MAX_DRAWS, MAX_MODELS
+from dazmodel._limits import MAX_BY, MAX_DRAWS, MAX_MODELS
 
 try:  # absent from the NumPy-only job
     import jsonschema
@@ -113,6 +113,7 @@ def test_the_schema_states_the_readers_limits():
 
     assert schema["properties"]["models"]["maxItems"] == MAX_MODELS
     assert schema["$defs"]["time"]["properties"]["draws"]["maximum"] == MAX_DRAWS
+    assert schema["$defs"]["set"]["properties"]["by"]["maxItems"] == MAX_BY == 64
 
 
 @pytest.mark.core
@@ -217,6 +218,11 @@ KEYWORD_CASES = [
             [{"a": 1}, {"b": 1}],
             [None, None],
             ["a", "b", "a"],
+            # Grouped by value since #52: order within arrays counts, within objects not.
+            [[1, 2], [2, 1]],
+            [{"a": [1], "b": None}, {"b": None, "a": [1.0]}],
+            [0.0, -0.0, False, None, "0", [0]],
+            ["a", "b", "a", "b", "a"],
             "aa",
             {},
         ],
