@@ -1084,10 +1084,11 @@ CSV is long, with a `scenario` column for time-series models.
     by pandas' `to_csv(index=False)`, character for character: numbers
     in shortest round-trip form, with `\n` line endings. Settled
     2026-12-17 (Stage 12): `\n` on every platform, Windows included,
-    where stdout would write `\r\n`; the output is the same bytes
-    wherever it is made, as pandas' `to_csv` writes them, and a reader
-    diffing two runs sees no change of platform. `show` and `validate`
-    are text for a person and keep the platform's line endings.
+    where stdout would write `\r\n` (and pandas' default
+    `lineterminator`, `os.linesep`, too): the output is the same bytes
+    wherever it is made, so two runs diff clean across platforms.
+    `show` and `validate` are text for a person and keep the
+    platform's line endings.
   - **The CSV** is UTF-8, a byte order mark allowed, with a header row.
     A time-series model needs a `scenario` column. Its rows are each
     scenario's periods after the origin, in order, and scenarios come in
@@ -1296,8 +1297,9 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   `alpha_` and `l1_ratio_`; a parameter left at scikit-learn's
   `"deprecated"` or `"warn"` sentinel, as 1.10's LogisticRegression `C`
   is, is left out, settled 2026-12-17 (Stage 12): it is not a value the
-  estimator used, and the one it used, `alpha`, is there), `classes` for LogisticRegression and
-  `pipeline` (the steps' class names) for a pipeline.
+  estimator used, and the one it used, `alpha`, is there), `classes`
+  for LogisticRegression and `pipeline` (the steps' class names) for a
+  pipeline.
 
 ### 10.2 dazsubset
 

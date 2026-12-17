@@ -62,7 +62,7 @@ checks something the stage introduces and later stages build on.
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | [#27](https://github.com/pedrobtz/py-dazmodel/pull/27) | 2026-12-17 |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | [#28](https://github.com/pedrobtz/py-dazmodel/pull/28) | 2026-12-17 |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | [#31](https://github.com/pedrobtz/py-dazmodel/pull/31) | 2026-12-17 |
-| 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | | |
+| 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | [#38](https://github.com/pedrobtz/py-dazmodel/pull/38) | 2026-12-17 |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | | |
 | 14 | [Review](#stage-14--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | | |
 
@@ -787,6 +787,18 @@ fixed.
   commit.
 
 **Design.** [§3](design.md#3-goals-and-non-goals).
+
+Done 2026-12-17. The full run on 950008a failed only on the lowest
+dependencies: the round-trip property's conditioning filter missed a
+small growth denominator made by a `log`. The filter is now a bound on
+binary64 rounding through the chain, and the tolerance is unchanged.
+The comments on #14 added four more items. `predict` raises only its
+`InputError` on an overflow. `fit.params` leaves out scikit-learn's
+sentinels. The CLI's CSV ends lines in `\n` on every platform (design
+§9). CI runs once per pull request event. The coverage floor is 99%
+(statements), the level every leg reached, so it is above the 95% asked.
+The Docs `deploy` job needs GitHub Pages enabled, which is a repository
+setting for the owner, and is left as it is.
 
 ## Stage 13 — v0.1.0 readiness
 
