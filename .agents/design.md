@@ -596,6 +596,15 @@ left out are different specs, so `"lag": 0` or `"chain": []` and no
 `lag` or `chain` give different ids; both are legal. A producer should
 always omit defaults or always write them; the adapters omit them.
 
+Settled 2026-12-17 (Stage 15, review, #54): **a string is its value.** A
+`str` subclass that overrides `__str__`, such as a `(str, Enum)` member
+(`str(Segment.SME)` is `'Segment.SME'` where `Segment.SME == "sme"`), is
+read as the string it equals wherever a value becomes JSON or text: in
+what `Model`, `ModelSet` and `segmented()` are given (keys too), in a
+routing key, and in a prediction's scenario, period and note labels.
+Reason: `json` writes it and `canonical()` hashes it so, and `identity(spec)`
+must equal `Model(name, spec).id` for any producer.
+
 The data fingerprint is not in the id (D5): an identical equation is the
 same model whatever data produced it, and `provenance.data` records the
 data.

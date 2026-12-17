@@ -18,7 +18,7 @@ import numpy as np
 from dazmodel._errors import ValidationError
 from dazmodel._limits import MAX_BYTES, MAX_DEPTH
 
-__all__ = ["dumps", "parse", "plain", "read"]
+__all__ = ["dumps", "parse", "plain", "read", "text"]
 
 _INTEGER_LIMIT = 2**53
 
@@ -63,6 +63,16 @@ def _integer(text: str) -> int | _HugeInteger:
     return int(text) if len(text) <= _INTEGER_DIGITS else _HugeInteger(text)
 
 
+def text(x: Any) -> str:
+    """A string's value as a plain `str`, as JSON writes it and the id hashes it (#54).
+
+    ``str(x)`` is not the value of a `str` subclass that overrides ``__str__``,
+    such as a ``(str, Enum)`` member: ``str(Segment.SME)`` is ``'Segment.SME'``
+    where ``Segment.SME == 'sme'``. Anything else is ``str(x)``.
+    """
+    return str.__str__(x) if isinstance(x, str) else str(x)
+
+
 def _escape(key: str) -> str:
     return key.replace("~", "~0").replace("/", "~1")
 
@@ -102,7 +112,7 @@ def _plain(x: Any, pointer: str, depth: int, parsed: bool, out: list[Problem]) -
         problem = _unicode_problem(x)
         if problem:
             out.append((pointer, problem))
-        return str(x)
+        return text(x)
     if isinstance(x, int | np.integer):
         n = int(x)
         if not -_INTEGER_LIMIT < n < _INTEGER_LIMIT:
@@ -135,7 +145,7 @@ def _plain(x: Any, pointer: str, depth: int, parsed: bool, out: list[Problem]) -
             problem = _unicode_problem(key)
             if problem:
                 out.append((where, f"the key {problem.removeprefix('the string ')}"))
-            result[str(key)] = _plain(value, where, depth + 1, parsed, out)
+            result[text(key)] = _plain(value, where, depth + 1, parsed, out)
         return result
     out.append((pointer, f"a {type(x).__name__} is not a JSON value"))
     return None

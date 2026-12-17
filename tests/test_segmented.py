@@ -12,6 +12,7 @@ tests/test_cli.py.
 """
 
 import copy
+import enum
 import hashlib
 import io
 import json
@@ -318,6 +319,40 @@ def test_a_string_key_matches_the_same_string_only(value, matches):
     p = seg.predict({"segment": np.array([value], dtype=object), "ltv": [0.5], "band": [1]})
 
     assert (p.notes == ()) is matches
+
+
+class _Segment(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    """Segment labels as a common idiom writes them: ``str(_Segment.SME)`` is '_Segment.SME'."""
+
+    RETAIL = "retail"
+    SME = "sme"
+
+
+class _StrSegment(enum.StrEnum):
+    RETAIL = "retail"
+    SME = "sme"
+
+
+class _Column(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    SEGMENT = "segment"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("kind", [_Segment, _StrSegment], ids=["str-enum", "StrEnum"])
+def test_str_subclass_keys_are_written_and_matched_by_their_value_issue_54(kind):
+    """A string is its value (§5.6, as JSON and the id read it), whatever its __str__ says."""
+    seg = dm.segmented({kind.RETAIL: RETAIL, kind.SME: SME}, by=_Column.SEGMENT)
+    data = rows()
+
+    the_set = seg.to_dict()["set"]
+    assert the_set["by"] == ["segment"] and type(the_set["by"][0]) is str
+    assert [r["key"] for r in the_set["routes"]] == [{"segment": "retail"}, {"segment": "sme"}]
+    assert all(type(r["key"]["segment"]) is str for r in the_set["routes"])
+    assert seg == dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    expected = oracle({"retail": RETAIL, "sme": SME}, data, ["segment"])
+    assert_same(seg.predict(data), expected)
+    members = {**data, "segment": [kind(s) for s in data["segment"]]}
+    assert_same(seg.predict(members), expected)
 
 
 @pytest.mark.oracle("pandas")

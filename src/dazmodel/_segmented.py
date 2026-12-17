@@ -27,6 +27,7 @@ import numpy as np
 from dazmodel import _inputs, _predict
 from dazmodel._errors import InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical
+from dazmodel._json import text
 from dazmodel._prediction import Prediction
 
 __all__ = ["KIND", "block", "is_segmented", "predict", "problems", "refuse_time"]
@@ -72,7 +73,7 @@ def token(value: Any) -> Token:
     if value is None or _pandas_missing(value):
         return None
     if isinstance(value, str):
-        return ("s", str(value))
+        return ("s", text(value))  # its value, as JSON compares it, whatever its __str__ (#54)
     if isinstance(value, bool | np.bool_):  # true is not 1
         return ("x", repr(bool(value)))
     if isinstance(value, numbers.Integral):

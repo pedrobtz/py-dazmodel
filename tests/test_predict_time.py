@@ -14,6 +14,7 @@ that encode exactly the model's standard error (D12).
 The `core` tests work the inputs, refusals and labels out by hand.
 """
 
+import enum
 import math
 import sys
 import warnings
@@ -414,6 +415,30 @@ def test_scoring_needs_no_pandas(monkeypatch):
     fc = _model("diff(lag=1)").predict(SCENARIOS, history={"unemployment": UNEMPLOYMENT})
 
     assert fc.mean.shape == (10,)
+
+
+class _Name(str, enum.Enum):  # noqa: UP042 - the (str, Enum) idiom is under test
+    """Names as a common idiom writes them: ``str(_Name.BASE)`` is '_Name.BASE'."""
+
+    BASE = "base"
+    UNEMPLOYMENT = "unemployment"
+    Q2 = "2026Q2"
+
+
+@pytest.mark.core
+def test_a_str_subclass_scenario_name_or_period_is_labelled_by_its_value_issue_54():
+    model = _model("diff(lag=1)")
+    fc = model.predict({_Name.BASE: SCENARIOS["base"]})
+
+    assert (
+        fc.scenario == ("base",) * 5
+        and fc.to_dict() == model.predict({"base": SCENARIOS["base"]}).to_dict()
+    )
+    assert Prediction([1.0], scenario=[_Name.BASE], period=[_Name.Q2]).period == ("2026Q2",)
+    chain = dm.parse_chain("log")
+    with pytest.raises(InputError) as caught:
+        chain.forward([1.0, -1.0], series=_Name.UNEMPLOYMENT, periods=["2026Q1", _Name.Q2])
+    assert caught.value.period == "2026Q2" and "at 2026Q2" in str(caught.value)
 
 
 # --- history (core) ---------------------------------------------------------------------------

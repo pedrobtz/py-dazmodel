@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from dazmodel import _periods
+from dazmodel import _json, _periods
 from dazmodel._errors import InputError
 
 __all__ = [
@@ -136,7 +136,7 @@ def _text(label: Any) -> str:
     pandas from 3.1 prints the period of the year 998 as ``0998Q1``, earlier
     versions as ``998Q1``; a pandas ``Period`` is padded so both read alike.
     """
-    text = str(label)
+    text = _json.text(label)
     if type(label).__name__ == "Period":
         year = str(label.year)
         if len(year) < 4 and text.startswith(year):
