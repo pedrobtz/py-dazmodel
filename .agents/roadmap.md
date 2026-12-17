@@ -14,7 +14,7 @@ release replaces the CRAN submission.
 
 As of 2026-12-16 the repository has no commits. It holds
 `.agents/design.md`, this roadmap, `CLAUDE.md` and an unexecuted
-`user_guide/get-started.qmd`. No `pyproject.toml`, source, tests or CI.
+`docs/user_guide/get-started.qmd`. No `pyproject.toml`, source, tests or CI.
 
 ## Scope of 0.1.0
 
@@ -679,8 +679,8 @@ API reference, as `py-dazflow`'s.
 
 **Work.**
 
-- `great-docs.yml` with the API reference groups, `README.md` as the home
-  page, `user_guide/get-started.qmd` run for real and its output pasted;
+- `docs/great-docs.yml` with the API reference groups, `README.md` as the home
+  page, `docs/user_guide/get-started.qmd` run for real and its output pasted;
   numpy-style docstrings on every public name.
 - `.github/workflows/docs.yml`: build on pull requests, deploy to GitHub
   Pages from `main`.

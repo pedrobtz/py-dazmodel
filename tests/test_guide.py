@@ -1,6 +1,6 @@
 """The guide's code runs, and prints what the page says it prints.
 
-Every Python block of `user_guide/get-started.qmd`, in page order, runs in
+Every Python block of `docs/user_guide/get-started.qmd`, in page order, runs in
 one namespace in a folder holding a copy of `examples/` (the page opens
 ``models.json``). A block followed directly by an output block (a fence
 with no language) must print it: what it prints, then the value of its
@@ -27,7 +27,7 @@ import dazmodel as dm
 from dazmodel import _cli
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDE = ROOT / "user_guide" / "get-started.qmd"
+GUIDE = ROOT / "docs" / "user_guide" / "get-started.qmd"
 README = ROOT / "README.md"
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```$", re.DOTALL | re.MULTILINE)
 NUMBER = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
