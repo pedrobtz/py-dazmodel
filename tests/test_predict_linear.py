@@ -689,3 +689,13 @@ def test_a_prediction_built_by_hand_is_checked():
         Prediction([1.0], lower=[[0.0]], upper=[[2.0]])
     with pytest.raises(ValueError, match="shape"):
         Prediction([1.0], levels=[0.9], lower=[[0.0, 1.0]], upper=[[2.0, 3.0]])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("wrong", ["lower", "upper"])
+def test_a_prediction_with_one_bound_of_the_wrong_shape_is_refused_issue_48(wrong):
+    bounds = {"lower": [[0.5, 1.5]], "upper": [[1.5, 2.5]]}
+    bounds[wrong] = [[0.5, 1.5, 2.5]]
+
+    with pytest.raises(ValueError, match=r"lower and upper must have shape \(1, 2\)"):
+        Prediction([1.0, 2.0], levels=[0.9], **bounds)

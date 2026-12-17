@@ -635,6 +635,26 @@ def test_a_csv_that_is_not_utf8_is_refused(capsys, tmp_path):
 
 
 @pytest.mark.core
+def test_a_row_longer_than_the_header_is_refused_not_cut_issue_48(capsys, tmp_path):
+    path = _csv(tmp_path, "customer,tenure\nc1,12,99\n")
+
+    _refused(capsys, f"{path}: line 2 has 3 fields, but the header names 2", "predict", DESIGN,
+             path, "--model", "churn")  # fmt: skip
+
+
+@pytest.mark.core
+def test_a_byte_order_mark_before_a_column_the_model_reads_is_not_part_of_its_name_issue_48(
+    capsys, tmp_path
+):
+    marked = tmp_path / "bom.csv"
+    marked.write_bytes(b"\xef\xbb\xbf" + b"tenure\n12\n")
+
+    assert _run(capsys, "predict", DESIGN, marked, "--model", "churn") == _run(
+        capsys, "predict", DESIGN, _csv(tmp_path, "tenure\n12\n"), "--model", "churn"
+    )
+
+
+@pytest.mark.core
 def test_a_byte_order_mark_is_read_as_excel_writes_it(capsys, tmp_path):
     marked = tmp_path / "bom.csv"
     marked.write_bytes(b"\xef\xbb\xbf" + CUSTOMERS.encode())

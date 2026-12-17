@@ -545,6 +545,20 @@ def test_history_as_a_frame_ends_at_the_origin_without_gaps():
     assert caught.value.period == "2025Q3"
 
 
+@pytest.mark.oracle("pandas")
+def test_history_as_a_frame_one_period_past_the_origin_is_refused_naming_it_issue_48():
+    import pandas as pd
+
+    model = _model("diff(lag=1)")
+    index = pd.period_range("2024Q2", periods=8, freq="Q")  # 2024Q2 to 2026Q1, the origin 2025Q4
+    frame = pd.DataFrame({"unemployment": UNEMPLOYMENT, "hpi": HPI}, index=index)
+
+    with pytest.raises(InputError, match="ends at 2026Q1") as caught:
+        model.predict(SCENARIOS, history=frame)
+
+    assert caught.value.period == "2026Q1"
+
+
 # --- scenarios: what is refused ---------------------------------------------------------------
 
 

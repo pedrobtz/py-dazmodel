@@ -207,6 +207,17 @@ def test_an_unpaired_surrogate_is_refused_at_its_pointer():
     assert "surrogate" in problem[1]
 
 
+def test_an_unpaired_surrogate_in_a_text_file_is_a_validation_error_issue_48():
+    # Not escaped: the character itself, which only a text file (a str) can hold.
+    text = _text("design-example").replace('"unit": "rate"', '"unit": "\ud800"', 1)
+
+    with pytest.raises(ValidationError) as caught:
+        dm.load(io.StringIO(text))
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "" and "not UTF-8" in message
+
+
 def test_non_ascii_text_loads():
     text = _text("design-example").replace('"unit": "rate"', '"unit": "taux, \\u00e9t\\u00e9 …"', 1)
 
@@ -310,6 +321,16 @@ def test_unknown_annotation_keys_load_and_are_kept():
 
 
 # --- ids --------------------------------------------------------------------------------------
+
+
+def test_an_id_wrong_for_its_spec_and_a_duplicate_is_one_problem_issue_48():
+    doc = example("design-example")
+    doc["models"][1]["id"] = doc["models"][0]["id"]
+
+    ((pointer, message),) = _problems(doc)
+
+    assert pointer == "/models/1/id"
+    assert message.startswith("does not match the spec, whose id is sha256:")
 
 
 def test_a_wrong_id_is_refused_naming_the_right_one():
