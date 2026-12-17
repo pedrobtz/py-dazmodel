@@ -180,7 +180,8 @@ missing oracle gets a test, or an issue labelled `gap`.
 
 Release (`.github/workflows/release.yml`), by trusted publishing, with
 no token: a `v*` tag that equals `v` + the version publishes to PyPI
-(environment `pypi`) and then makes the GitHub release with the
+(environment `pypi`, which waits for the owner's approval, as in
+`py-dazflow`) and then makes the GitHub release with the
 version's `CHANGELOG.md` section; a manual dispatch publishes to TestPyPI
 (environment `testpypi`), installs that version into a clean environment
 (its dependencies from PyPI alone) and runs `dazmodel --version`,
