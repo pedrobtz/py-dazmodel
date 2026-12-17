@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `predict` raises only its `InputError` when a value overflows (the
+  linear predictor, the variance or an interval's bound); NumPy's
+  overflow `RuntimeWarning` no longer escapes first, which was an error
+  under `-W error` (#14).
+- `from_sklearn` leaves out of `fit.params` a parameter left at
+  scikit-learn's `"deprecated"` or `"warn"` sentinel, such as 1.10's
+  LogisticRegression `C`, `dual` and `intercept_scaling`: they are not
+  values the estimator used (#14). `examples/models.json` is written
+  again without them.
+- `dazmodel predict` ends its CSV lines in `\n` on Windows too, where it
+  wrote `\r\n` (#14).
 - `load` and `ModelSet.from_dict` refuse a file whose
   `spec.time.frequency` is an array or an object with a
   `ValidationError` at that pointer; they raised `TypeError` (#29).
