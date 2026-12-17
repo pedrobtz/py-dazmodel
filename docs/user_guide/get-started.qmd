@@ -12,7 +12,7 @@ in the repository, and scores the time-series one under two scenarios.
 Every output below is pasted from a real run.
 
 ```sh
-pip install "dazmodel[pandas] @ git+https://github.com/pedrobtz/py-dazmodel"
+pip install "dazmodel[pandas]"
 ```
 
 ## One file, any model

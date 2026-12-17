@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/pedrobtz/py-dazmodel/actions/workflows/ci.yml/badge.svg)](https://github.com/pedrobtz/py-dazmodel/actions/workflows/ci.yml)
 [![Docs](https://github.com/pedrobtz/py-dazmodel/actions/workflows/docs.yml/badge.svg)](https://pedrobtz.github.io/py-dazmodel/)
+[![PyPI](https://img.shields.io/pypi/v/dazmodel)](https://pypi.org/project/dazmodel/)
 
 `dazmodel` stores fitted linear models as JSON and scores them. One file
 holds one or more models, from statsmodels or scikit-learn, with the
@@ -28,14 +29,21 @@ predictor with an optional link and AR errors.
 
 ## Installation
 
-Until 0.1.0 is on PyPI, install from GitHub; the `pandas` extra adds
-frame input and output:
+From [PyPI](https://pypi.org/project/dazmodel/):
 
 ```sh
-pip install "dazmodel[pandas] @ git+https://github.com/pedrobtz/py-dazmodel"
+pip install dazmodel
 ```
 
-It needs Python 3.12 or later.
+It needs Python 3.12 or later, and NumPy is its only dependency. The
+`pandas` extra adds frame input and output:
+
+```sh
+pip install "dazmodel[pandas]"
+```
+
+The development version installs from GitHub:
+`pip install "dazmodel[pandas] @ git+https://github.com/pedrobtz/py-dazmodel"`.
 
 ## A first look
 
@@ -73,8 +81,8 @@ public name.
 
 ## Status
 
-Not yet released; the interface may still change before 1.0. Changes are
-listed in
+0.1.0 is the first release; the interface may still change before 1.0.
+Changes are listed in
 [`CHANGELOG.md`](https://github.com/pedrobtz/py-dazmodel/blob/main/CHANGELOG.md).
 The design, the file format field by field and the scoring rules, is in
 [`.agents/design.md`](https://github.com/pedrobtz/py-dazmodel/blob/main/.agents/design.md),
