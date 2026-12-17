@@ -60,7 +60,7 @@ checks something the stage introduces and later stages build on.
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | [#25](https://github.com/pedrobtz/py-dazmodel/pull/25) | 2026-12-17 |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | [#26](https://github.com/pedrobtz/py-dazmodel/pull/26) | 2026-12-17 |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | [#27](https://github.com/pedrobtz/py-dazmodel/pull/27) | 2026-12-17 |
-| 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | 2026-12-17 |
+| 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | [#28](https://github.com/pedrobtz/py-dazmodel/pull/28) | 2026-12-17 |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | | |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | | |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | | |
