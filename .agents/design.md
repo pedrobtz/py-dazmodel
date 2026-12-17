@@ -1067,6 +1067,97 @@ and fills `state`, `inputs.range` and `checks`.
 | statsmodels | `params`, `cov_params()`, `cov_type`, `cov_kwds`, `scale`, `df_resid`, `use_t`, GLM family and link, offset | Formula functions (`np.log(x)`, `C()`, `bs()`) unless declared in `terms`; GLS `sigma` and WLS weights (new rows weigh 1, as statsmodels predicts) |
 | scikit-learn | `coef_`, `intercept_`, `feature_names_in_` (else `features=`), `classes_`, hyper-parameters; affine scalers of a `Pipeline` folded into the coefficients | Covariance, so no intervals (`uncertainty: null`); float32 parity; any pipeline step off the list of supported ones |
 
+Settled 2026-12-17 (Stage 7), `from_statsmodels`, exported as
+`dm.from_statsmodels` and from `dazmodel.adapters`, which imports without
+statsmodels. The part every adapter shares is `dazmodel.adapters._export`
+(a `Fitted` record of what the library gives, and `export`), so
+`from_sklearn` (Stage 8) follows the same rules for terms, `data`, parity,
+the time layer, ranges and checks.
+
+- **Recognition.** The class of `res.model`, by module and name exactly:
+  `statsmodels.regression.linear_model` `OLS`, `WLS`, `GLS`;
+  `statsmodels.genmod.generalized_linear_model` `GLM`;
+  `statsmodels.discrete.discrete_model` `Logit`, `Poisson`. A subclass
+  (`GLSAR`) or any other class (SARIMAX, RLM, QuantReg, a scikit-learn
+  estimator) is an `UnsupportedError` naming the six; so is an unfitted
+  model, which says to pass `fit()`'s results. A GLM must be Gaussian with
+  the identity link, Binomial with logit or Poisson with log (the family
+  and link classes by module and name), else `UnsupportedError` naming
+  both. **An offset or exposure is refused** (`UnsupportedError`) until
+  0.2 scores them (§4): the table's "offset" is captured from 0.2, since
+  the 0.1 schema has nowhere to put it. A `cov_type` other than
+  `nonrobust`, `HC0`–`HC3` and `HAC` is refused naming it: `cluster`'s t
+  uses the groups' degrees of freedom, not `df_resid`. Reason: an exact
+  list is skops' rule (§14); anything else might score differently.
+- **Captured.** `params` as the estimates, `cov_params()` as the matrix
+  as statsmodels returns it, `cov_type` as its `type` (HAC's
+  `cov_kwds["maxlags"]` as `maxlags`), `use_t` as `dist`, `df_resid` as
+  `df`, sqrt(`mse_resid`) (`scale`) as `residual_sd` for OLS, WLS and GLS
+  only (§8.5), the family as `uncertainty.family` (Logit binomial,
+  Poisson poisson) and the link. `fit` holds `estimator`
+  (`statsmodels.OLS`), `library` (`statsmodels 0.15.0`, read from the
+  loaded module, never imported), `sample` (`n`; with a time layer also
+  `start` and `end`), the fit statistics (`r2`, `r2_adj`, `aic`, `bic`,
+  `llf` for regressions; `deviance`, `aic`, `llf` for a GLM; `pseudo_r2`,
+  `aic`, `bic`, `llf` for Logit and Poisson), `scale`, and `params` with
+  `cov_type` and `cov_kwds`'s scalars; `provenance.producer` is
+  `dazmodel <version>`.
+- **Terms.** One term per column of `exog_names`, in order, named after
+  it. `terms` maps a column to a series name, or to `{"series", "chain",
+  "lag"}` (a chain as text, a list of text forms or objects, or a
+  `Chain`), `{"type": "const"}` or `{"type": "trend"}` with an optional
+  `start` (else the period where the fitted column counts 1). A column
+  left out is the constant when every fitted value is 1, else a series of
+  its own name with no chain and no lag; a column `terms` names that the
+  fit lacks is refused. Defaults are omitted (§7.1).
+- **The target is the column statsmodels fitted.** `target` is a series
+  name or `{"series", "chain"}`; None gives `endog_names` (a two-column
+  Binomial endog has none, so it must be named). An OLS fitted on
+  `np.log(y)` (a formula, or a transformed column) is **exported with
+  that column as its target**, named `np.log(y)` unless `target` names it
+  otherwise, and predicts it on that scale, as statsmodels' own `predict`
+  does; a target chain belongs to a time layer (§5.3), so a
+  cross-sectional log target is declared by its name, not a chain. With
+  `data`, a target column `data` holds must reproduce `endog` through
+  its chain, so `target="y"` on raw `y` is refused at `/spec/target`.
+  Reason (2026-12-17): the exported model then reproduces statsmodels'
+  predictions exactly and says what it predicts; refusing would refuse a
+  model the format holds, and the parity check refuses a target named for
+  a column it is not.
+- **With `data`, the parity refusal.** Each column rebuilt from `data`
+  through its term, the target through its chain, and the fitted values
+  g⁻¹(Xb) against `res.predict()` agree to 1e-10 · max(1, |library's
+  value|) (`_limits.PARITY`), else a `ValidationError` at
+  `/spec/terms/<j>` naming the column and its first differing row or
+  period, at `/spec/target`, or at `/spec/terms` for the fitted values.
+  `data` that cannot be read (a missing series, a non-finite value where
+  it is read, a period gap, rows the fit used that it lacks) is an
+  `InputError` naming the series and period. The rows are matched by the
+  fit's row labels when it has them (periods with a time layer, a
+  frame's index without), else by position: the last `nobs` periods
+  with a time layer, exactly `nobs` rows without.
+- **A frame indexed by period makes a time-series model**: a
+  `PeriodIndex`, or labels that are all period text (`2025Q4`) of `M`,
+  `Q` or `Y`, consecutive; integer labels never count, and a
+  `PeriodIndex` of another frequency is an `InputError`. Without one, a
+  term with a difference or lag, a trend and a target chain are refused,
+  naming the column. With one: `frequency` from the index; anchoring
+  `{"rule": "decay", "decay": 0.5}`, `dazflow`'s default (§8.3), since
+  statsmodels has none to give; the correction §8.4 assigns, a log
+  target's Duan factor and a Box-Cox target's residuals from the fit's
+  model-scale residuals (`endog − Xb`), a `growth` target's `draws` 2000
+  and `seed` 0 (`dazflow`'s defaults). `state.origin` is the fit's last
+  period and `gap` observed minus fitted there on the model's scale, as
+  `dazflow`'s forecast takes it; under a logit or log link that scale is
+  the link's, g(y) − η, refused at `/state/gap` when g(y) is not finite
+  (y = 0). `state.anchor` holds, per series, exactly the levels up to the
+  origin its chains and lags read.
+- **`inputs.range`** is each driver's [min, max] over the levels the fit
+  read (with a time layer, from the first period a chain or lag reads).
+  **One check** (§8.6): without a time layer, the first five rows the fit
+  used (or fewer); with one, a single scenario holding each driver at its
+  origin level for four periods. Its `mean` is `Model.predict`'s, exact.
+
 ### 10.2 dazsubset
 
 `dazsubset` (RFC 0089) writes a file of its finalists with
@@ -1202,6 +1293,18 @@ quantile its `_sigma` inverts, so its draws are the model's. The Monte
 Carlo comparison of quadrature and closed forms uses 100,000 of its
 draws (2,000 for a lone `logdiff`, which it inverts path by path) and
 four Monte Carlo standard errors, the standard deviation from `quad`.
+
+Settled 2026-12-17 (Stage 7): the statsmodels adapter's oracle is the
+results object itself, on new data: `predict`, and `get_prediction`'s
+`obs_ci_*` (OLS, WLS, GLS), `mean_ci_*` (GLM) and `ci_*` (Logit and
+Poisson, whose default interval in statsmodels 0.15 is the link-scale
+one mapped through g⁻¹, as §8.5's), to 1e-10, for all eleven fitted
+forms (OLS `nonrobust`, `HC3`, `HAC`; WLS; GLS; GLM Gaussian, Binomial
+with `use_t` both ways, Poisson; Logit; Poisson) with and without
+`data`. A time-series export is compared with `dazflow`'s projection of
+the same fit: `Design` builds the fitted and the future design,
+`get_prediction` scores the future one, `adjustment` anchors it with the
+fit's last residual and `back_transform` takes it to the target's levels.
 
 ## 13. New features
 
