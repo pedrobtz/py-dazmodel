@@ -1001,6 +1001,13 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   columns are read as they are, not as numbers, and give the rows; a
   missing key column, or key columns of different lengths, is an
   `InputError` naming it. A key column may also be a model's input.
+  Settled 2026-12-17 (Stage 15, review, #51): a mapping's columns are
+  arrays whatever their array type, as `Model.predict` reads them: a
+  pandas Series, Index or array (`StringArray`, `IntegerArray`,
+  `Categorical`, the `values` of a string column in pandas 3) through its
+  own `to_numpy` and `take`, anything else through `np.asarray`; only a
+  string, a number, None or a 0-d array is one row. Before, such a column
+  was taken for one value, so a one-row mapping went to the fallback.
 - **Routing.** A row's key is its values in the `by` columns, matched as
   §5.6 says; the route of that key gives its model, and a row no route
   takes goes to the fallback. Each route's rows, in `data`'s order, are

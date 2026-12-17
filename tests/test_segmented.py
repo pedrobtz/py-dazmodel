@@ -280,6 +280,70 @@ def test_pandas_missing_values_and_nullable_columns_route_as_their_values():
         by_name.predict(strings)
 
 
+def _pandas_column(form: str, column):
+    """`column`, a frame's column, as one of the array-likes a mapping may hold (#51)."""
+    import pandas as pd
+
+    return {
+        "values": lambda: column.values,  # a StringArray in pandas 3, an ndarray before
+        "array": lambda: column.array,
+        "categorical": lambda: pd.Categorical(column),
+        "index": lambda: pd.Index(column),
+        "Int64": lambda: pd.array(column, dtype="Int64"),
+        "numpy": lambda: column.to_numpy(),
+    }[form]()
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize("n", [1, 7])
+@pytest.mark.parametrize("fallback", [None, POOLED], ids=["no-fallback", "fallback"])
+@pytest.mark.parametrize("form", ["values", "array", "categorical", "index", "Int64"])
+def test_a_mappings_pandas_arrays_route_as_the_frame_does_issue_51(form, fallback, n):
+    """A mapping's key and input columns are read as arrays, whatever their array type (#51)."""
+    import pandas as pd
+
+    if form == "Int64":
+        by, keys, routes = "band", [2, 1, 1, 2, 3, 1, 2], {1: RETAIL, 2: SME}
+    else:
+        by, keys = "segment", ["sme", "retail", "retail", "sme", "corp", "retail", "sme"]
+        routes = {"retail": RETAIL, "sme": SME}
+    rng = np.random.default_rng(n)
+    df = pd.DataFrame({"segment": ["sme", "retail", "retail", "sme", "corp", "retail", "sme"],
+                       "band": [2, 1, 1, 2, 3, 1, 2], "ltv": rng.uniform(0.2, 1.1, size=7)})[:n]  # fmt: skip
+    df[by] = keys[:n]
+    if fallback is None:
+        df = df[df[by] != keys[4]]  # every key routed
+    df = df.reset_index(drop=True)
+    seg = dm.segmented(routes, by=by, fallback=fallback)
+    data = {c: _pandas_column("numpy", df[c]) for c in df}
+    data[by] = _pandas_column(form, df[by])
+    data["ltv"] = pd.array(df["ltv"], dtype="Float64")
+
+    expected = seg.predict(df)
+    got = seg.predict(data)
+
+    assert_same(got, {"mean": expected.mean, "lower": expected.lower, "upper": expected.upper})
+    assert got.notes == expected.notes
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize("form", ["values", "array", "categorical", "index"])
+def test_models_that_read_no_column_count_a_pandas_key_columns_rows_issue_51(form):
+    import pandas as pd
+
+    def flat(name, b):
+        return dm.Model(name, {"kind": "linear", "target": {"series": "pd"},
+                               "terms": [{"name": "const", "type": "const", "estimate": b}]})  # fmt: skip
+
+    seg = dm.segmented({"a": flat("a", 1.0), "b": flat("b", 2.0)}, by="s", fallback=flat("c", 9.0))
+    frame = pd.DataFrame({"s": ["a", "b", "x", "a"]})
+
+    got = seg.predict({"s": _pandas_column(form, frame["s"])})
+
+    assert got.mean.tolist() == seg.predict(frame).mean.tolist() == [1.0, 2.0, 9.0, 1.0]
+    assert got.notes == seg.predict(frame).notes
+
+
 @pytest.mark.core
 @pytest.mark.parametrize(
     ("value", "matches"),
