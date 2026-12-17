@@ -57,7 +57,7 @@ checks something the stage introduces and later stages build on.
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | [#22](https://github.com/pedrobtz/py-dazmodel/pull/22) | 2026-12-17 |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | [#23](https://github.com/pedrobtz/py-dazmodel/pull/23) | 2026-12-17 |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | [#24](https://github.com/pedrobtz/py-dazmodel/pull/24) | 2026-12-17 |
-| 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | 2026-12-17 |
+| 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | [#25](https://github.com/pedrobtz/py-dazmodel/pull/25) | 2026-12-17 |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | | |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | |
