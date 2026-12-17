@@ -1,8 +1,8 @@
 """Documents for the container tests: the example files, their mutations, and generated files.
 
 `EXAMPLES` are the files in `tests/files/`: design §11's example as it is
-printed there, and three more that between them use every field of design
-§5. Their ids were computed once with `identity()` and are stored in the
+printed there, and four more that between them use every field of design
+§5 (`segmented.json` a segmented set's). Their ids were computed once with `identity()` and are stored in the
 files (Stage 1's tests own the id oracle).
 
 `mutations()` lists deterministic edits of a document: every value replaced
@@ -341,6 +341,36 @@ else:
             entry[key] = draw(json_values)
         return entry
 
+    key_values = {
+        "string": st.text(alphabet="abc é", min_size=1, max_size=3),
+        "integer": st.integers(min_value=-(2**53) + 1, max_value=2**53 - 1) | st.integers(-3, 3),
+    }
+
+    @st.composite
+    def segmented_sets(draw, ids: list[str]) -> dict:
+        """A valid segmented set of these models: each reached, one route per key (§5.6)."""
+        by = draw(st.lists(names, min_size=1, max_size=2, unique=True))
+        types = {column: draw(st.sampled_from(sorted(key_values))) for column in by}
+        keys = st.tuples(*(key_values[types[c]] for c in by))
+        extra = draw(st.integers(min_value=0, max_value=2))
+        routed = draw(
+            st.lists(keys, min_size=len(ids) + extra, max_size=len(ids) + extra, unique=True)
+        )
+        targets = ids + [draw(st.sampled_from(ids)) for _ in range(extra)]
+        routes = []
+        for key, model_id in zip(routed, draw(st.permutations(targets)), strict=True):
+            route: dict[str, Any] = {"key": dict(zip(by, key, strict=True)), "id": model_id}
+            if draw(st.booleans()):
+                route[draw(unknown_keys)] = draw(json_values)  # an annotation, kept
+            routes.append(route)
+        the_set: dict[str, Any] = {"kind": "segmented", "by": by, "routes": routes}
+        fallback = draw(st.sampled_from(["absent", "null", "model"]))
+        if fallback != "absent":
+            the_set["fallback"] = draw(st.sampled_from(ids)) if fallback == "model" else None
+        if draw(st.booleans()):
+            the_set["selected"] = None
+        return the_set
+
     @st.composite
     def documents(draw) -> dict:
         model_names = draw(st.lists(names, min_size=1, max_size=4, unique=True))
@@ -348,7 +378,10 @@ else:
         # One spec is one model in a file (design §5.6).
         assume(len({m["id"] for m in models}) == len(models))
         doc: dict[str, Any] = {"schema": "dazmodel/1", "models": models}
-        if draw(st.booleans()):
+        # A segmented set routes rows, so its models have no time layer (design §5.6).
+        if all("time" not in m["spec"] for m in models) and draw(st.booleans()):
+            doc["set"] = draw(segmented_sets([m["id"] for m in models]))
+        elif draw(st.booleans()):
             ids = [m["id"] for m in models]
             entry_ids = draw(st.lists(st.sampled_from(ids), unique=True, max_size=len(ids)))
             the_set: dict[str, Any] = {

@@ -2,7 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from dazmodel._container import Model, ModelSet, load
+from dazmodel._container import Model, ModelSet, load, segmented
 from dazmodel._errors import (
     AmbiguousModelError,
     DazmodelError,
@@ -38,4 +38,5 @@ __all__ = [
     "identity",
     "load",
     "parse_chain",
+    "segmented",
 ]

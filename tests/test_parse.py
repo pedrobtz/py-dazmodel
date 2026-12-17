@@ -64,7 +64,9 @@ def _refit(doc: dict) -> dict:
 # --- what loads -------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["design-example", "time-series", "cross-section", "search"])
+@pytest.mark.parametrize(
+    "name", ["design-example", "time-series", "cross-section", "search", "segmented"]
+)
 def test_every_example_file_loads(name):
     path = FILES / f"{name}.json"
 

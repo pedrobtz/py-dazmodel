@@ -45,9 +45,20 @@ _INTEGRATES = ("closed_form", "quadrature", "simulation")
 
 
 def predict(
-    model: Any, data: Any, *, levels: Any = None, history: Any = None, what: str = "mean"
+    model: Any,
+    data: Any,
+    *,
+    levels: Any = None,
+    history: Any = None,
+    what: str = "mean",
+    rows: Sequence[int] | None = None,
 ) -> Prediction:
-    """Score `model` on `data`; see `Model.predict`."""
+    """Score `model` on `data`; see `Model.predict`.
+
+    `rows`, for a model without a time layer, gives each row's position in
+    the data a segmented set was called with (design §8.7), which messages
+    and notes name instead of the row's position in `data`.
+    """
     if not isinstance(what, str) or what not in _WHAT:
         raise ValueError(f"what is 'mean' or 'link', not {what!r}")
     spec = model.spec
@@ -66,7 +77,7 @@ def predict(
                 "history is the levels up to a time-series model's origin; this model has no "
                 "time layer (spec.time), so its rows need none"
             )
-        return _predict_rows(model, data, levels=levels, what=what)
+        return _predict_rows(model, data, levels=levels, what=what, rows=rows)
 
 
 def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str) -> Prediction:
@@ -150,7 +161,9 @@ def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str
     )
 
 
-def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Prediction:
+def _predict_rows(
+    model: Any, data: Any, *, levels: Any, what: str, rows: Sequence[int] | None
+) -> Prediction:
     """A model without a time layer: each row of `data` scored on its own (design §8.1)."""
     spec = model.spec
     terms = spec["terms"]
@@ -159,14 +172,14 @@ def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Predictio
     link = spec.get("link", "identity")
     needed = [t["series"] for t in terms if t["type"] == "series"]
     columns, n, index = _inputs.columns(data, needed)
-    x = _design(terms, columns, n)
+    x = _design(terms, columns, n, rows)
     eta = x @ np.array([t["estimate"] for t in terms], dtype=np.float64)
-    _refuse_non_finite(eta, "the linear predictor")
+    _refuse_non_finite(eta, "the linear predictor", rows=rows)
     out = eta if what == "link" else _inverse_link(link, eta)
-    _refuse_non_finite(out, "the mean")
+    _refuse_non_finite(out, "the mean", rows=rows)
     lower = upper = None
     if levels:
-        se = np.sqrt(_variance(x, uncertainty, link))
+        se = np.sqrt(_variance(x, uncertainty, link, rows))
         lower = np.empty((len(levels), n))
         upper = np.empty((len(levels), n))
         for i, level in enumerate(levels):
@@ -174,9 +187,9 @@ def _predict_rows(model: Any, data: Any, *, levels: Any, what: str) -> Predictio
             lower[i], upper[i] = eta - half, eta + half
             if what == "mean":
                 lower[i], upper[i] = _inverse_link(link, lower[i]), _inverse_link(link, upper[i])
-            _refuse_non_finite(lower[i], f"the lower bound at level {level!r}")
-            _refuse_non_finite(upper[i], f"the upper bound at level {level!r}")
-    notes = _range_notes(model.inputs, columns, None, "")
+            _refuse_non_finite(lower[i], f"the lower bound at level {level!r}", rows=rows)
+            _refuse_non_finite(upper[i], f"the upper bound at level {level!r}", rows=rows)
+    notes = _range_notes(model.inputs, columns, None, "", rows)
     return Prediction(out, levels=levels, lower=lower, upper=upper, notes=notes, index=index)
 
 
@@ -218,12 +231,15 @@ def _levels(levels: Any, uncertainty: Any) -> tuple[float, ...]:
 # --- the term matrix ------------------------------------------------------------------------
 
 
-def _design(terms: Any, columns: Mapping[str, np.ndarray], n: int) -> np.ndarray:
+def _design(
+    terms: Any, columns: Mapping[str, np.ndarray], n: int, rows: Sequence[int] | None = None
+) -> np.ndarray:
     """The term values, one row per observation and one column per term, in `terms` order.
 
     A ``const`` term is 1; a ``series`` term is its column through its chain
     (``Chain.forward``, which refuses non-finite values and values outside an
-    operation's domain, naming the series and the row's position).
+    operation's domain, naming the series and the row's position, or its
+    position in `rows`).
     """
     x = np.empty((n, len(terms)))
     for j, term in enumerate(terms):
@@ -231,7 +247,20 @@ def _design(terms: Any, columns: Mapping[str, np.ndarray], n: int) -> np.ndarray
             x[:, j] = 1.0
         else:  # "series": a trend term needs spec.time (the schema)
             name = term["series"]
-            x[:, j] = Chain(term.get("chain", ())).forward(columns[name], series=name)
+            chain = Chain(term.get("chain", ()))
+            try:
+                x[:, j] = chain.forward(columns[name], series=name)
+            except InputError:
+                if rows is None:
+                    raise
+                # The same values labelled by their positions in the caller's data: the
+                # error names the same value there. A label is not a period, so none is kept.
+                labels = [f"position {r}" for r in rows]
+                try:
+                    chain.forward(columns[name], series=name, periods=labels)
+                except InputError as err:
+                    raise InputError(str(err), series=err.series) from None
+                raise  # pragma: no cover - the labels change no value, so it raised above
     return x
 
 
@@ -318,8 +347,13 @@ def _range_notes(
     columns: Mapping[str, np.ndarray],
     periods: Sequence[str] | None,
     prefix: str,
+    rows: Sequence[int] | None = None,
 ) -> list[str]:
-    """One note per series with values outside ``inputs.<series>.range`` (design §8.1)."""
+    """One note per series with values outside ``inputs.<series>.range`` (design §8.1).
+
+    Without periods the first such row is named by its position, or its
+    position in `rows` when given (design §8.7).
+    """
     out: list[str] = []
     for name, a in columns.items():
         about = inputs.get(name) if inputs is not None else None
@@ -331,7 +365,7 @@ def _range_notes(
         if outside.size:
             i, k = int(outside[0]), int(outside.size)
             unit = "period" if periods is not None else "row"
-            where = periods[i] if periods is not None else f"position {i}"
+            where = periods[i] if periods is not None else f"position {_at(i, rows)}"
             out.append(
                 f"{prefix}{name} is outside its fitted range [{lo!r}, {hi!r}] at "
                 f"{k} {unit}{'s' if k > 1 else ''}, first at {where} ({float(a[i])!r})"
@@ -353,7 +387,9 @@ def _inverse_link(link: str, eta: np.ndarray) -> np.ndarray:
     return eta.copy()
 
 
-def _variance(x: np.ndarray, uncertainty: Mapping[str, Any], link: str) -> np.ndarray:
+def _variance(
+    x: np.ndarray, uncertainty: Mapping[str, Any], link: str, rows: Sequence[int] | None = None
+) -> np.ndarray:
     """Each row's x'Σx, plus ``residual_sd``² under an identity link (design §8.5).
 
     Raises
@@ -370,7 +406,8 @@ def _variance(x: np.ndarray, uncertainty: Mapping[str, Any], link: str) -> np.nd
     if negative.size:
         i = int(negative[0])
         raise InputError(
-            f"the prediction variance is negative ({float(var[i])!r}) at position {i}: "
+            f"the prediction variance is negative ({float(var[i])!r}) at position "
+            f"{_at(i, rows)}: "
             "the stored covariance matrix is not positive semi-definite"
         )
     return var
@@ -384,10 +421,21 @@ def _quantile(level: float, uncertainty: Mapping[str, Any]) -> float:
     return normal_quantile(p)
 
 
-def _refuse_non_finite(values: np.ndarray, what: str, periods: Sequence[str] | None = None) -> None:
+def _at(i: int, rows: Sequence[int] | None) -> int:
+    """Row `i`'s position: in the caller's data when `rows` maps it there (design §8.7)."""
+    return i if rows is None else int(rows[i])
+
+
+def _refuse_non_finite(
+    values: np.ndarray,
+    what: str,
+    periods: Sequence[str] | None = None,
+    *,
+    rows: Sequence[int] | None = None,
+) -> None:
     bad = np.flatnonzero(~np.isfinite(values))
     if bad.size:
         i = int(bad[0])
-        at = periods[i] if periods is not None else f"position {i}"
+        at = periods[i] if periods is not None else f"position {_at(i, rows)}"
         period = periods[i] if periods is not None else None
         raise InputError(f"{what} is not finite ({float(values[i])!r}) at {at}", period=period)

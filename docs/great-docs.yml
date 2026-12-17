@@ -28,6 +28,10 @@ reference:
       - load
       - ModelSet
       - Model
+  - title: "Segmented models"
+    desc: "One model per segment in one file, each row of a frame scored by the model its key routes it to."
+    contents:
+      - segmented
   - title: "Prediction"
     desc: "What `Model.predict` returns: the mean, the intervals and their labels."
     contents:
