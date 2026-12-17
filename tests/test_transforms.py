@@ -825,21 +825,100 @@ def test_seasonal_diff_of_period_one_is_accepted_where_dazflow_refuses_it():
     )
 
 
-def _well_conditioned(c, levels, *, relative=1e-6):
-    """False when a growth divides by an intermediate value near zero relative to its series.
+_EPS = np.finfo(float).eps
 
-    Such a denominator is the cancellation of nearly equal values (a difference
-    before the growth), and the levels cannot be recovered from the quotient in
-    binary64, whatever the inverse does.
+
+def _forward_error(o, a, e, z):
+    """Bound on the error of z = o.forward(a), from a's error bound `e` and the rounding.
+
+    First order, from each operation's derivative, with two to four roundings of
+    eps for each elementary function the formula evaluates.
     """
-    a = np.asarray(levels, dtype=float)
+    k = o.consumed
+    now, before = (a[k:], a[: len(a) - k]) if k else (a, a)
+    e_now, e_before = (e[k:], e[: len(e) - k]) if k else (e, e)
+    op = o["op"]
+    if op in ("diff", "seasonal_diff"):
+        return e_now + e_before + _EPS * np.abs(z)
+    if op == "log":
+        return e / a + 2 * _EPS * (1 + np.abs(z))
+    if op == "logdiff":
+        logs = np.abs(np.log(now)) + np.abs(np.log(before))
+        return e_now / now + e_before / before + 2 * _EPS * (1 + logs + np.abs(z))
+    if op == "growth":
+        q = now / before
+        return (e_now + np.abs(q) * e_before) / np.abs(before) + 2 * _EPS * (np.abs(q) + 1)
+    if op == "logit":
+        return e / (a * (1 - a)) + 4 * _EPS * (1 + np.abs(z))
+    lmbda = o["lmbda"]  # boxcox
+    return a ** (lmbda - 1) * e + 4 * _EPS * (a**lmbda * np.abs(np.log(a)) + np.abs(z) + 1)
+
+
+def _inverse_error(o, a, e, h, b):
+    """Bound on the error of the last `h` values of `a` that o.inverse recovers.
+
+    `e` bounds the error of `a` as the forward computed it (the anchor's part is
+    the same values, computed from the anchor's levels alone), and `b` that of
+    the h values o.inverse is given.
+    """
+    k, n, z = o.consumed, len(a), Chain([o]).forward(a)[-h:]
+    now = a[n - h :]
+    op = o["op"]
+    if op == "log":
+        return now * (b + 2 * _EPS)
+    if op == "logit":
+        return now * (1 - now) * b + 4 * _EPS * now
+    if op == "boxcox":
+        lmbda = o["lmbda"]
+        return now ** (1 - lmbda) * (b + 4 * _EPS * np.abs(z)) + 4 * _EPS * now * (
+            np.abs(np.log(now)) + 1
+        )
+    out = e.copy()
+    for j, t in enumerate(range(n - h, n)):
+        prior = out[t - k]
+        if op in ("diff", "seasonal_diff"):
+            out[t] = prior + b[j] + _EPS * abs(a[t])
+        elif op == "logdiff":
+            out[t] = math.exp(z[j]) * prior + abs(a[t]) * (b[j] + 4 * _EPS * (1 + abs(z[j])))
+        else:  # growth
+            out[t] = abs(1 + z[j]) * prior + abs(a[t - k]) * (b[j] + 2 * _EPS * (1 + abs(z[j])))
+            out[t] += _EPS * abs(a[t])
+    return out[n - h :]
+
+
+def _round_trip_error(c, levels, horizon):
+    """A bound on |c.inverse(c.forward(levels)[-horizon:], anchor) - levels[-horizon:]|.
+
+    The round trip is exact in real arithmetic; in binary64 every value each
+    operation stores, forward and back, is rounded, and an operation amplifies the
+    error of its input by its derivative. This follows that error through the
+    chain, value by value: through the forward on every series an operation reads
+    (its input, the series after the operations before it), then back through the
+    inverses on the last `horizon` values. A growth whose denominator is small
+    against the value it divides, or a difference that cancels, makes the bound
+    large, whichever operation made the small value.
+    """
+    series = [np.asarray(levels, dtype=float)]
+    errors = [np.zeros(len(levels))]
     for o in c:
-        if o["op"] == "growth" and a.shape[-1] > o.consumed:
-            before = a[: a.shape[-1] - o.consumed]
-            if np.abs(before).min() < relative * max(1.0, np.abs(a).max()):
-                return False
-        a = Chain([o]).forward(a)
-    return True
+        z = Chain([o]).forward(series[-1])
+        errors.append(_forward_error(o, series[-1], errors[-1], z))
+        series.append(z)
+    b = errors[-1][len(errors[-1]) - horizon :]
+    for o, a, e in reversed(list(zip(c, series, errors, strict=False))):
+        b = _inverse_error(o, a, e, horizon, b)
+    return b
+
+
+def _well_conditioned(c, levels, horizon=None, *, rtol=1e-8):
+    """True when the round trip's error bound is within the property's tolerance."""
+    levels = np.asarray(levels, dtype=float)
+    horizon = len(levels) - c.consumed if horizon is None else horizon
+    x = np.abs(levels[len(levels) - horizon :])
+    tolerance = rtol * x + rtol * max(1.0, np.abs(levels).max())
+    with np.errstate(all="ignore"):
+        bound = _round_trip_error(c, levels, horizon)
+    return bool(np.all(bound <= tolerance))
 
 
 @pytest.mark.core
@@ -859,8 +938,19 @@ def test_a_cancelled_growth_denominator_is_ill_conditioned():
     assert _well_conditioned(c, [9.0, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0])
 
 
+@pytest.mark.core
+def test_a_small_growth_denominator_made_by_a_log_is_ill_conditioned_14():
+    """The case the full run's hypothesis 6.100 found after Stage 11 (#14): not a transform bug."""
+    c = dm.parse_chain("log, growth(lag=2), diff(lag=1)")
+    levels = [0.9999895095825195, 0.5, 0.5, 0.9999895095825195, 1.0, 0.5]
+    back = c.inverse(c.forward(levels)[-3:], levels[:-3])
+
+    assert abs(back[-1] - 0.5) > 1e-8 * 0.5
+    assert not _well_conditioned(c, levels)
+
+
 if hypothesis is not None:
-    from hypothesis import assume, given
+    from hypothesis import assume, example, given
     from hypothesis import strategies as st
 
     _lags = st.integers(1, 4)
@@ -965,6 +1055,18 @@ if hypothesis is not None:
 
     @pytest.mark.core
     @given(_chains, _levels, st.integers(1, 8))
+    # The full runs' falsifying cases, which the filter below must leave out (the two
+    # ill_conditioned tests above).
+    @example(
+        c=dm.parse_chain("diff(lag=3), growth(lag=3), seasonal_diff(period=2)"),
+        levels=[99.99999999999999, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0],
+        horizon=1,
+    )
+    @example(
+        c=dm.parse_chain("log, growth(lag=2), diff(lag=1)"),
+        levels=[0.9999895095825195, 0.5, 0.5, 0.9999895095825195, 1.0, 0.5],
+        horizon=3,
+    )
     def test_inverse_of_forward_returns_the_series_with_the_anchor(c, levels, horizon):
         assume(len(levels) > c.consumed)
         horizon = min(horizon, len(levels) - c.consumed)
@@ -973,9 +1075,10 @@ if hypothesis is not None:
             y = c.forward(levels)
         except InputError:
             assume(False)
-        # Only well-conditioned cases: a growth denominator that cancelled to near zero
-        # cannot be inverted in binary64 (test_a_cancelled_growth_denominator_is_ill_conditioned).
-        assume(_well_conditioned(c, levels))
+        # Only well-conditioned cases: where binary64 rounding alone can move a level by
+        # more than the tolerance (a small growth denominator, whichever operation made
+        # it), no inverse can recover it (_round_trip_error).
+        assume(_well_conditioned(c, levels, horizon))
 
         assert y.shape == (len(levels) - c.consumed,)
         back = c.inverse(y[-horizon:], anchor)
