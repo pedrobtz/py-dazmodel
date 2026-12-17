@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 11): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 12): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -65,8 +65,9 @@ documentation site (`docs/great-docs.yml`, `README.md` as its home page,
 docstrings), built by `.github/workflows/docs.yml`; the assurance of
 Stage 11: every row of `.agents/assurance.md` filled, the reader fuzzed
 (`tests/test_fuzz.py`) with its reach measured, and mutation testing
-(`.github/workflows/mutation.yml`). The roadmap in
-`.agents/roadmap.md` takes it to v0.1.0.
+(`.github/workflows/mutation.yml`); and the full profile green, with a
+coverage floor, after Stage 12. The roadmap in `.agents/roadmap.md`
+takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -138,7 +139,8 @@ regenerate the corpus; regenerate it only when the generator gains cases
 (its test fails until the committed corpus matches).
 
 CI (`.github/workflows/ci.yml`): pull requests run `quick` (lint, then
-pytest with every extra and coverage on Ubuntu / 3.13); pushes to `main`,
+pytest with every extra and coverage on Ubuntu / 3.13, failing below 99%,
+as the full test jobs do); pushes to `main`,
 manual runs and pull requests labelled `full-ci` run `full` (the matrix,
 lowest direct dependencies, NumPy only, package; the package job also
 runs the installed wheel's `dazmodel` on `examples/` and its conformance
@@ -148,8 +150,12 @@ than `README.md`, whose code is tested) or `.agents/`. The full profile's
 test jobs run hypothesis' `full` profile, and its `fuzz-reach` job fails
 when the branch coverage of `_json.py` and `_schema.py` reached by the
 hypothesis tests of `tests/test_fuzz.py` and `tests/test_schema.py`
-alone falls below the floor set at Stage 11. Labels: `full-ci`,
-`ci:docs`, `stage`, `mutation`, `gap`.
+alone falls below the floor set at Stage 11. One run per pull request
+event does the work: a label other than `full-ci` runs nothing and
+cancels nothing, and the `opened` run of a pull request opened with
+`gh pr create --label full-ci` skips its jobs for the `labeled` run's
+full profile (its own concurrency group, so neither is cancelled).
+Labels: `full-ci`, `ci:docs`, `stage`, `mutation`, `gap`.
 
 Mutation (`.github/workflows/mutation.yml`): mutmut on `_ids.py`,
 `_transforms.py`, `_corrections.py` and `_quantile.py` against the test

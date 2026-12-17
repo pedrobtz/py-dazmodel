@@ -2,8 +2,9 @@ name: CI
 
 # Profiles (see .agents/roadmap.md, "CI policy"):
 #   quick: ruff check, ruff format --check, and pytest in random order with
-#          coverage on Ubuntu / Python 3.13, latest dependencies, every oracle
-#          installed. Pull requests. Hypothesis runs its `quick` profile here
+#          coverage (a floor of 99%, as in the full test jobs) on Ubuntu /
+#          Python 3.13, latest dependencies, every oracle installed. Pull
+#          requests. Hypothesis runs its `quick` profile here
 #          and `full` (ten times the examples) in the full profile's test jobs
 #          (tests/conftest.py).
 #   full:  ruff, pytest on Ubuntu and Windows x Python 3.12-3.14 and macOS x
@@ -26,18 +27,38 @@ on:
 
 # A pull request's superseded runs are cancelled; a push to main never is, so
 # every merge commit gets a complete full-profile run.
+#
+# One run per pull request does the work (#14). `gh pr create --label full-ci`
+# opens the pull request, then labels it: two events a second apart. The
+# `labeled` run does the full profile; the `opened` run has a group of its own,
+# so it is not cancelled (which left cancelled checks on the pull request), and
+# its `changes` job finds the label and skips every job. A label other than
+# `full-ci` changes no profile: its run skips every job without a runner, in a
+# group of its own, so it cancels nothing either.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{
+    (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+    && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id)
+    || (github.event.action == 'opened' && '-opened' || '') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   UV_PYTHON_DOWNLOADS: automatic
 
 jobs:
   changes:
+    # A label that changes no profile runs nothing; nor does a pull request opened
+    # with `full-ci`, whose `labeled` run does the full profile.
+    if: >-
+      !(contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)
+      && github.event.label.name != 'full-ci')
+      && !(github.event.action == 'opened'
+      && contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -46,6 +67,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The label usually arrives a second after the `opened` event, so its payload
+      # does not have it: ask for the pull request as it is now. A head that has
+      # moved on is the `synchronize` run's too.
+      - id: superseded
+        name: Has a later event of this pull request taken the run over?
+        if: github.event.action == 'opened'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+            --jq '"\(.head.sha) \([.labels[].name] | index("full-ci") != null)"'); then
+            echo "::warning::could not read the pull request; this run does the checks"
+            exit 0
+          fi
+          echo "Now: $now"
+          if [ "$now" != "$HEAD false" ]; then
+            echo "A later event of this pull request runs the checks: jobs skipped."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          fi
       - id: filter
         name: Does the change reach code?
         shell: bash
@@ -53,7 +96,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          SUPERSEDED: ${{ steps.superseded.outputs.superseded }}
         run: |
+          if [ "$SUPERSEDED" = "true" ]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -105,7 +153,11 @@ jobs:
       # pytest-randomly shuffles the tests and prints the seed in the header;
       # rerun a failure in the same order with `--randomly-seed=<seed>`. The tests
       # run in parallel (pytest-xdist); the seed reaches every worker.
-      - run: uv run --frozen --all-extras pytest -n auto --cov=dazmodel --cov-report=term-missing
+      # The coverage floor (roadmap Stage 12): the level every leg reached, 99% of the
+      # statements (one line, pandas < 3.1's period padding, is the lowest job's).
+      - run: >-
+          uv run --frozen --all-extras pytest -n auto --cov=dazmodel --cov-report=term-missing
+          --cov-fail-under=99
         env:
           HYPOTHESIS_PROFILE: quick
 
@@ -128,7 +180,9 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: ${{ matrix.python }}
-      - run: uv run --frozen --all-extras pytest --cov=dazmodel --cov-report=term-missing
+      - run: >-
+          uv run --frozen --all-extras pytest --cov=dazmodel --cov-report=term-missing
+          --cov-fail-under=99
         env:
           HYPOTHESIS_PROFILE: full
 

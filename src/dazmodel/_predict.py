@@ -55,14 +55,18 @@ def predict(
         raise UnsupportedError(
             "this model has AR errors (spec.errors), which dazmodel scores from version 0.2"
         )
-    if spec.get("time") is not None:
-        return _predict_time(model, data, levels=levels, history=history, what=what)
-    if history is not None:
-        raise InputError(
-            "history is the levels up to a time-series model's origin; this model has no "
-            "time layer (spec.time), so its rows need none"
-        )
-    return _predict_rows(model, data, levels=levels, what=what)
+    # A value that overflows, or an infinity it then meets, is refused by the finite
+    # checks that follow each step, as an InputError naming its row or period; NumPy's
+    # RuntimeWarning for it would only come first, and is an error under -W error.
+    with np.errstate(over="ignore", invalid="ignore"):
+        if spec.get("time") is not None:
+            return _predict_time(model, data, levels=levels, history=history, what=what)
+        if history is not None:
+            raise InputError(
+                "history is the levels up to a time-series model's origin; this model has no "
+                "time layer (spec.time), so its rows need none"
+            )
+        return _predict_rows(model, data, levels=levels, what=what)
 
 
 def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str) -> Prediction:

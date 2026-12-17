@@ -227,7 +227,11 @@ def test_the_model_holds_what_scikit_learn_fitted(kind):
         else:
             assert value == params[key]
     scalars = {k for k, v in params.items() if v is None or isinstance(v, bool | str | int | float)}
-    assert scalars <= set(fit["params"])
+    sentinels = {k for k, v in params.items() if v in ("deprecated", "warn")}  # 1.10's C, dual
+    assert set(fit["params"]) == scalars - sentinels | (
+        {"alpha_", "l1_ratio_"} & set(fit["params"])
+    )
+    assert "deprecated" not in fit["params"].values()
     if kind.endswith("CV"):
         assert fit["params"]["alpha_"] == est.alpha_
     if kind == "LogisticRegression":
@@ -819,6 +823,18 @@ def _fake_ridge(coef, intercept, *, shift=None, **attributes):
         fit_intercept=True, get_params=lambda deep=False: {"alpha": 1.0}, predict=predict,
         **attributes,
     )  # fmt: skip
+
+
+@pytest.mark.core
+def test_fit_params_leave_out_scikit_learns_sentinel_values_14():
+    """A parameter left at "deprecated" or "warn" (scikit-learn 1.10's C, dual) has no value (#14)."""
+    params = {"alpha": 1.0, "C": "deprecated", "dual": "deprecated", "scoring": "warn"}
+    ridge = _fake_ridge([2.0], 0.5)
+    ridge.get_params = lambda deep=False: params
+
+    model = dm.from_sklearn(ridge, target="y", features=["a"], data={"a": [1.0, 2.0]})
+
+    assert model.fit["params"] == {"alpha": 1.0}
 
 
 @pytest.mark.core

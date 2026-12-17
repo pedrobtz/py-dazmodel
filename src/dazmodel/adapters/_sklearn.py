@@ -50,6 +50,11 @@ CONSTANT = "const"
 # The fitted values of a CV estimator, kept with its hyper-parameters in `fit.params`.
 _CHOSEN = ("alpha_", "l1_ratio_")
 
+# scikit-learn's defaults that stand for no value: a parameter being removed ("deprecated",
+# 1.10's LogisticRegression C, dual and intercept_scaling) or whose default is changing
+# ("warn"). They are not what the estimator used, so `fit.params` leaves them out.
+_SENTINELS = ("deprecated", "warn")
+
 # scikit-learn's warning when a model fitted on a frame predicts from an array: the adapter
 # passes arrays in the fitted column order, so it says nothing here.
 _NO_NAMES = "X does not have valid feature names"
@@ -149,11 +154,14 @@ _OMIT = object()
 
 
 def _params(final: Any) -> dict[str, Any]:
-    """The estimator's hyper-parameters that are JSON scalars, and a CV estimator's choices."""
+    """The estimator's hyper-parameters that are JSON scalars, and a CV estimator's choices.
+
+    A parameter left at one of scikit-learn's sentinels (`_SENTINELS`) is left out.
+    """
     out = {}
     for key, value in sorted(final.get_params(deep=False).items()):
         v = _scalar(value)
-        if v is not _OMIT:
+        if v is not _OMIT and not (isinstance(v, str) and v in _SENTINELS):
             out[str(key)] = v
     for key in _CHOSEN:
         v = _scalar(getattr(final, key, None))

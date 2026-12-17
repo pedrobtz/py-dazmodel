@@ -215,12 +215,9 @@
         "estimator": "sklearn.LogisticRegression",
         "library": "scikit-learn 1.10.0",
         "params": {
-          "C": "deprecated",
           "alpha": 1.0,
           "class_weight": null,
-          "dual": "deprecated",
           "fit_intercept": true,
-          "intercept_scaling": "deprecated",
           "l1_ratio": 0.0,
           "max_iter": 10000,
           "random_state": null,
