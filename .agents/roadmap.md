@@ -56,7 +56,7 @@ checks something the stage introduces and later stages build on.
 | 3 | [Transformations](#stage-3--transformations) | quick | [#5](https://github.com/pedrobtz/py-dazmodel/issues/5) | [#21](https://github.com/pedrobtz/py-dazmodel/pull/21) | 2026-12-16 |
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | [#22](https://github.com/pedrobtz/py-dazmodel/pull/22) | 2026-12-17 |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | [#23](https://github.com/pedrobtz/py-dazmodel/pull/23) | 2026-12-17 |
-| 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | | |
+| 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | [#24](https://github.com/pedrobtz/py-dazmodel/pull/24) | 2026-12-17 |
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | | |
@@ -465,6 +465,25 @@ load.
 
 **Design.** [§5.6](design.md#56-set), [§8.6](design.md#86-checks),
 [§9](design.md#9-api).
+
+**Recorded at implementation (2026-12-17).** The points Stages 2 and 5
+left here are settled in the design: a file holds each id once and no
+name starts with `sha256:` (§5.2); the set id's document, extraction
+citing it in `provenance.set`, and what `select` writes (§5.6); what a
+check holds, a time-series check as one scenario rescored from the
+file's `state` at its `origin`, the 1e-10 · max(1, |mean|) tolerance and
+checks on AR models (§8.6); lookup, `ms.id`, `names` as a tuple,
+`default` on an empty set, and `table`'s rows (§9). The schema now
+requires a time-series check's `origin`, refuses one without a time
+layer, types `input`'s values and refuses a name that reads as an id;
+`tests/test_schema.py` still agrees with `jsonschema` on every example.
+The example files' checks store exact means. "A file whose id prefix
+matches two models is refused by name" reads as: a lookup by a prefix
+that matches two models raises `AmbiguousModelError` naming both, since
+ids are unique in a file. Besides `tests/test_modelset.py`, the
+hypothesis strategy of `tests/_documents.py` writes checks with
+`predict` (cross-sectional and time-series) and generates files with
+distinct ids, so the round-trip and schema properties rescore them.
 
 ## Stage 7 — statsmodels adapter
 

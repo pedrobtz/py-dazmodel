@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/pedrobtz/py-dazmodel/main/src/dazmodel/schema/dazmodel-1.json",
   "title": "dazmodel/1",
-  "description": "A file of one or more fitted linear models (dazmodel design §5). Unknown keys are refused inside spec and state and ignored elsewhere (§7.2). What a schema cannot state is checked by every reader as well: each id is the hash of its spec (§7.1); model names, and term names within a spec, are unique; the covariance matrix is square with one row per term and symmetric (§5.3); periods are of the model's frequency; time.correction is the one §8.4 assigns to the target chain, a log target smears by a factor and a boxcox target over residuals, and closed_form, quadrature and simulation need uncertainty; set entries and the selected id name models of the file (§7.3).",
+  "description": "A file of one or more fitted linear models (dazmodel design §5). Unknown keys are refused inside spec and state and ignored elsewhere (§7.2). What a schema cannot state is checked by every reader as well: each id is the hash of its spec (§7.1); model names, model ids, and term names within a spec, are unique; the covariance matrix is square with one row per term and symmetric (§5.3); periods are of the model's frequency; time.correction is the one §8.4 assigns to the target chain, a log target smears by a factor and a boxcox target over residuals, and closed_form, quadrature and simulation need uncertainty; set entries and the selected id name models of the file (§7.3); each check rescores, with predict, to its mean within 1e-10 times max(1, |mean|), a time-series check from the state at its origin (§8.6).",
   "type": "object",
   "required": ["schema", "models"],
   "properties": {
@@ -31,7 +31,7 @@
       "type": "object",
       "required": ["name", "id", "spec"],
       "properties": {
-        "name": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1, "allOf": [{"$comment": "a name that starts with sha256: would be read as an id by ModelSet (§9)", "pattern": "^(?!sha256:)"}]},
         "id": {"$ref": "#/$defs/id"},
         "spec": {"$ref": "#/$defs/spec"},
         "state": {"$ref": "#/$defs/state"},
@@ -41,9 +41,18 @@
         "card": {"description": "Purpose, owner, limitations, approval (0.2).", "type": "object"},
         "checks": {"$ref": "#/$defs/checks"}
       },
-      "if": {"required": ["spec"], "properties": {"spec": {"type": "object", "required": ["time"]}}},
-      "then": {"$comment": "a model with spec.time has a state (§5.4)", "required": ["state"]},
-      "else": {"$comment": "only a model with spec.time has a state (§5.4)", "properties": {"state": false}}
+      "allOf": [
+        {
+          "if": {"required": ["spec"], "properties": {"spec": {"type": "object", "required": ["time"]}}},
+          "then": {"$comment": "a model with spec.time has a state (§5.4)", "required": ["state"]},
+          "else": {"$comment": "only a model with spec.time has a state (§5.4)", "properties": {"state": false}}
+        },
+        {
+          "if": {"required": ["spec"], "properties": {"spec": {"type": "object", "required": ["time"]}}},
+          "then": {"properties": {"checks": {"items": {"$comment": "a time-series check is rescored from the state, so it names the origin it assumes (§8.6)", "required": ["origin"]}}}},
+          "else": {"properties": {"checks": {"items": {"$comment": "without spec.time rows are scored on their own, so a check assumes no origin (§8.6)", "properties": {"origin": false}}}}}
+        }
+      ]
     },
     "spec": {
       "description": "Everything that changes a prediction; hashed into the id (§5.3).",
@@ -329,7 +338,11 @@
         "required": ["input", "mean"],
         "properties": {
           "origin": {"$ref": "#/$defs/period"},
-          "input": {"type": "object"},
+          "input": {
+            "description": "Series to a number or an array of numbers: data for predict, or one scenario of a time-series model (§8.6).",
+            "type": "object",
+            "additionalProperties": {"type": ["number", "array"], "items": {"type": "number"}}
+          },
           "mean": {"type": ["number", "array"], "items": {"type": "number"}}
         }
       }

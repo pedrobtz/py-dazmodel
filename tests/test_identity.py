@@ -62,7 +62,7 @@ CHURN = json.loads("""
           "uncertainty": null},
  "fit": {"estimator": "sklearn.LogisticRegression",
          "library": "scikit-learn 1.8.0", "params": {"C": 1.0}},
- "checks": [{"input": {"tenure": 12}, "mean": 0.1783}]}
+ "checks": [{"input": {"tenure": 12}, "mean": 0.1782864981307029}]}
 """)
 
 STORED = {

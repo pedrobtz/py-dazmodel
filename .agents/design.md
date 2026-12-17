@@ -175,6 +175,17 @@ used, and `checks` (§5.5) are tied to a `state`.
 
 `name` is unique within the file, and is the key `ModelSet` uses.
 
+Settled 2026-12-17 (Stage 6): **a name does not start with `sha256:`**,
+which `ModelSet` reads as an id prefix (§9); the schema refuses it at
+`/models/<i>/name`. **A file holds each id once**: a second model of one
+spec is refused at its `id`, naming the first, by `load` and by the
+`ModelSet` constructor (so by `add`), because `set.entries`,
+`set.selected` and lookup by id are keyed by the id, and an id that named
+two models would make all three ambiguous. Refusing is the reversible
+choice: one pooled equation with a state per segment would need a key
+other than the id, which can be added later without refusing any file
+that loads now.
+
 Settled 2026-12-16 (Stage 2): an entry key other than `name`, `id`,
 `spec` and `state` is an annotation, known or not: unknown ones are not
 validated, and are kept and written back, so a file saved by an older
@@ -336,6 +347,30 @@ keyed by model id, each with `rank` and `tie_group` (integers ≥ 1) and
 `entries` key and the selected `id` must be the id of a model in the
 file. `search` and `incumbent` are open objects until their stage (After
 0.1.0); unknown keys of `set` are ignored and kept.
+
+Settled 2026-12-17 (Stage 6):
+
+- **The set id** is `"sha256:"` and the hex SHA-256 of the canonical
+  form (§7.1) of `{"dazmodel": 1, "models": [<model ids in file order>],
+  "set": {"kind", "entries", "search", "incumbent"}}`, each of the four
+  as the file has it and left out when the file has none, as a `spec`
+  leaves out its defaults (§7.1). `selected`, `full_results` and unknown
+  keys of `set` are not hashed, nor are names, `state` and annotations,
+  so recording a choice, re-anchoring or a note keeps it. A file without
+  a `set` block has no set id (`ms.id` is `None`): it records no search
+  or review for an extracted model to cite.
+- **Extraction** (`m.save`) of a model taken from a `ModelSet` with a
+  `set` block writes it with `provenance.set` set to the set id, over any
+  value it had, and leaves everything else as it was; the id is
+  unchanged, since `provenance` is not hashed. The model in memory is the
+  model in the file: the set it belongs to is not one of its values, so
+  it changes neither equality nor `to_dict()`, and it survives `copy` and
+  `pickle`. A model built alone, or taken from a set without a `set`
+  block, saves as it is.
+- **`select`** writes `selected` as `{"id", "reviewer", "date",
+  "reason"}`, `reviewer` and `reason` left out when not given and `date`
+  today's ISO date when not given, and keeps every other key of `set`; a
+  set without a `set` block gets `{"kind": "collection"}`.
 
 ### 5.7 Challenger sets
 
@@ -545,7 +580,8 @@ and by any conformant reader: each `id` equals `identity(spec)` (when the
 spec and the id pass the schema); model names are unique, and term names
 within a spec; the covariance matrix has one row and column per term;
 periods are of the model's frequency (§5.4); `set.entries` and
-`set.selected` name models of the file (§5.6). `dazmodel`'s validator is
+`set.selected` name models of the file (§5.6); each model id appears
+once (§5.2); and, last, each check rescores (§8.6). `dazmodel`'s validator is
 its own interpreter of the subset of JSON Schema 2020-12 the schema uses;
 `jsonschema` is only its test oracle.
 
@@ -809,11 +845,56 @@ a model that fails, so any reader proves on the model it deploys that it
 scores it as the producer did. Adapters write them (§10.1); a hand-built
 model may have none.
 
+Settled 2026-12-17 (Stage 6):
+
+- **What a check holds.** Without a time layer, `input` is `predict`'s
+  `data` as a mapping: each series the terms read to a number (one row)
+  or an array of numbers (one per row), and `mean` is a number or an
+  array with one value per row. With a time layer, `input` is **one
+  scenario** in §8.1's mapping form, each driver to its levels for the
+  periods after the origin, in order; several scenarios are several
+  checks. The schema types `input`'s values as numbers or arrays of
+  numbers.
+- **History is the file's `state`.** A time-series check carries no
+  history: it is rescored from the model's own `state.anchor` and
+  `state.gap`, so the file alone proves it. The anchor holds every level
+  the chains and lags read, and a longer `history` must agree with it
+  (§8.1), so a history could not change the result. A time-series
+  check's `origin` is therefore required (by the schema) and must be
+  `state.origin` (by the reader, at `.../checks/<k>/origin`): a check of
+  another origin was computed from a state the file no longer holds, so
+  re-anchoring (§13) rewrites or drops the checks. Without a time layer
+  rows assume no state, and the schema refuses an `origin`.
+- **Rescoring.** Every way in (`load`, `from_dict`, the constructors)
+  rescores each check of a model that has no other problem, after the
+  schema and the checks of §7.3: `predict(input, levels=())` (with a time
+  layer, the one scenario), compared value by value with `mean`, to
+  |rescored − stored| ≤ 1e-10 · max(1, |stored|) (`_limits.CHECK`):
+  absolute below 1, relative above. The stored number is the producer's
+  double exactly, written in shortest round-trip form, so the two differ
+  only by another machine's last bits, which this covers at any scale.
+  A failure is one problem per check, at `.../checks/<k>/mean` (or
+  `.../mean/<j>`, the first value that differs), naming the model and
+  both values; input `predict` refuses is a problem at
+  `.../checks/<k>/input` with `predict`'s message; a `mean` of another
+  length than the rows is one at `.../checks/<k>/mean`. Only the mean
+  is checked: intervals follow from the stored covariance by §8.5.
+  A `simulation` check is rescored with the stored `draws` and `seed`, so
+  in NumPy's stream (§8.4); a reader without it can verify the other
+  corrections only.
+- **AR errors.** A model with `spec.errors` that has checks is refused at
+  `.../checks` as needing a newer `dazmodel`, since 0.1 does not score AR
+  errors (§4): a file that loads has had its checks rescored, so 0.1
+  cannot load checks it cannot rescore. Without checks such a model
+  loads, and `predict` refuses it (§9).
+- The examples of §11 and `tests/files/` store the exact means (`churn`'s
+  0.1783 became 0.1782864981307029), as a producer would write them.
+
 ## 9. API
 
 ```python
 ms = dm.load("models.json")       # ModelSet; schema, ids and checks verified
-ms.names                          # ['default_rate', 'churn']
+ms.names                          # ('default_rate', 'churn')
 m = ms["default_rate"]            # also ms[0], ms["sha256:28a8"]; len, in, iteration
 fc = m.predict(scenarios)         # Prediction
 fc.mean, fc.lower, fc.upper       # arrays; bounds None without uncertainty
@@ -912,6 +993,40 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   `period`, on a `RangeIndex`; `to_dict()` adds the keys `scenario` and
   `period` after `notes`. A time-series model scores without pandas when
   its scenarios and history are mappings.
+
+- Settled 2026-12-17 (Stage 6), the loading interface:
+  - **Lookup.** `ms[key]`: an integer is a position (`IndexError` past
+    the end), a slice gives a tuple of models, a string that starts with
+    `sha256:` is an id prefix and any other string a name (no name starts
+    with `sha256:`, §5.2). No model of that name or prefix is a
+    `KeyError`; a prefix that matches several models is an
+    `AmbiguousModelError` naming them (even the bare `sha256:`); another
+    key is a `TypeError`. `key in ms` is true for a `Model` equal to a
+    member, a name of the set and a prefix of a member's id.
+  - **`ms.id`**, the set id (§5.6), `None` without a `set` block;
+    **`ms.names`**, a tuple of the names in file order, as arrays are
+    tuples elsewhere (§9, Stage 2).
+  - **`ms.default`**: the only model, else the one `set.selected` names,
+    else an `AmbiguousModelError` (D15); an empty set raises
+    `LookupError`, as it is not ambiguous but empty. **`ms.predict(data,
+    *, levels=None, history=None, what="mean")`** is
+    `ms.default.predict(...)`, so it returns one `Prediction` or raises.
+  - **`ms.select(key, *, reviewer=None, date=None, reason=None)`** takes
+    any key indexing takes and returns a new set (§5.6 says what it
+    writes); a non-string `reviewer`, `date` or `reason` is a
+    `ValidationError` at `/set/selected/...`. **`ms.add(model)`** returns
+    a new set with `model` last and the same `set` block, refusing a
+    second name or id as the constructor does.
+  - **`ms.table()`** is a list of plain dicts, one per model in file
+    order: `name`, `id`, `estimator` (`fit.estimator` or `None`), `terms`
+    (the term names, a tuple), then every number at the top of any
+    model's `fit` (`r2`, `aic`, `deviance`) in the order first seen,
+    `None` where a model lacks it. Plain values, so the command line
+    prints it without pandas and `pandas.DataFrame(ms.table())` is the
+    frame.
+  - **Checks** are rescored on the way in (§8.6), by `Model(...)` and
+    `Model.from_dict` too: their problems point into the entry
+    (`/checks/0/mean`).
 
 `ms.predict` never returns a type that varies with the number of models
 (D15). `save` writes deterministically: keys in schema order, numbers in
@@ -1019,7 +1134,7 @@ Figures are illustrative.
             "uncertainty": null},
    "fit": {"estimator": "sklearn.LogisticRegression",
            "library": "scikit-learn 1.8.0", "params": {"C": 1.0}},
-   "checks": [{"input": {"tenure": 12}, "mean": 0.1783}]}],
+   "checks": [{"input": {"tenure": 12}, "mean": 0.1782864981307029}]}],
  "set": {"kind": "collection", "selected": null}}
 ```
 

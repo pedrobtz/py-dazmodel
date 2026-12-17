@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -12,13 +12,16 @@ import numpy as np
 from dazmodel._errors import ValidationError
 from dazmodel._limits import MAX_DEPTH
 
-__all__ = ["canonical", "identity"]
+__all__ = ["canonical", "identity", "set_identity"]
 
 # Integers are hashed as binary64; from 2^53 on, two integers can share one value.
 _INTEGER_LIMIT = 2**53
 
 # The version of the document an id hashes: {"dazmodel": 1, "spec": <spec>}.
 _ID_DOCUMENT_VERSION = 1
+
+# The keys of a `set` its id hashes (design §5.6); `selected` and `full_results` are not.
+_SET_HASHED = ("kind", "entries", "search", "incumbent")
 
 
 def _escape(key: str) -> str:
@@ -189,3 +192,18 @@ def identity(spec_or_model: Any) -> str:
     # Encoded on its own, so that problems point into `spec_or_model`.
     document = {"dazmodel": _number(float(_ID_DOCUMENT_VERSION)), "spec": _encoded(spec, pointer)}
     return "sha256:" + hashlib.sha256(_dumps(document)).hexdigest()
+
+
+def set_identity(the_set: Mapping[str, Any], model_ids: Sequence[str]) -> str:
+    """The id of a file's `set` (design §5.6): what a model extracted from it cites.
+
+    ``"sha256:"`` and the hex SHA-256 of the canonical form of
+    ``{"dazmodel": 1, "models": [<model ids in file order>], "set": {...}}``,
+    where the set holds its ``kind``, ``entries``, ``search`` and
+    ``incumbent`` as the file has them, absent keys left out. ``selected``,
+    ``full_results`` and unknown keys are not hashed, so recording a choice
+    keeps the id.
+    """
+    body = {k: the_set[k] for k in _SET_HASHED if k in the_set}
+    document = {"dazmodel": _ID_DOCUMENT_VERSION, "models": list(model_ids), "set": body}
+    return "sha256:" + hashlib.sha256(canonical(document)).hexdigest()

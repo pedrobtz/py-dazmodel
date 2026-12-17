@@ -6,6 +6,7 @@ hand from design §5 and §7. Each limit of `dazmodel._limits` is tried just
 below, at and just above its value.
 """
 
+import copy
 import io
 import json
 import math
@@ -47,9 +48,16 @@ def _text(name: str) -> str:
 
 
 def _refit(doc: dict) -> dict:
-    """`doc` with every model's id recomputed, so that only the edit under test is a problem."""
+    """`doc` with every model's id recomputed, so that only the edit under test is a problem.
+
+    A model whose spec was edited loses its checks too: they were computed
+    from the spec before the edit (design §8.6).
+    """
     for model in doc["models"]:
-        model["id"] = dm.identity(model["spec"])
+        refit = dm.identity(model["spec"])
+        if refit != model["id"]:
+            model.pop("checks", None)
+        model["id"] = refit
     return doc
 
 
@@ -891,7 +899,14 @@ def test_draws_past_the_limit_are_refused():
 def _many(n: int) -> dict:
     doc = example("design-example")
     churn = doc["models"][1]
-    doc["models"] = [dict(churn, name=f"m{i}") for i in range(n)]
+    del churn["checks"]
+    models = []
+    for i in range(n):  # one spec, and so one id, each (design §5.6)
+        model = copy.deepcopy(dict(churn, name=f"m{i}"))
+        model["spec"]["terms"][0]["estimate"] = float(i)
+        model["id"] = dm.identity(model["spec"])
+        models.append(model)
+    doc["models"] = models
     doc["set"] = {"kind": "collection"}
     return doc
 

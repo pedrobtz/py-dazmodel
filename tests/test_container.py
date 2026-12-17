@@ -25,6 +25,15 @@ STORED = {
 }
 
 
+def _const(name: str, estimate: float) -> Model:
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [{"name": "const", "type": "const", "estimate": estimate}],
+    }
+    return Model(name, spec)
+
+
 def _entry(name: str = "churn") -> dict:
     return next(m for m in example("design-example")["models"] if m["name"] == name)
 
@@ -79,7 +88,7 @@ def test_a_model_without_time_has_no_state():
     m = Model.from_dict(_entry("churn"))
 
     assert m.state is None
-    assert m.checks[0]["mean"] == 0.1783
+    assert m.checks[0]["mean"] == 0.1782864981307029
     assert "state" not in m.to_dict()
 
 
@@ -281,8 +290,9 @@ def test_a_model_set_is_a_read_only_sequence_of_models():
 
     assert len(ms) == 2
     assert list(ms) == models
-    assert ms[0] is models[0]
-    assert ms[-1] is models[1]
+    # Equal, not the same object: a member of a set block knows the set it is in (§5.6).
+    assert ms[0] == models[0]
+    assert ms[-1] == models[1]
     assert models[1] in ms
     assert ms[0:1] == (models[0],)
     assert ms != models
@@ -321,16 +331,16 @@ def test_a_model_set_holds_models_only():
 
 def test_a_model_set_refuses_two_models_of_one_name():
     m = _models()[1]
+    other = Model.from_dict(dict(_entry("default_rate"), name=m.name))
 
-    ((pointer, message),) = _problems(ModelSet, [m, m])
+    ((pointer, message),) = _problems(ModelSet, [m, other])
 
     assert pointer == "/models/1/name"
     assert "/models/0" in message
 
 
 def test_a_model_set_holds_at_most_the_limit():
-    template = _entry("churn")
-    models = [Model.from_dict(dict(template, name=f"m{i}")) for i in range(MAX_MODELS + 1)]
+    models = [_const(f"m{i}", float(i)) for i in range(MAX_MODELS + 1)]  # one id each
 
     assert len(ModelSet(models[:MAX_MODELS])) == MAX_MODELS
     ((pointer, message),) = _problems(ModelSet, models)
