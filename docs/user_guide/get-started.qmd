@@ -198,7 +198,8 @@ set.routes has no route for the key of 1 row: segment = 'corporate' (1 row, at p
 ```
 
 Saved, the set is one file with its routes; `dazmodel predict` routes a
-CSV's rows the same way, with no `--model`.
+CSV's rows the same way, with no `--model`, and writes the fallback's
+note to stderr.
 
 ## Ids that survive re-anchoring
 
@@ -352,7 +353,9 @@ adverse,2026Q3,0.034639856177487306,0.029609434102238184,0.039961979769321074,0.
 adverse,2026Q4,0.042474517893946885,0.03543464189485245,0.049980078797228336,0.03232537328215961,0.054691517283815674
 ```
 
-A file it refuses exits with 1 and the reason.
+The prediction's notes, here that `hpi` leaves its fitted range, go to
+stderr, one `dazmodel: note:` line each, and the command still exits
+with 0. A file it refuses exits with 1 and the reason.
 
 ## Where next
 
