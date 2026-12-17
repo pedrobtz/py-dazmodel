@@ -78,7 +78,9 @@ dazmodel predict models.json scenarios.csv --model default_rate
 ```
 
 [Get started](https://pedrobtz.github.io/py-dazmodel/user-guide/get-started.html)
-walks through the example; the
+walks through the example, and
+[Okun's law](https://pedrobtz.github.io/py-dazmodel/user-guide/okuns-law.html)
+scores two models fitted on US data; the
 [reference](https://pedrobtz.github.io/py-dazmodel/reference/) lists every
 public name.
 

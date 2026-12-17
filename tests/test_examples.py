@@ -1,4 +1,4 @@
-"""examples/: the two models of design §11, written by the adapters.
+"""examples/: the two models of design §11, and two on US data, written by the adapters.
 
 `tools/make_examples.py` fits them (statsmodels OLS with a HAC
 covariance, scikit-learn LogisticRegression) and exports them through
@@ -8,6 +8,11 @@ committed file: it loads, has §11's structure, and the command line
 scores its scenarios to `Model.predict`'s numbers. The oracle test reruns
 the script and finds the committed files again, so the file is the
 adapters' output and not edited by hand.
+
+`macro.json` holds two OLS fits on statsmodels' `macrodata`, `okun` and
+`consumption`, which the guide's Okun's law page scores on
+`macro_scenarios.csv`. Their coefficients are those of a refit in the
+test, and the command line scores the scenarios as `Model.predict` does.
 """
 
 import csv
@@ -23,6 +28,8 @@ from dazmodel._cli import main
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 MODELS = EXAMPLES / "models.json"
+MACRO = EXAMPLES / "macro.json"
+MACRO_SCENARIOS = EXAMPLES / "macro_scenarios.csv"
 SCRIPT = EXAMPLES.parent / "tools" / "make_examples.py"
 
 
@@ -211,8 +218,140 @@ def test_rerunning_the_script_writes_the_committed_examples(tmp_path):
 
     module.write(tmp_path)
 
-    for name in ("scenarios.csv", "customers.csv"):
+    for name in ("scenarios.csv", "customers.csv", "macro_scenarios.csv"):
         assert (tmp_path / name).read_bytes() == (EXAMPLES / name).read_bytes(), name
-    ours = _comparable(json.loads((tmp_path / "models.json").read_text()))
-    committed = _comparable(json.loads(MODELS.read_text()))
-    assert _numbers_close(ours, committed) == []
+    for name in ("models.json", "macro.json"):
+        ours = _comparable(json.loads((tmp_path / name).read_text()))
+        committed = _comparable(json.loads((EXAMPLES / name).read_text()))
+        assert _numbers_close(ours, committed) == [], name
+
+
+def _macro_paths() -> tuple[list[dict], dict]:
+    """macro_scenarios.csv's rows, and each scenario's realgdp and realdpi paths."""
+    with open(MACRO_SCENARIOS, newline="") as f:
+        given = list(csv.DictReader(f))
+    names = list(dict.fromkeys(r["scenario"] for r in given))
+    paths = {
+        n: {s: [float(r[s]) for r in given if r["scenario"] == n] for s in ("realgdp", "realdpi")}
+        for n in names
+    }
+    return given, paths
+
+
+@pytest.mark.core
+def test_the_macro_example_holds_okun_and_consumption_at_2009q3():
+    ms = dm.load(MACRO)
+
+    assert ms.names == ("okun", "consumption")
+    assert ms.set is None
+    for m in ms:
+        assert m.id == dm.identity(m.spec)
+        assert m.state["origin"] == "2009Q3"
+        assert m.fit["estimator"] == "statsmodels.OLS"
+        assert m.spec["time"]["frequency"] == "Q"
+    okun, cons = (m.to_dict() for m in ms)
+    assert okun["spec"]["target"] == {"series": "unemp", "chain": [{"op": "diff", "lag": 1}]}
+    log_diff = [{"op": "log"}, {"op": "diff", "lag": 1}]
+    assert cons["spec"]["target"] == {"series": "realcons", "chain": log_diff}
+    assert [
+        (t["name"], t.get("series"), t.get("chain"), t.get("lag", 0)) for t in cons["spec"]["terms"]
+    ] == [
+        ("const", None, None, 0),
+        ("g_inc", "realdpi", log_diff, 0),
+        ("g_inc_l1", "realdpi", log_diff, 1),
+    ]
+    assert okun["fit"]["sample"] == {"start": "1959Q2", "end": "2009Q3", "n": 202}
+    assert cons["fit"]["sample"] == {"start": "1959Q3", "end": "2009Q3", "n": 201}
+    assert okun["state"]["anchor"] == {"realgdp": [12990.341], "unemp": [9.6]}
+
+
+@pytest.mark.core
+def test_the_macro_scenarios_grow_from_2009q3_at_the_stated_rates():
+    given, paths = _macro_paths()
+    growth = {
+        "baseline": [0.006] * 5,
+        "recession": [-0.01, -0.015, -0.005, 0.0, 0.004],
+    }
+
+    assert list(paths) == list(growth)
+    assert [r["period"] for r in given] == ["2009Q4", "2010Q1", "2010Q2", "2010Q3", "2010Q4"] * 2
+    for name, rates in growth.items():
+        for series, start in (("realgdp", 12990.341), ("realdpi", 10040.6)):
+            level = start
+            for k, rate in enumerate(rates):
+                level *= math.exp(rate)
+                assert paths[name][series][k] == round(level, 1), (name, series, k)
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_the_macro_coefficients_are_a_statsmodels_refit():
+    import numpy as np
+    import pandas as pd
+    import statsmodels.api as sm
+
+    d = sm.datasets.macrodata.load_pandas().data
+    gdp, inc = np.log(d["realgdp"]).diff(), np.log(d["realdpi"]).diff()
+    fits = {
+        "okun": (d["unemp"].diff(), pd.DataFrame({"const": 1.0, "g_gdp": gdp})),
+        "consumption": (
+            np.log(d["realcons"]).diff(),
+            pd.DataFrame({"const": 1.0, "g_inc": inc, "g_inc_l1": inc.shift(1)}),
+        ),
+    }
+    ms = dm.load(MACRO)
+    for name, (y, X) in fits.items():
+        rows = X.notna().all(axis=1) & y.notna()
+        res = sm.OLS(y[rows], X[rows]).fit()
+        got = ms[name].coefficients
+        assert list(got) == list(res.params.index), name
+        for term, b in res.params.items():
+            assert math.isclose(got[term], b, rel_tol=1e-10), (name, term)
+
+
+@pytest.mark.core
+def test_both_macro_models_score_both_scenarios():
+    _, paths = _macro_paths()
+    okun, cons = dm.load(MACRO)
+
+    for m in (okun, cons):
+        pred = m.predict(paths, levels=[0.9])
+        assert pred.scenario == ("baseline",) * 5 + ("recession",) * 5
+        assert pred.origin == "2009Q3"
+        assert (pred.lower[0] < pred.mean).all() and (pred.mean < pred.upper[0]).all()
+    unemp = okun.predict(paths).mean
+    assert (unemp[:5] > 9.6).all() and (unemp[5:] > unemp[:5]).all()  # a recession raises it more
+    spending = cons.predict(paths).mean
+    assert (spending[:5] > spending[5:]).all()
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("name", ["okun", "consumption"])
+def test_the_command_line_scores_the_macro_scenarios_as_predict_does(capsys, name):
+    given, paths = _macro_paths()
+    pred = dm.load(MACRO)[name].predict(paths)
+    rows = _written(capsys, "predict", MACRO, MACRO_SCENARIOS, "--model", name, notes=pred.notes)
+
+    assert rows[0] == [
+        "scenario",
+        "period",
+        "mean",
+        "lower_0.8",
+        "upper_0.8",
+        "lower_0.95",
+        "upper_0.95",
+    ]
+    assert [r[:2] for r in rows[1:]] == [[r["scenario"], r["period"]] for r in given]
+    got = [[float(v) for v in r[2:]] for r in rows[1:]]
+    want = [
+        [float(pred.mean[i])]
+        + [float(b[k, i]) for k in range(len(pred.levels)) for b in (pred.lower, pred.upper)]
+        for i in range(pred.mean.shape[0])
+    ]
+    assert got == want
+
+
+@pytest.mark.core
+def test_the_command_line_asks_which_macro_model_to_score(capsys):
+    assert main(["predict", str(MACRO), str(MACRO_SCENARIOS)]) == 1
+    _, err = capsys.readouterr()
+    assert "has 2 models and none is selected: pass --model" in err

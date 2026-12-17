@@ -167,5 +167,9 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
 - `examples/models.json` holds the design's two models, written by the
   adapters from synthetic data, with the scenarios and customers they
   score.
+- `examples/macro.json` holds two models fitted on statsmodels' US
+  `macrodata`, Okun's law and a consumption function, with two GDP and
+  income scenarios for 2009Q4 to 2010Q4; the guide's Okun's law page
+  scores them.
 - A documentation site, <https://pedrobtz.github.io/py-dazmodel/>, with
   a Get started page and the reference of every public name.

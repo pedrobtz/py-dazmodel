@@ -281,10 +281,13 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   and `README.md`, the case format; `tools/make_conformance.py` writes
   `files/` and `cases/` from the oracles and never imports `dazmodel`.
   `examples/` holds `models.json`, `scenarios.csv` and `customers.csv`,
-  written by `tools/make_examples.py` through the adapters.
+  and `macro.json` (`okun` and `consumption`, OLS fits on statsmodels'
+  US `macrodata`) with `macro_scenarios.csv`, all written by
+  `tools/make_examples.py` through the adapters.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 - The documentation site is `docs/great-docs.yml` (the API reference groups),
-  `README.md` (the home page), `docs/user_guide/get-started.qmd` and the
+  `README.md` (the home page), `docs/user_guide/get-started.qmd`,
+  `docs/user_guide/okuns-law.qmd` and the
   docstrings (numpy parser). A new public name goes into a `reference`
   group, and each of its parameters into its docstring's `Parameters`
   section, or `tests/test_docs.py` fails.
@@ -383,10 +386,12 @@ the `core` refusals (each exits 1 with the library's message) and runs
 the command without pandas. `tests/test_equation.py` evaluates the text
 equation with `dazflow.transforms` against `predict(what="link")` and
 compares `coefficients` with statsmodels' `params`.
-`tests/test_examples.py` checks `examples/` against §11 and reruns
+`tests/test_examples.py` checks `examples/` against §11, `macro.json`'s
+coefficients against a statsmodels refit and the command line on
+`macro_scenarios.csv` against `Model.predict`, and reruns
 `tools/make_examples.py`. `tests/test_guide.py` runs every Python block
-of `docs/user_guide/get-started.qmd` on a copy of `examples/` and compares
-what each prints with the output block pasted after it (numbers to a
+of `docs/user_guide/get-started.qmd` and `docs/user_guide/okuns-law.qmd`
+on a copy of `examples/` and compares what each prints with the output block pasted after it (numbers to a
 relative 1e-9), runs the `dazmodel` lines of its `sh` blocks the same
 way, and runs the README's Python block without pandas (`core`).
 `tests/test_fuzz.py` fuzzes the reader: arbitrary bytes into `load`

@@ -20,6 +20,7 @@ user_guide:
   - section: Guide
     contents:
       - get-started.qmd
+      - okuns-law.qmd
 
 reference:
   - title: "Loading and saving"

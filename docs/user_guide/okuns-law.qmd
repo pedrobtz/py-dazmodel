@@ -1,0 +1,201 @@
+---
+title: Okun's law on US data
+---
+
+This page scores two models fitted on real data: US quarterly series
+from 1959Q1 to 2009Q3, bundled with statsmodels as `macrodata` (public
+domain). Both are in
+[`examples/macro.json`](https://github.com/pedrobtz/py-dazmodel/blob/main/examples/macro.json),
+exported by `from_statsmodels` with the levels they were fitted on, so
+each is a time-series model anchored at 2009Q3. It follows
+[Get started](get-started.qmd). Every output below is pasted from a
+real run.
+
+## Okun's law
+
+Okun (1962) observed that US unemployment moves against output: when
+real GDP grows faster than its usual pace, unemployment falls, and when
+it grows slower, unemployment rises. The model here regresses the
+quarterly change in the unemployment rate, in points, on real GDP's
+quarterly log growth.
+
+```python
+import math
+import pandas as pd
+import dazmodel as dm
+
+us = dm.load("macro.json")
+pd.DataFrame(us.table())[["name", "estimator", "terms", "r2", "scale"]]
+```
+
+```
+          name        estimator                     terms        r2     scale
+0         okun  statsmodels.OLS            (const, g_gdp)  0.471140  0.062957
+1  consumption  statsmodels.OLS  (const, g_inc, g_inc_l1)  0.293187  0.000034
+```
+
+```python
+okun = us["okun"]
+print(okun.equation())
+```
+
+```
+diff(unemp, lag=1)[t] = 0.22713272349852615 - 26.852172950113022*diff(log(realgdp), lag=1)[t]
+```
+
+## Two scenarios
+
+[`examples/macro_scenarios.csv`](https://github.com/pedrobtz/py-dazmodel/blob/main/examples/macro_scenarios.csv)
+holds real GDP and real disposable income, in levels, for the five
+quarters after the data end, 2009Q4 to 2010Q4. In `baseline` both grow
+0.6% a quarter; in `recession` they fall 1%, 1.5% and 0.5%, stay flat,
+then grow 0.4%. One frame per scenario, indexed by quarter:
+
+```python
+paths = pd.read_csv("macro_scenarios.csv")
+scenarios = {name: rows.set_index("period")[["realgdp", "realdpi"]]
+             for name, rows in paths.groupby("scenario", sort=False)}
+fc = okun.predict(scenarios, levels=[0.9])
+fc.frame().round(2)
+```
+
+```
+    scenario  period   mean  lower_0.9  upper_0.9
+0   baseline  2009Q4   9.84       9.43      10.26
+1   baseline  2010Q1  10.00       9.41      10.59
+2   baseline  2010Q2  10.11       9.39      10.83
+3   baseline  2010Q3  10.20       9.37      11.03
+4   baseline  2010Q4  10.28       9.35      11.21
+5  recession  2009Q4  10.27       9.85      10.69
+6  recession  2010Q1  10.99      10.40      11.59
+7  recession  2010Q2  11.40      10.67      12.13
+8  recession  2010Q3  11.65      10.81      12.49
+9  recession  2010Q4  11.78      10.84      12.72
+```
+
+The model predicts the change in unemployment; the frame holds its
+level, cumulated from 9.6% in 2009Q3, the last quarter of the data
+(`fc.origin`). The path also carries that quarter's residual, which the
+file stores as `state["gap"]`, halved each quarter after (the file's
+anchoring rule):
+
+```python
+fc.origin, round(okun.state["gap"], 2)
+```
+
+```
+('2009Q3', 0.36)
+```
+
+## Reading it
+
+Unemployment holds flat when the predicted change is zero, at GDP
+growth of minus the constant over the slope:
+
+```python
+b = okun.coefficients
+flat = -b["const"] / b["g_gdp"]
+round(100 * flat, 2), round(100 * (math.exp(4 * flat) - 1), 1)
+```
+
+```
+(0.85, 3.4)
+```
+
+About 0.85% a quarter, or 3.4% a year, of GDP growth only to keep
+unemployment where it is. The baseline's 0.6% is growth, but less than
+that, so unemployment keeps rising, by 0.07 points a quarter, which with
+the gap takes it to 10.3% by 2010Q4: the "jobless recovery" of 2010.
+Actual unemployment in 2010Q4 was 9.5% (the quarterly average of the
+BLS rate, FRED series [UNRATE](https://fred.stlouisfed.org/series/UNRATE)),
+inside the baseline's 90% interval of 9.35 to 11.21.
+
+## Consumption in levels
+
+The second model is consumption growth on income growth, this quarter
+and the last, both as log differences. Its target's chain is
+`log, diff(lag=1)`, so the prediction undoes both: it cumulates the
+growth from 2009Q3's consumption and takes the exponential. The mean is
+the lognormal mean, in closed form, and the interval the exponential of
+the interval on the log scale, so it is not symmetric.
+
+```python
+cons = us["consumption"]
+print(cons.equation())
+c = cons.predict(scenarios, levels=[0.9])
+c.frame().round(0)
+```
+
+```
+diff(log(realcons), lag=1)[t] = 0.003328610508974689 + 0.3550884303886147*diff(log(realdpi), lag=1)[t] + 0.24978423328208613*diff(log(realdpi), lag=1)[t-1]
+    scenario  period    mean  lower_0.9  upper_0.9
+0   baseline  2009Q4  9305.0     9215.0     9396.0
+1   baseline  2010Q1  9374.0     9245.0     9503.0
+2   baseline  2010Q2  9441.0     9283.0     9601.0
+3   baseline  2010Q3  9508.0     9324.0     9694.0
+4   baseline  2010Q4  9575.0     9368.0     9785.0
+5  recession  2009Q4  9252.0     9161.0     9344.0
+6  recession  2010Q1  9214.0     9086.0     9345.0
+7  recession  2010Q2  9196.0     9039.0     9355.0
+8  recession  2010Q3  9216.0     9035.0     9400.0
+9  recession  2010Q4  9261.0     9058.0     9467.0
+```
+
+The baseline's income is above anything in the sample, so the
+prediction says so:
+
+```python
+print(c.notes[0])
+```
+
+```
+scenario 'baseline': realdpi is outside its fitted range [1886.9, 10077.5] at 5 periods, first at 2009Q4 (10101.0)
+```
+
+## The command line
+
+`dazmodel` scores the same CSV. The file holds two models and selects
+none, so `predict` needs `--model`, and the intervals are the default
+80% and 95%:
+
+```sh
+dazmodel show macro.json
+```
+
+```
+macro.json: 2 models
+
+name         id                   estimator        terms  aic       bic       llf       r2        r2_adj    scale
+okun         sha256:a439b68d3744  statsmodels.OLS  2      16.6494   23.266    -6.32471  0.47114   0.468496  0.0629568
+consumption  sha256:d40e3cf29f6e  statsmodels.OLS  3      -1492.25  -1482.34  749.125   0.293187  0.286047  3.44218e-05
+
+okun  sha256:a439b68d37443fc9969beb3bedc202c71ad82b9da6da1ddf3bc352227ea78336
+  diff(unemp, lag=1)[t] = 0.22713272349852615 - 26.852172950113022*diff(log(realgdp), lag=1)[t]
+
+consumption  sha256:d40e3cf29f6e51b6a95829b67c4ebdcc613e223660e190629bd9e6fe616b1cd8
+  diff(log(realcons), lag=1)[t] = 0.003328610508974689 + 0.3550884303886147*diff(log(realdpi), lag=1)[t] + 0.24978423328208613*diff(log(realdpi), lag=1)[t-1]
+```
+
+```sh
+dazmodel predict macro.json macro_scenarios.csv --model okun
+```
+
+```
+scenario,period,mean,lower_0.8,upper_0.8,lower_0.95,upper_0.95
+baseline,2009Q4,9.844621277842371,9.521169301296272,10.16807325438847,9.34857653580573,10.340666019879013
+baseline,2010Q1,9.999815091739775,9.54238505798507,10.45724512549448,9.29830210203224,10.70132808144731
+baseline,2010Q2,10.11051752924341,9.550282380533574,10.670752677953246,9.251342999567832,10.969692058918987
+baseline,2010Q3,10.198850594896662,9.55194676487066,10.845754424922664,9.206761299557236,11.190939890236088
+baseline,2010Q4,10.275981277724172,9.552720832260743,10.999241723187602,9.166791762401854,11.385170793046491
+recession,2009Q4,10.274188987378674,9.947523918667349,10.600854056089998,9.773216659209282,10.775161315548065
+recession,2010Q1,10.993436385483466,10.529996684584848,11.456876086382085,10.282706992710597,11.704165778256336
+recession,2010Q2,11.399492991277526,10.83339584273498,11.965590139820073,10.531328520573036,12.267657461982017
+recession,2010Q3,11.648946460041733,10.99666650222215,12.301226417861317,10.648612355216214,12.649280564867253
+recession,2010Q4,11.779887267269588,11.051763506236561,12.508011028302615,10.663239389370778,12.896535145168398
+```
+
+## Reference
+
+Okun, A. M. (1962). Potential GNP: its measurement and significance.
+*Proceedings of the Business and Economic Statistics Section of the
+American Statistical Association*, 98–104.

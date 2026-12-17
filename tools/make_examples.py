@@ -1,4 +1,4 @@
-"""Write examples/: the two models of design §11, exported by the adapters.
+"""Write examples/: the two models of design §11, and two fitted on US data.
 
 `default_rate` is a statsmodels OLS fit, with a HAC covariance, on
 synthetic quarterly series from 2003Q3 to 2025Q4 (its sample, 2005Q1 to
@@ -9,12 +9,22 @@ each export is checked against the library's fitted values, and the file
 is written by `ModelSet.save`. The scenarios and customers the command
 line scores in the guide and in CI are written next to it.
 
+`macro.json` holds two statsmodels OLS fits on statsmodels' bundled
+`macrodata` (US quarterly, 1959Q1 to 2009Q3, public domain): `okun`, the
+change in unemployment on real GDP's log growth (Okun's law), and
+`consumption`, real consumption's log growth on real disposable income's,
+now and a quarter back. Both are exported with the levels, so they are
+anchored at 2009Q3. `macro_scenarios.csv` holds two paths for real GDP
+and income from 2009Q4 to 2010Q4, both series growing at the same log
+rates from their 2009Q3 levels, rounded to a tenth.
+
 Run from the repository root, with the dev group installed:
 
     uv run python tools/make_examples.py [DIRECTORY]
 
-The draws are seeded, so a rerun with the same library versions writes
-the same files; tests/test_examples.py checks that it does to 1e-8.
+The draws are seeded and the US data are bundled, so a rerun with the
+same library versions writes the same files; tests/test_examples.py
+checks that it does to 1e-8.
 """
 
 from __future__ import annotations
@@ -44,6 +54,19 @@ SCENARIOS = {
 }
 PERIODS = ["2026Q1", "2026Q2", "2026Q3", "2026Q4"]
 CUSTOMERS = {"c1": 3.0, "c2": 12.0, "c3": 24.0, "c4": 60.0}
+
+# Quarterly log growth of real GDP and real disposable income, 2009Q4 to 2010Q4.
+MACRO_GROWTH = {
+    "baseline": [0.006] * 5,
+    "recession": [-0.01, -0.015, -0.005, 0.0, 0.004],
+}
+MACRO_PERIODS = ["2009Q4", "2010Q1", "2010Q2", "2010Q3", "2010Q4"]
+MACRO_UNITS = {
+    "unemp": "%",
+    "realgdp": "billions of chained 2005 dollars, annual rate",
+    "realcons": "billions of chained 2005 dollars, annual rate",
+    "realdpi": "billions of chained 2005 dollars, annual rate",
+}
 
 UNITS = {"default_rate": "rate", "unemployment": "%", "hpi": "index"}
 SIGNS = {"unemployment": 1, "hpi": -1}
@@ -143,13 +166,75 @@ def churn(people: pd.DataFrame) -> dm.Model:
     return dm.from_sklearn(clf, name="churn", target="churned", data=people[["tenure"]])
 
 
-def _annotated(model: dm.Model) -> dm.Model:
+def macro() -> pd.DataFrame:
+    """statsmodels' macrodata in levels, indexed by quarter, 1959Q1 to 2009Q3."""
+    data = sm.datasets.macrodata.load_pandas().data
+    data.index = pd.period_range("1959Q1", periods=len(data), freq="Q")
+    return data[["realgdp", "realcons", "realdpi", "unemp"]]
+
+
+def _growth(series: pd.Series) -> pd.Series:
+    return np.log(series).diff(1)
+
+
+def okun(levels: pd.DataFrame) -> dm.Model:
+    """Okun's law in differences: OLS of Δ unemp on Δ log realgdp."""
+    frame = pd.DataFrame({"const": 1.0, "g_gdp": _growth(levels["realgdp"])})
+    y = levels["unemp"].diff(1)
+    rows = frame.notna().all(axis=1) & y.notna()
+    res = sm.OLS(y[rows], frame[rows]).fit()
+    return dm.from_statsmodels(
+        res,
+        name="okun",
+        data=levels,
+        target={"series": "unemp", "chain": "diff(lag=1)"},
+        terms={"g_gdp": {"series": "realgdp", "chain": "log, diff(lag=1)"}},
+    )
+
+
+def consumption(levels: pd.DataFrame) -> dm.Model:
+    """OLS of Δ log realcons on Δ log realdpi, now and a quarter back."""
+    g = _growth(levels["realdpi"])
+    frame = pd.DataFrame({"const": 1.0, "g_inc": g, "g_inc_l1": g.shift(1)})
+    y = _growth(levels["realcons"])
+    rows = frame.notna().all(axis=1) & y.notna()
+    res = sm.OLS(y[rows], frame[rows]).fit()
+    income = {"series": "realdpi", "chain": "log, diff(lag=1)"}
+    return dm.from_statsmodels(
+        res,
+        name="consumption",
+        data=levels,
+        target={"series": "realcons", "chain": "log, diff(lag=1)"},
+        terms={"g_inc": income, "g_inc_l1": {**income, "lag": 1}},
+    )
+
+
+def macro_scenarios(levels: pd.DataFrame) -> list[list]:
+    """The rows of macro_scenarios.csv: realgdp and realdpi from their 2009Q3 levels."""
+    last = levels.iloc[-1]
+    rows = []
+    for name, growth in MACRO_GROWTH.items():
+        path = np.exp(np.cumsum(growth))
+        for k, period in enumerate(MACRO_PERIODS):
+            gdp = round(float(last["realgdp"] * path[k]), 1)
+            income = round(float(last["realdpi"] * path[k]), 1)
+            rows.append([name, period, gdp, income])
+    return rows
+
+
+def _series(model: dm.Model) -> list[str]:
+    """The series a model reads, its target's first."""
+    spec = model.spec
+    return [spec["target"]["series"]] + [t["series"] for t in spec["terms"] if "series" in t]
+
+
+def _annotated(model: dm.Model, units=UNITS, signs=SIGNS) -> dm.Model:
     """Units and expected signs, as §11 shows them; annotations, so the id stays."""
     entry = model.to_dict()
     inputs = entry.setdefault("inputs", {})
-    for series, unit in UNITS.items():
+    for series, unit in units.items():
         inputs.setdefault(series, {})["unit"] = unit
-    for series, sign in SIGNS.items():
+    for series, sign in signs.items():
         inputs[series]["expected_sign"] = sign
     return dm.Model.from_dict(entry)
 
@@ -169,6 +254,14 @@ def write(directory: Path) -> None:
         out.writerow(["customer", "tenure"])
         for name, tenure in CUSTOMERS.items():
             out.writerow([name, tenure])
+    levels = macro()
+    us = [okun(levels), consumption(levels)]
+    us = [_annotated(m, {s: MACRO_UNITS[s] for s in _series(m)}, {}) for m in us]
+    dm.ModelSet(us).save(directory / "macro.json")
+    with open(directory / "macro_scenarios.csv", "w", newline="", encoding="utf-8") as f:
+        out = csv.writer(f, lineterminator="\n")
+        out.writerow(["scenario", "period", "realgdp", "realdpi"])
+        out.writerows(macro_scenarios(levels))
 
 
 if __name__ == "__main__":
