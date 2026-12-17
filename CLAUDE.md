@@ -41,15 +41,16 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 4): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 5): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
 strict reader, `Model`, `ModelSet`, `load` and `save`; the
 transformations (`Operation`, `Chain`, `parse_chain`); `Model.predict`
-and `Prediction` for models without a time layer, with the pure-Python t
-quantile. No time-series scoring yet; the roadmap in
-`.agents/roadmap.md` takes it to v0.1.0.
+and `Prediction`, with the pure-Python t quantile, for models without a
+time layer and for time-series models on scenario paths (anchoring and
+the corrections of §8.4). No `ModelSet.predict`, checks or adapters yet;
+the roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -116,20 +117,31 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `tests/test_schema.py` fails until it has it.
 - `src/dazmodel/_json.py`: strict parsing (`read`, `parse`), `plain`
   (the same rules for Python objects) and `dumps`.
-  `src/dazmodel/_limits.py`: the four limits of §7.3.
+  `src/dazmodel/_limits.py`: the four limits of §7.3 and the
+  covariance's symmetry tolerance (§5.3).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
-  checks a schema cannot state (`_model_problems`, `_set_problems`).
+  checks a schema cannot state (`_model_problems`, `_set_problems`,
+  `_symmetry_problems`, `_correction_problems`).
 - `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period
   through `InputError.series` and `.period`.
+- `src/dazmodel/_periods.py`: period labels as pandas prints them, to
+  and from ordinals (`ordinal`, `label`, `labels`).
 - `src/dazmodel/_predict.py`: `predict`, which `Model.predict` calls; it
-  dispatches to `_predict_rows` (no time layer) or `_predict_time`
-  (Stage 5). `_columns` reads the data, `_design` builds the term
-  matrix, `_variance` is x′Σx plus the residual variance, `_quantile`
-  and `_inverse_link` the rest of §8.5. `src/dazmodel/_prediction.py`:
-  `Prediction`. `src/dazmodel/_quantile.py`: `t_quantile` and
-  `normal_quantile` (D13).
+  dispatches to `_predict_rows` (no time layer) or `_predict_time`.
+  `_design` and `_time_design` build the term matrix, `_past` merges
+  `state.anchor` and `history`, `_anchoring` is §8.3, `_variance` is
+  x′Σx plus the residual variance, `_quantile` and `_inverse_link` the
+  rest of §8.5, `_range_notes` the out-of-range notes.
+  `src/dazmodel/_inputs.py` reads `data` and `history` (`columns`,
+  `scenarios`, `history`, `agreeing`). `src/dazmodel/_corrections.py`:
+  §8.4, the correction a target chain takes (`assigned`, which the
+  reader applies) and `back_transform` (linear, smearing, closed form,
+  40-node Gauss-Hermite quadrature, simulated `growth`).
+  `src/dazmodel/_prediction.py`: `Prediction`.
+  `src/dazmodel/_quantile.py`: `t_quantile` and `normal_quantile`
+  (D13).
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -181,7 +193,12 @@ imported inside the oracle tests), with the round trip and §6's table as
 with statsmodels' `get_prediction` (OLS and GLM, specs written from the
 fitted results in the test) and holds the `core` refusals and the
 no-pandas test; `tests/test_tquantile.py` compares the t quantile with
-`scipy.stats.t.ppf`. A module with
+`scipy.stats.t.ppf`. `tests/test_corrections.py` compares §8.4's
+corrections with `scipy.integrate.quad`, `dazflow`'s `back_transform` and
+its simulated means; `tests/test_predict_time.py` scores whole
+time-series models against `dazflow` (`Design.future`, `adjustment`,
+`back_transform`, given intervals that encode the model's σ exactly) and
+holds the scenario and history refusals. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract
