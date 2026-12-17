@@ -500,6 +500,20 @@ def test_history_agrees_with_the_anchor_to_a_relative_1e_12():
 
 
 @pytest.mark.core
+def test_the_agreement_tolerance_is_the_designs_relative_1e_12_issue_47():
+    # The values written out: the straddle above takes its limit from the constant itself.
+    assert AGREEMENT == 1e-12
+    model = _model()
+    a = HPI[-1]
+
+    for h in (a * (1 + 0.99e-12), a * (1 - 0.99e-12)):
+        model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], h]})
+    for h in (a * (1 + 1.01e-12), a * (1 - 1.01e-12)):
+        with pytest.raises(InputError, match="disagree"):
+            model.predict(SCENARIOS, history={"hpi": [*HPI[:-1], h]})
+
+
+@pytest.mark.core
 def test_history_is_for_time_series_models_only():
     spec = {
         "kind": "linear",

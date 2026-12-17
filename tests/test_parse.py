@@ -862,6 +862,17 @@ def test_the_covariance_matrix_is_symmetric_to_its_tolerance():
         assert "/matrix/1/0" in message and "not symmetric" in message
 
 
+def test_the_symmetry_tolerance_is_the_designs_1e_10_issue_47():
+    # The values written out: the straddle above takes its limit from the constant itself.
+    assert SYMMETRY == 1e-10
+    for value in (7.92e-10, -7.92e-10):  # 0.99 of 1e-10 times sqrt(4 times 16)
+        assert len(ModelSet.from_dict(_symmetric_case(value))) == 2
+    for value in (8.08e-10, -8.08e-10):  # 1.01 of it
+        assert _pointers(_symmetric_case(value)) == [
+            "/models/0/spec/uncertainty/covariance/matrix/0/1"
+        ]
+
+
 def test_every_asymmetric_pair_is_reported_once():
     doc = example("design-example")
     matrix = doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"]
