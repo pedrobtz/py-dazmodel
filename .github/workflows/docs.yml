@@ -1,7 +1,7 @@
 name: Docs
 
-# Builds the great-docs site (great-docs.yml, README.md as the home page,
-# user_guide/, the docstrings) and deploys it to GitHub Pages (environment
+# Builds the great-docs site (docs/great-docs.yml, README.md as the home page,
+# docs/user_guide/, the docstrings) and deploys it to GitHub Pages (environment
 # github-pages) from main. great-docs is in the dev group, so the build runs
 # the locked version. The guide's code is run by tests/test_guide.py in the CI
 # workflow, not here: the pages paste their output.
@@ -57,7 +57,7 @@ jobs:
           printf '%s\n' "$files"
           # What the site is made from: the configuration, the home page, the
           # guide, the docstrings, the locked great-docs and this workflow.
-          if printf '%s\n' "$files" | grep -E '^(great-docs\.yml|README\.md|user_guide/|src/|pyproject\.toml|uv\.lock|\.github/workflows/docs\.yml)' > /dev/null; then
+          if printf '%s\n' "$files" | grep -E '^(docs/great-docs\.yml|README\.md|docs/user_guide/|src/|pyproject\.toml|uv\.lock|\.github/workflows/docs\.yml)' > /dev/null; then
             echo "site=true" >> "$GITHUB_OUTPUT"
           else
             echo "Nothing the site is made from changed: build skipped."
@@ -90,7 +90,7 @@ jobs:
           # back to an auto-generated reference; griffe reports a docstring the
           # numpy parser misreads as <file>.py:<line>: <problem>.
           if grep -E 'Error parsing great-docs.yml|\.py:[0-9]+: ' build.log; then
-            echo "::error::great-docs.yml or a docstring does not parse (see above)."
+            echo "::error::docs/great-docs.yml or a docstring does not parse (see above)."
             exit 1
           fi
       - name: Every reference group and the guide are on the site
@@ -98,14 +98,14 @@ jobs:
         run: |
           for page in index.html reference/index.html user-guide/get-started.html \
                       reference/load.html reference/conformance.run.html; do
-            if [ ! -f "great-docs/_site/$page" ]; then
+            if [ ! -f "docs/_site/$page" ]; then
               echo "::error::the site has no $page"
               exit 1
             fi
           done
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: great-docs/_site
+          path: docs/_site
 
   deploy:
     needs: build

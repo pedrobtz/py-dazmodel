@@ -1,5 +1,5 @@
 # Great Docs configuration: https://posit-dev.github.io/great-docs/
-# The site's home page is README.md; guide pages live in user_guide/.
+# The site's home page is README.md; guide pages live in docs/user_guide/.
 # Every name in a public module's __all__ (dazmodel, dazmodel.adapters,
 # dazmodel.conformance) belongs to one reference group, and every entry
 # names a real object (tests/test_docs.py checks both). The adapters are

@@ -60,8 +60,8 @@ scalers folded in), checked against `predict`; `Model.coefficients`
 and `Model.equation()`; the `dazmodel` command (`show`, `validate`,
 `predict`); the conformance corpus in `conformance/`, its generator
 and its runner; `examples/models.json`, written by both adapters; the
-documentation site (`great-docs.yml`, `README.md` as its home page,
-`user_guide/get-started.qmd` with output pasted from a real run, numpy
+documentation site (`docs/great-docs.yml`, `README.md` as its home page,
+`docs/user_guide/get-started.qmd` with output pasted from a real run, numpy
 docstrings), built by `.github/workflows/docs.yml`. The roadmap in
 `.agents/roadmap.md` takes it to v0.1.0.
 
@@ -100,7 +100,7 @@ uv run dazmodel predict examples/models.json examples/scenarios.csv --model defa
 uv run python -m dazmodel.conformance          # run conformance/ (or a DIRECTORY)
 uv run python tools/make_conformance.py        # rewrite conformance/files and cases from the oracles
 uv run python tools/make_examples.py           # rewrite examples/ through the adapters
-uv run great-docs build       # the site into great-docs/_site (great-docs is in the dev group)
+uv run great-docs build       # the site into docs/_site (great-docs is in the dev group)
 uv run great-docs preview     # serve it locally
 ```
 
@@ -136,10 +136,10 @@ than `README.md`, whose code is tested) or `.agents/`. Labels:
 
 Docs (`.github/workflows/docs.yml`): builds the site with the locked
 great-docs on Quarto 1.11.9 and fails on a docstring griffe misreads or a
-`great-docs.yml` it cannot parse; pushes to `main` deploy it to GitHub
+`docs/great-docs.yml` it cannot parse; pushes to `main` deploy it to GitHub
 Pages (environment `github-pages`, <https://pedrobtz.github.io/py-dazmodel/>).
-Its own `changes` job builds only when `great-docs.yml`, `README.md`,
-`user_guide/`, `src/`, `pyproject.toml`, `uv.lock` or the workflow
+Its own `changes` job builds only when `docs/great-docs.yml`, `README.md`,
+`docs/user_guide/`, `src/`, `pyproject.toml`, `uv.lock` or the workflow
 changed (against the pull request's base, or the previous `main`); a
 manual run always builds and deploys.
 
@@ -216,8 +216,8 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `examples/` holds `models.json`, `scenarios.csv` and `customers.csv`,
   written by `tools/make_examples.py` through the adapters.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
-- The documentation site is `great-docs.yml` (the API reference groups),
-  `README.md` (the home page), `user_guide/get-started.qmd` and the
+- The documentation site is `docs/great-docs.yml` (the API reference groups),
+  `README.md` (the home page), `docs/user_guide/get-started.qmd` and the
   docstrings (numpy parser). A new public name goes into a `reference`
   group, and each of its parameters into its docstring's `Parameters`
   section, or `tests/test_docs.py` fails.
@@ -313,12 +313,12 @@ equation with `dazflow.transforms` against `predict(what="link")` and
 compares `coefficients` with statsmodels' `params`.
 `tests/test_examples.py` checks `examples/` against §11 and reruns
 `tools/make_examples.py`. `tests/test_guide.py` runs every Python block
-of `user_guide/get-started.qmd` on a copy of `examples/` and compares
+of `docs/user_guide/get-started.qmd` on a copy of `examples/` and compares
 what each prints with the output block pasted after it (numbers to a
 relative 1e-9), runs the `dazmodel` lines of its `sh` blocks the same
 way, and runs the README's Python block without pandas (`core`).
 `tests/test_docs.py` checks that every name in the public `__all__`s is
-in a `great-docs.yml` reference group and that every public function,
+in a `docs/great-docs.yml` reference group and that every public function,
 method and class documents each parameter (`core`). A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
