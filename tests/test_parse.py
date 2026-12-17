@@ -609,6 +609,20 @@ def test_trend_starts_and_check_origins_are_of_the_models_frequency():
     ]
 
 
+@pytest.mark.parametrize("frequency", [[], ["Q"], {"Q": 1}, None, 4, "W"])
+def test_29_a_frequency_that_is_not_one_is_refused_by_the_schema_not_a_type_error(frequency):
+    def wrong(doc):
+        doc["models"][0]["spec"]["time"]["frequency"] = frequency
+
+    for read in (ModelSet.from_dict, lambda doc: dm.load(io.BytesIO(json.dumps(doc).encode()))):
+        doc = example("time-series")
+        wrong(doc)
+        with pytest.raises(ValidationError) as caught:
+            read(doc)
+
+        assert "/models/0/spec/time/frequency" in [p for p, _ in caught.value.problems]
+
+
 def test_set_entries_and_the_selected_model_are_models_of_the_file():
     doc = example("search")
     other = "sha256:" + "1" * 64
