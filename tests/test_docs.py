@@ -1,4 +1,4 @@
-"""The site's API reference (great-docs.yml) lists every public name, and only real ones.
+"""The site's API reference (docs/great-docs.yml) lists every public name, and only real ones.
 
 The oracle is each public module's ``__all__``. A name is covered when the
 reference lists the same object, under any name (the adapters are in
@@ -30,7 +30,7 @@ needs_yaml = pytest.mark.oracle("PyYAML")
 def reference() -> list[str]:
     import yaml
 
-    config = yaml.safe_load((ROOT / "great-docs.yml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((ROOT / "docs" / "great-docs.yml").read_text(encoding="utf-8"))
     return [name for group in config["reference"] for name in group["contents"]]
 
 
@@ -98,7 +98,7 @@ def test_every_public_name_is_in_a_reference_group(modname):
         for m, n, obj in public_names()
         if m == modname and not any(o is obj for o in entries)
     ]
-    assert not missing, f"not in great-docs.yml: {', '.join(missing)}"
+    assert not missing, f"not in docs/great-docs.yml: {', '.join(missing)}"
 
 
 @pytest.mark.core
@@ -160,7 +160,9 @@ def test_every_public_name_has_a_numpy_docstring():
 def test_the_documentation_url_is_the_site_and_the_readme_links_it():
     import yaml
 
-    site = yaml.safe_load((ROOT / "great-docs.yml").read_text(encoding="utf-8"))["site_url"]
+    site = yaml.safe_load((ROOT / "docs" / "great-docs.yml").read_text(encoding="utf-8"))[
+        "site_url"
+    ]
     urls = dict(
         u.split(", ", 1) for u in importlib.metadata.metadata("dazmodel").get_all("Project-URL")
     )

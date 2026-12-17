@@ -11,3 +11,6 @@ htmlcov/
 great-docs/
 mutants/
 .great-docs-cache/
+/docs/_quarto/
+/docs/_site/
+/docs/.cache/
