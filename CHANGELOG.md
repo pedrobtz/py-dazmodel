@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `dm.from_statsmodels(res, *, name=None, target=None, terms=None,
+  data=None)` exports the results of statsmodels' OLS, WLS, GLS, GLM
+  (Gaussian with identity, Binomial with logit, Poisson with log), Logit
+  and Poisson, recognised by class without importing statsmodels. The
+  model holds `params`, `cov_params()`, `cov_type`, `use_t`, `df_resid`
+  and sqrt of `mse_resid`, and predicts and bounds as `predict` and
+  `get_prediction` do on new data. `terms` maps each fitted column to its
+  series, chain and lag, the constant or a trend; the target is the column
+  statsmodels fitted (a fit on `np.log(y)` predicts `np.log(y)`).
+- With `data`, the raw frame, `from_statsmodels` rebuilds the design and
+  refuses to export unless the columns, the target and the fitted values
+  match statsmodels' to 1e-10, naming the column; it writes
+  `inputs.range` and one check. A frame indexed by period gives a
+  time-series model, its `state` taken from the fit's last period
+  (anchoring `decay` 0.5). Other classes (SARIMAX, GLSAR, RLM), other GLM
+  families and links, offsets and exposures, and cluster covariance are
+  refused with `UnsupportedError`.
+
 - `ModelSet` is the loading interface: `ms[key]` by position, name or id
   (a unique prefix such as `"sha256:28a8"` is enough; a prefix shared by
   two models is an `AmbiguousModelError` naming them), `in`, `names`,

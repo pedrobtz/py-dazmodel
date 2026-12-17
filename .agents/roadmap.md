@@ -57,7 +57,7 @@ checks something the stage introduces and later stages build on.
 | 4 | [Linear predictions, links and intervals](#stage-4--linear-predictions-links-and-intervals) | quick | [#6](https://github.com/pedrobtz/py-dazmodel/issues/6) | [#22](https://github.com/pedrobtz/py-dazmodel/pull/22) | 2026-12-17 |
 | 5 | [Time-series scoring](#stage-5--time-series-scoring) | full | [#7](https://github.com/pedrobtz/py-dazmodel/issues/7) | [#23](https://github.com/pedrobtz/py-dazmodel/pull/23) | 2026-12-17 |
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | [#24](https://github.com/pedrobtz/py-dazmodel/pull/24) | 2026-12-17 |
-| 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | |
+| 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | | 2026-12-17 |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | | |
 | 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | | |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | |
@@ -523,6 +523,22 @@ refuses whatever the document would not reproduce.
 - The quick profile is green.
 
 **Design.** [§10.1](design.md#101-adapters).
+
+**Recorded at implementation (2026-12-17).** The choices the stage
+needed are settled in design §10.1: recognition by the model's class
+exactly (GLSAR, RLM, SARIMAX refused), an offset or exposure refused
+until 0.2 (§4) although the §10.1 table lists offset as captured, the
+covariance types the schema holds, the column mapping and its defaults,
+the parity rule for columns, target and fitted values, the time layer
+that a frame indexed by period gives (anchoring `decay` 0.5 and a
+`growth` target's 2,000 draws and seed 0, `dazflow`'s defaults), and the
+one check. The item carried here, an OLS fitted on `np.log(y)`, is
+exported with that column as its target, predicting it as statsmodels
+does; with `data`, a target column that is not what was fitted is
+refused at `/spec/target`. Besides the tests above, the time-series
+export is compared with `dazflow`'s projection of the same fit, and a
+`core` test exports a results object recognised by its classes' module
+and name alone, without statsmodels.
 
 ## Stage 8 — scikit-learn adapter
 

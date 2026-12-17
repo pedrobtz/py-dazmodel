@@ -59,14 +59,21 @@ fc.origin                       # the period the paths start from
 ## From statsmodels or scikit-learn
 
 An adapter writes a fitted object as a model and refuses to if the
-document would not reproduce the library's fitted values.
+document would not reproduce the library's fitted values. `terms` says
+how each fitted column was made from the raw series; a frame indexed by
+quarter makes a time-series model, anchored at the fit's last quarter.
 
 ```python
-# res: a statsmodels OLS fit on transformed columns; df: the raw series
-ols = dm.from_statsmodels(res, name="default_rate", data=df, terms={
-    "d_unemp": {"series": "unemployment", "chain": ["diff(lag=1)"]},
-    "hpi_g4_l2": {"series": "hpi", "chain": ["growth(lag=4)"], "lag": 2},
-})
+# res: a statsmodels OLS fit on transformed columns; df: the raw series,
+# indexed by quarter (a PeriodIndex)
+ols = dm.from_statsmodels(
+    res, name="default_rate", data=df,
+    target={"series": "default_rate", "chain": "logit, diff(lag=1)"},
+    terms={
+        "d_unemp": {"series": "unemployment", "chain": ["diff(lag=1)"]},
+        "hpi_g4_l2": {"series": "hpi", "chain": ["growth(lag=4)"], "lag": 2},
+    },
+)
 clf_model = dm.from_sklearn(clf, name="churn")   # no intervals: no covariance
 dm.ModelSet([ols, clf_model]).save("models.json")
 ```

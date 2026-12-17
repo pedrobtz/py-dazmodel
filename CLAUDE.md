@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 6): `pyproject.toml` (hatchling, `numpy` the only
+As of 2026-12-17 (Stage 7): `pyproject.toml` (hatchling, `numpy` the only
 dependency, a `pandas` extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
@@ -51,9 +51,11 @@ and `Prediction`, with the pure-Python t quantile, for models without a
 time layer and for time-series models on scenario paths (anchoring and
 the corrections of §8.4); `ModelSet` lookup by position, name and id
 prefix, `default`, `predict`, `select`, `add`, `table`, the set id and
-extraction citing it, and `checks` rescored on every way in. No adapters
-or command line yet; the roadmap in `.agents/roadmap.md` takes it to
-v0.1.0.
+extraction citing it, and `checks` rescored on every way in;
+`from_statsmodels` (OLS, WLS, GLS, GLM, Logit, Poisson), with the parity
+refusal, `inputs.range`, a check and, from a frame indexed by period, a
+time layer and `state`. No scikit-learn adapter or command line yet; the
+roadmap in `.agents/roadmap.md` takes it to v0.1.0.
 
 ## Versions and dependents
 
@@ -151,6 +153,14 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `src/dazmodel/_prediction.py`: `Prediction`.
   `src/dazmodel/_quantile.py`: `t_quantile` and `normal_quantile`
   (D13).
+- `src/dazmodel/adapters/`: `from_statsmodels` (`_statsmodels.py`:
+  recognition by `res.model`'s module and class name, `SUPPORTED`, and
+  what it reads from a results object into a `Fitted`) and the part
+  every adapter shares (`_export.py`: `columns` and `target_of` read
+  `terms` and `target`, `export` rebuilds the design from `data` and
+  checks it to `_limits.PARITY`, builds the time layer, `state`,
+  `inputs.range` and the check). Stage 8's `from_sklearn` builds a
+  `Fitted` and calls `export`.
 - Public names are re-exported from `src/dazmodel/__init__.py`.
 
 ## Invariants that are easy to break
@@ -214,7 +224,14 @@ corrections with `scipy.integrate.quad`, `dazflow`'s `back_transform` and
 its simulated means; `tests/test_predict_time.py` scores whole
 time-series models against `dazflow` (`Design.future`, `adjustment`,
 `back_transform`, given intervals that encode the model's σ exactly) and
-holds the scenario and history refusals. A module with
+holds the scenario and history refusals.
+`tests/adapters/test_statsmodels.py` compares every exported form with
+the results object's `predict` and `get_prediction` on new data, and a
+time-series export with `dazflow`'s projection of the same fit; it holds
+the refusals (class, family and link, offset, covariance type, mapping,
+target, parity at 1e-10 straddled, data) and two `core` tests: the
+adapters import without statsmodels, and a results object made of
+classes named like statsmodels' exports. A module with
 hypothesis tests defines them only when hypothesis is installed, so the
 NumPy-only job can still collect it. The design's §12 lists the oracles: conformance cases in the
 repository (files, inputs and expected outputs to 1e-12, the contract
