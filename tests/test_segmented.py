@@ -501,6 +501,24 @@ def test_a_models_error_names_the_model_its_key_and_the_position_in_the_data():
 
 
 @pytest.mark.core
+def test_a_masked_input_entry_is_missing_and_a_masked_key_unmatched_issue_43():
+    """A masked entry is missing (§8.1) in an input as in a key: never the data under the mask."""
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    ltv = np.ma.masked_equal([0.5, 0.4, -999.0, 0.6], -999.0)
+    data = {"segment": ["sme", "retail", "retail", "sme"], "ltv": ltv, "band": [1, 1, 1, 2]}
+
+    with pytest.raises(InputError, match=r"^model 'retail' .*not finite.* position 2$") as info:
+        seg.predict(data)
+    assert info.value.series == "ltv"
+    keys = np.ma.masked_array(["sme", "retail", "retail", "sme"], mask=[0, 0, 1, 0])
+    data = {"segment": keys, "ltv": [0.5, 0.4, 0.3, 0.6], "band": [1, 1, 1, 2]}
+    assert seg.predict(data).notes[-1] == (
+        "1 row has no route and is scored by the fallback model 'pooled': segment missing "
+        "(1 row, at position 2)"
+    )
+
+
+@pytest.mark.core
 def test_a_missing_column_or_rows_of_another_length_are_refused():
     seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
 

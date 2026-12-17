@@ -724,6 +724,20 @@ Settled 2026-12-17 (Stage 5), with a time layer:
   first at 2026Q4 (7.6)`. Without a time layer the note counts rows and
   names the first one's position.
 
+Settled 2026-12-17 (Stage 15, review):
+
+- **A masked entry is missing** (#43). A NumPy masked array, in `data`,
+  a scenario, `history` or a chain's own input (§6), is read with each
+  masked entry as NaN, so it is refused as any missing value is, naming
+  its series and row or period; `np.asarray` would drop the mask and
+  score the data under it, often a sentinel such as −999. Reason: masked
+  arrays are NumPy's missing values, the package's one dependency, and
+  pandas' missing values are already refused.
+- **A history level that is not finite** is refused where the anchor
+  has a level too (#49, item 7), naming the series and period: NaN agreed
+  with nothing and an infinity with every level (|a − ∞| ≤ 1e-12 · ∞), so
+  an infinite level was taken as agreeing.
+
 ### 8.2 The linear predictor and the link
 
 η = Σ estimate × term value, with the constant and trend as terms.

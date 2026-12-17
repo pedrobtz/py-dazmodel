@@ -419,6 +419,50 @@ def test_a_non_finite_input_is_refused_naming_the_series_and_the_row(bad):
 
 
 @pytest.mark.core
+@pytest.mark.parametrize(
+    "column",
+    [
+        np.ma.masked_equal([1.0, -999.0, 3.0], -999.0),
+        np.ma.masked_array([1, 2, 3], mask=[False, True, False]),
+        np.ma.masked_array([True, False, True], mask=[False, True, False]),
+    ],
+    ids=["floats", "integers", "booleans"],
+)
+def test_a_masked_entry_is_refused_as_missing_naming_the_series_and_row_issue_43(column):
+    """A masked entry is missing (§8.1), never the data under the mask (#43)."""
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+
+    with pytest.raises(InputError, match=r"not finite.*position 1") as caught:
+        model.predict({"x1": column})
+    assert caught.value.series == "x1" and caught.value.period is None
+    with pytest.raises(InputError, match="position 0") as caught:
+        model.predict({"x1": np.ma.masked})
+    assert caught.value.series == "x1"
+
+
+@pytest.mark.core
+def test_a_masked_array_with_no_masked_entry_scores_as_its_data_issue_43():
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+    column = np.ma.masked_array([1.0, -999.0, 3.0], mask=False)
+
+    np.testing.assert_array_equal(model.predict({"x1": column}).mean, [3.0, -1997.0, 7.0])
+
+
+@pytest.mark.core
+def test_a_masked_entry_is_missing_in_a_chains_input_too_issue_43():
+    """The transformations' own arrays (§6): a masked value is refused, not read."""
+    chain = dm.parse_chain("diff(lag=1)")
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        chain.forward(
+            np.ma.masked_equal([1.0, -999.0, 3.0], -999.0), series="x", periods=["a", "b", "c"]
+        )
+    assert (caught.value.series, caught.value.period) == ("x", "b")
+    with pytest.raises(InputError, match="not finite"):
+        chain.inverse(np.ma.masked_array([1.0, 2.0], mask=[True, False]), [0.0])
+
+
+@pytest.mark.core
 def test_a_value_outside_a_chains_domain_is_refused_naming_the_series():
     model = Model("m", _spec(TERMS, [1.0, 2.0, 3.0]))
 

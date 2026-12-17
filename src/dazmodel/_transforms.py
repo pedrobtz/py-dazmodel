@@ -27,6 +27,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from dazmodel._errors import InputError, ValidationError
+from dazmodel._inputs import unmasked
 from dazmodel._json import plain
 from dazmodel._schema import problems, shaped
 
@@ -71,7 +72,7 @@ def _labels(periods: Any, n: int, what: str) -> list[str] | None:
 
 def _array(x: Any, what: str) -> np.ndarray:
     try:
-        a = np.asarray(x)
+        a = np.asarray(unmasked(x))  # a masked entry is NaN, refused as not finite (#43)
     except ValueError:  # ragged nesting
         raise InputError(f"{what} is not an array of numbers: its rows differ in length") from None
     if a.dtype.kind not in "biuf":

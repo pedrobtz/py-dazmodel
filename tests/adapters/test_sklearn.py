@@ -567,6 +567,17 @@ def test_data_problems_are_input_errors_naming_the_series():
 
 
 @pytest.mark.oracle("scikit-learn", "pandas")
+def test_a_masked_entry_in_data_is_refused_naming_the_series_issue_43():
+    est, train, _new = _fit("Ridge")
+    hole = np.arange(len(train)) == 3
+    data = {c: np.ma.masked_array(train[c].to_numpy(), mask=hole & (c == "x3")) for c in train}
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        dm.from_sklearn(est, target="y", data=data)
+    assert caught.value.series == "x3"
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
 def test_exported_models_of_both_adapters_save_and_load_as_one_file(tmp_path):
     import statsmodels.api as sm
     from sklearn.preprocessing import StandardScaler

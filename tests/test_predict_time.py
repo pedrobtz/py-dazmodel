@@ -528,6 +528,41 @@ def test_a_non_finite_driver_is_refused_naming_series_and_period():
 
 
 @pytest.mark.core
+def test_a_masked_driver_entry_is_refused_naming_series_and_period_issue_43():
+    """A masked entry is missing (§8.1), never the data under the mask (#43)."""
+    path = {
+        "unemployment": np.ma.masked_equal([4.2, -999.0, 4.5], -999.0),
+        "hpi": np.ma.masked_array([186.0, 187.0, 188.0], mask=False),
+    }
+
+    with pytest.raises(InputError, match=r"^scenario 'base': .*not finite") as caught:
+        _model().predict({"base": path})
+    assert caught.value.series == "unemployment" and caught.value.period == "2026Q2"
+
+
+@pytest.mark.core
+def test_a_masked_history_entry_is_refused_naming_series_and_period_issue_43():
+    model = _model("diff(lag=1)")
+    history = {"hpi": np.ma.masked_array(HPI, mask=[i == 6 for i in range(8)])}  # 2025Q3
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        model.predict(SCENARIOS, history=history)
+    assert caught.value.series == "hpi" and caught.value.period == "2025Q3"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan])
+def test_a_history_level_that_is_not_finite_is_refused_where_the_anchor_has_one(bad):
+    """Not an agreement with any anchor level (#49 item 7): |a - inf| <= 1e-12 * inf held."""
+    model = _model("diff(lag=1)")
+    history = {"hpi": [*HPI[-3:-1], bad]}  # shorter than the anchor, which is kept
+
+    with pytest.raises(InputError, match="not finite") as caught:
+        model.predict(SCENARIOS, history=history)
+    assert caught.value.series == "hpi" and caught.value.period == ORIGIN
+
+
+@pytest.mark.core
 @pytest.mark.parametrize("levels", [None, ()], ids=["intervals", "mean"])
 def test_an_overflowing_path_raises_only_the_input_error_14(levels):
     """NumPy's overflow RuntimeWarning does not escape before the InputError (#14)."""
