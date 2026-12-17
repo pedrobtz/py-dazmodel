@@ -64,6 +64,8 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_DEPTH = 64
 MAX_DRAWS = 1_000_000
 MAX_MODELS = 1000
+MAX_BY = 64
+MAX_SIMULATED = 4_000_000  # the values a simulated check draws, draws times periods
 
 RELATIVE, ABSOLUTE = 1e-12, 1e-14  # |got - expected| <= RELATIVE * |expected| + ABSOLUTE
 MONTE_CARLO_K = 5
@@ -766,6 +768,17 @@ class TimeModel:
         upper = [g(c + qi * spread) for qi in q]
         return mean, lower, upper
 
+    def growth_paths(self, z, sigma, seed):
+        """The paths through growth(lag=k)'s inverse by NumPy, in the draw order of §8.4."""
+        k = int(re.fullmatch(r"growth\(lag=(\d+)\)", self.chain_text).group(1))
+        base = np.asarray(self.target_levels[-k:], dtype=float)
+        eps = np.random.default_rng(seed).standard_normal((self.draws, len(z)))
+        y = z + sigma * eps
+        paths = np.empty_like(y)
+        for t in range(len(z)):
+            paths[:, t] = (base[t] if t < k else paths[:, t - k]) * (1.0 + y[:, t])
+        return paths
+
     def monte_carlo(self, scenarios, expected, levels=(0.8, 0.95)):
         """The tolerance of a simulated case: the standard error of the difference of two
         estimates from independent draws, from replications with other seeds.
@@ -774,18 +787,12 @@ class TimeModel:
         order of §8.4; at the file's seed they must give dazflow's prediction.
         """
         frame = self.frame()
-        k = int(re.fullmatch(r"growth\(lag=(\d+)\)", self.chain_text).group(1))
-        base = np.asarray(self.target_levels[-k:], dtype=float)
         drawn = [self.model_scale(frame, paths)[:2] for paths in scenarios.values()]
 
         def simulate(seed):
             out = {"mean": [], "lower": [[] for _ in levels], "upper": [[] for _ in levels]}
             for z, sigma in drawn:
-                eps = np.random.default_rng(seed).standard_normal((self.draws, len(z)))
-                y = z + sigma * eps
-                paths = np.empty_like(y)
-                for t in range(len(z)):
-                    paths[:, t] = (base[t] if t < k else paths[:, t - k]) * (1.0 + y[:, t])
+                paths = self.growth_paths(z, sigma, seed)
                 out["mean"] += floats(paths.mean(axis=0))
                 for i, level in enumerate(levels):
                     lo, up = np.quantile(paths, [(1 - level) / 2, (1 + level) / 2], axis=0)
@@ -1399,6 +1406,30 @@ def refusals(corpus: Corpus) -> None:
     refuse("refuse-draws", f"draws of {MAX_DRAWS + 1}", simulated(MAX_DRAWS + 1),
            "ValidationError", ["/models/0/spec/time/draws"], schema=False)  # fmt: skip
 
+    # A simulated check rescored at load (§8.6) at the limit on draws times periods, and one
+    # past it, which is refused before it is simulated. The mean is the NumPy paths' of the
+    # draw order, which the ts-growth cases hold to dazflow's at their seed: dazflow's own
+    # simulation of 4,000,000 values would take minutes.
+    def simulated_check(draws, periods):
+        m = TimeModel(chain_text="growth(lag=1)", correction="simulation", draws=draws, seed=7,
+                      dist="normal")  # fmt: skip
+        scenario = {s: (v + [v[-1]] * periods)[:periods] for s, v in SCENARIOS["base"].items()}
+        z, sigma, _ = m.model_scale(m.frame(), scenario)
+        mean = floats(m.growth_paths(z, sigma, m.seed).mean(axis=0))
+        check = {"input": scenario, "mean": mean, "origin": ORIGIN}
+        return document(entry(m.name, m.spec(), m.state(), checks=[check]))
+
+    doc = simulated_check(MAX_DRAWS, MAX_SIMULATED // MAX_DRAWS)
+    corpus.case("load-simulated-check-limit", f"a check of {MAX_DRAWS} draws of "
+                f"{MAX_SIMULATED // MAX_DRAWS} periods, {MAX_SIMULATED} values, is rescored and "
+                "loads", corpus.file("load-simulated-check-limit", doc), expect=loads(doc),
+                oracles=TIME_ORACLES)  # fmt: skip
+    refuse("refuse-simulated-check", f"a check of 97561 draws of 41 periods, {MAX_SIMULATED + 1} "
+           "values, refused before it is simulated", simulated_check(97_561, 41),
+           "ValidationError", ["/models/0/checks/0/input"], schema=True)  # fmt: skip
+    if MAX_SIMULATED + 1 != 97_561 * 41:
+        raise AssertionError("the simulated check past the limit is not one value past it")
+
     def many(n):
         specs = [
             {"kind": "linear", "target": {"series": "y"},
@@ -1477,6 +1508,15 @@ def refusals(corpus: Corpus) -> None:
 
     refuse("refuse-correction-needs-uncertainty", "a closed form without uncertainty",
            edited(needs_uncertainty), "ValidationError", ["/models/0/spec/time/correction"],
+           schema=True)  # fmt: skip
+
+    def target_term(doc):
+        doc["models"][0]["spec"]["terms"][1]["series"] = doc["models"][0]["spec"]["target"][
+            "series"
+        ]
+
+    refuse("refuse-target-term", "with spec.time, a term on the target's own series (§5.3)",
+           edited(target_term), "ValidationError", ["/models/0/spec/terms/1/series"],
            schema=True)  # fmt: skip
 
     # The time layer and its absence, which the schema states.
@@ -1830,6 +1870,22 @@ def segmented(corpus: Corpus) -> None:
     refuse("refuse-segmented-by-repeated", "set.by naming a column twice",
            lambda d: d[s].update(by=["segment", "segment"]), "ValidationError", ["/set/by/1"],
            schema=False)  # fmt: skip
+
+    def wide(n):
+        def edit(doc):
+            columns = ["segment"] + [f"c{i}" for i in range(1, n)]
+            doc[s]["by"] = columns
+            for r in doc[s]["routes"]:
+                r["key"].update({c: 0 for c in columns[1:]})
+
+        return edit
+
+    doc = json.loads(json.dumps(base))
+    wide(MAX_BY)(doc)
+    corpus.case("load-segmented-by-limit", f"set.by of {MAX_BY} columns loads",
+                corpus.file("load-segmented-by-limit", doc), expect=loads(doc))  # fmt: skip
+    refuse("refuse-segmented-by-length", f"set.by of {MAX_BY + 1} columns", wide(MAX_BY + 1),
+           "ValidationError", ["/set/by"], schema=False)  # fmt: skip
     refuse("refuse-segmented-selected", "a segmented set that selects a model",
            lambda d: d[s].update(selected={"id": d["models"][0]["id"]}), "ValidationError",
            ["/set/selected"], schema=False)  # fmt: skip

@@ -249,7 +249,8 @@ REFUSALS = {
     "refuse-depth", "refuse-size", "refuse-draws", "refuse-models", "refuse-duplicate-name",
     "refuse-duplicate-id", "refuse-duplicate-term", "refuse-covariance-size",
     "refuse-asymmetric-covariance", "refuse-period-frequency", "refuse-set-not-in-file",
-    "refuse-check-fails", "refuse-wrong-correction",
+    "refuse-check-fails", "refuse-wrong-correction", "refuse-target-term",
+    "refuse-simulated-check",
     # Segmented sets (§5.6), and a set kind the reader does not know (§7.2).
     "refuse-segmented-route-not-in-file", "refuse-segmented-fallback-not-in-file",
     "refuse-segmented-key-missing-column", "refuse-segmented-key-extra-column",
@@ -257,8 +258,10 @@ REFUSALS = {
     "refuse-segmented-unreached-model", "refuse-segmented-boolean-key",
     "refuse-segmented-by-repeated", "refuse-segmented-selected", "refuse-segmented-entries",
     "refuse-routes-outside-segmented", "refuse-unknown-set-kind", "refuse-segmented-time-series",
+    "refuse-segmented-by-length",
 }  # fmt: skip
-LIMITS = {"load-depth-limit", "load-size-limit", "load-draws-limit", "load-models-limit"}
+LIMITS = {"load-depth-limit", "load-size-limit", "load-draws-limit", "load-models-limit",
+          "load-segmented-by-limit", "load-simulated-check-limit"}  # fmt: skip
 
 
 @pytest.mark.core
@@ -387,4 +390,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 48
+    assert len(checked) == 50
