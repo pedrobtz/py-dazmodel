@@ -20,12 +20,21 @@ try:  # absent from the NumPy-only job, which installs pytest alone
 except ImportError:  # pragma: no cover - only in the core-only environment
     pass
 else:
-    # Chosen by HYPOTHESIS_PROFILE: `quick` (the default and the quick CI job) and
-    # `full` (ten times the examples, the full profile's jobs). A test that sets
+    # Chosen by HYPOTHESIS_PROFILE: `quick` (the default and the quick CI job),
+    # `full` (ten times the examples, the full profile's jobs) and `mutation`
+    # (the mutation workflow, where a test must give the same verdict against
+    # every mutant, so its examples come from a fixed seed). A test that sets
     # its own max_examples keeps it.
     settings.register_profile("quick", max_examples=100, deadline=None)
     settings.register_profile(
         "full", max_examples=1000, deadline=None, suppress_health_check=[HealthCheck.too_slow]
+    )
+    settings.register_profile(
+        "mutation",
+        max_examples=100,
+        deadline=None,
+        derandomize=True,
+        suppress_health_check=[HealthCheck.too_slow],
     )
     settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "quick"))
 
