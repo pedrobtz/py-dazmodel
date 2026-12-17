@@ -97,6 +97,7 @@ jobs:
         shell: bash
         run: |
           for page in index.html reference/index.html user-guide/get-started.html \
+                      user-guide/okuns-law.html \
                       reference/load.html reference/conformance.run.html; do
             if [ ! -f "docs/_site/$page" ]; then
               echo "::error::the site has no $page"

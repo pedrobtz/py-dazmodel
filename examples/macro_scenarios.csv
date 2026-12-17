@@ -1,0 +1,11 @@
+scenario,period,realgdp,realdpi
+baseline,2009Q4,13068.5,10101.0
+baseline,2010Q1,13147.2,10161.8
+baseline,2010Q2,13226.3,10223.0
+baseline,2010Q3,13305.9,10284.5
+baseline,2010Q4,13386.0,10346.4
+recession,2009Q4,12861.1,9940.7
+recession,2010Q1,12669.6,9792.7
+recession,2010Q2,12606.4,9743.9
+recession,2010Q3,12606.4,9743.9
+recession,2010Q4,12656.9,9782.9

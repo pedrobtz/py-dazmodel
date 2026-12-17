@@ -1,0 +1,290 @@
+{
+  "schema": "dazmodel/1",
+  "models": [
+    {
+      "name": "okun",
+      "id": "sha256:a439b68d37443fc9969beb3bedc202c71ad82b9da6da1ddf3bc352227ea78336",
+      "spec": {
+        "kind": "linear",
+        "target": {
+          "series": "unemp",
+          "chain": [
+            {
+              "op": "diff",
+              "lag": 1
+            }
+          ]
+        },
+        "terms": [
+          {
+            "name": "const",
+            "type": "const",
+            "estimate": 0.22713272349852615
+          },
+          {
+            "name": "g_gdp",
+            "type": "series",
+            "series": "realgdp",
+            "chain": [
+              {
+                "op": "log"
+              },
+              {
+                "op": "diff",
+                "lag": 1
+              }
+            ],
+            "estimate": -26.852172950113022
+          }
+        ],
+        "uncertainty": {
+          "covariance": {
+            "type": "nonrobust",
+            "matrix": [
+              [
+                0.0005552387789672062,
+                -0.03139588420269291
+              ],
+              [
+                -0.03139588420269291,
+                4.046871658075637
+              ]
+            ]
+          },
+          "residual_sd": 0.2509120224732007,
+          "df": 200.0,
+          "dist": "t"
+        },
+        "time": {
+          "frequency": "Q",
+          "anchoring": {
+            "rule": "decay",
+            "decay": 0.5
+          },
+          "correction": "none"
+        }
+      },
+      "state": {
+        "origin": "2009Q3",
+        "gap": 0.35713192425089135,
+        "anchor": {
+          "realgdp": [
+            12990.341
+          ],
+          "unemp": [
+            9.6
+          ]
+        }
+      },
+      "inputs": {
+        "realgdp": {
+          "unit": "billions of chained 2005 dollars, annual rate",
+          "range": [
+            2710.349,
+            13415.266
+          ]
+        },
+        "unemp": {
+          "unit": "%"
+        }
+      },
+      "fit": {
+        "estimator": "statsmodels.OLS",
+        "library": "statsmodels 0.15.0",
+        "params": {
+          "cov_kwds": {},
+          "cov_type": "nonrobust"
+        },
+        "sample": {
+          "start": "1959Q2",
+          "end": "2009Q3",
+          "n": 202
+        },
+        "aic": 16.64942519785211,
+        "bic": 23.265960592654523,
+        "llf": -6.324712598926055,
+        "r2": 0.471140107526154,
+        "r2_adj": 0.46849580806378477,
+        "scale": 0.06295684302159199
+      },
+      "provenance": {
+        "producer": "dazmodel 0.1.0"
+      },
+      "checks": [
+        {
+          "origin": "2009Q3",
+          "input": {
+            "realgdp": [
+              12990.341,
+              12990.341,
+              12990.341,
+              12990.341
+            ]
+          },
+          "mean": [
+            10.00569868562397,
+            10.32211439018522,
+            10.593888604215108,
+            10.843342072979315
+          ]
+        }
+      ]
+    },
+    {
+      "name": "consumption",
+      "id": "sha256:d40e3cf29f6e51b6a95829b67c4ebdcc613e223660e190629bd9e6fe616b1cd8",
+      "spec": {
+        "kind": "linear",
+        "target": {
+          "series": "realcons",
+          "chain": [
+            {
+              "op": "log"
+            },
+            {
+              "op": "diff",
+              "lag": 1
+            }
+          ]
+        },
+        "terms": [
+          {
+            "name": "const",
+            "type": "const",
+            "estimate": 0.003328610508974689
+          },
+          {
+            "name": "g_inc",
+            "type": "series",
+            "series": "realdpi",
+            "chain": [
+              {
+                "op": "log"
+              },
+              {
+                "op": "diff",
+                "lag": 1
+              }
+            ],
+            "estimate": 0.3550884303886147
+          },
+          {
+            "name": "g_inc_l1",
+            "type": "series",
+            "series": "realdpi",
+            "chain": [
+              {
+                "op": "log"
+              },
+              {
+                "op": "diff",
+                "lag": 1
+              }
+            ],
+            "lag": 1,
+            "estimate": 0.24978423328208613
+          }
+        ],
+        "uncertainty": {
+          "covariance": {
+            "type": "nonrobust",
+            "matrix": [
+              [
+                4.877216903766565e-07,
+                -1.8962123250420235e-05,
+                -1.9242354557414617e-05
+              ],
+              [
+                -1.8962123250420235e-05,
+                0.0021582965439074123,
+                0.0001435828047356291
+              ],
+              [
+                -1.9242354557414617e-05,
+                0.0001435828047356291,
+                0.002166781210261534
+              ]
+            ]
+          },
+          "residual_sd": 0.005867007081224712,
+          "df": 198.0,
+          "dist": "t"
+        },
+        "time": {
+          "frequency": "Q",
+          "anchoring": {
+            "rule": "decay",
+            "decay": 0.5
+          },
+          "correction": "closed_form"
+        }
+      },
+      "state": {
+        "origin": "2009Q3",
+        "gap": 0.0014652731699426906,
+        "anchor": {
+          "realcons": [
+            9256.0
+          ],
+          "realdpi": [
+            10077.5,
+            10040.6
+          ]
+        }
+      },
+      "inputs": {
+        "realcons": {
+          "unit": "billions of chained 2005 dollars, annual rate"
+        },
+        "realdpi": {
+          "unit": "billions of chained 2005 dollars, annual rate",
+          "range": [
+            1886.9,
+            10077.5
+          ]
+        }
+      },
+      "fit": {
+        "estimator": "statsmodels.OLS",
+        "library": "statsmodels 0.15.0",
+        "params": {
+          "cov_kwds": {},
+          "cov_type": "nonrobust"
+        },
+        "sample": {
+          "start": "1959Q3",
+          "end": "2009Q3",
+          "n": 201
+        },
+        "aic": -1492.250401118468,
+        "bic": -1482.3404863942908,
+        "llf": 749.125200559234,
+        "r2": 0.2931868100542605,
+        "r2_adj": 0.28604728288309134,
+        "scale": 3.442177209114092e-05
+      },
+      "provenance": {
+        "producer": "dazmodel 0.1.0"
+      },
+      "checks": [
+        {
+          "origin": "2009Q3",
+          "input": {
+            "realdpi": [
+              10040.6,
+              10040.6,
+              10040.6,
+              10040.6
+            ]
+          },
+          "mean": [
+            9285.318369133924,
+            9319.853095701548,
+            9352.803058376645,
+            9385.009999742668
+          ]
+        }
+      ]
+    }
+  ]
+}

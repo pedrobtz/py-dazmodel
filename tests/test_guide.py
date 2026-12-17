@@ -1,8 +1,9 @@
 """The guide's code runs, and prints what the page says it prints.
 
-Every Python block of `docs/user_guide/get-started.qmd`, in page order, runs in
-one namespace in a folder holding a copy of `examples/` (the page opens
-``models.json``). A block followed directly by an output block (a fence
+Every Python block of a guide page (`docs/user_guide/get-started.qmd`,
+`docs/user_guide/okuns-law.qmd`), in page order, runs in one namespace in
+a folder holding a copy of `examples/` (the pages open ``models.json`` and
+``macro.json``). A block followed directly by an output block (a fence
 with no language) must print it: what it prints, then the value of its
 last line when that is an expression, as the interactive interpreter shows
 it. Each ``dazmodel`` line of an ``sh`` block runs the command line in
@@ -28,6 +29,7 @@ from dazmodel import _cli
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs" / "user_guide" / "get-started.qmd"
+OKUN = ROOT / "docs" / "user_guide" / "okuns-law.qmd"
 README = ROOT / "README.md"
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```$", re.DOTALL | re.MULTILINE)
 NUMBER = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
@@ -69,11 +71,32 @@ def same(got: str, expected: str) -> bool:
     want = [re.sub(r"\s+", " ", t).strip() for t in NUMBER.split(expected.strip())]
     if text != want:
         return False
-    numbers = [float(x) for x in NUMBER.findall(got)]
-    wanted = [float(x) for x in NUMBER.findall(expected)]
+    numbers = NUMBER.findall(got)
+    wanted = NUMBER.findall(expected)
+    # The same digits agree even where they overflow a float, as in an id's 660e190629.
     return len(numbers) == len(wanted) and all(
-        abs(a - b) <= 1e-9 * max(abs(b), 1e-300) for a, b in zip(numbers, wanted, strict=True)
+        a == b or abs(float(a) - float(b)) <= 1e-9 * max(abs(float(b)), 1e-300)
+        for a, b in zip(numbers, wanted, strict=True)
     )
+
+
+def run_page(path: Path) -> tuple[dict, int]:
+    """Run a page's blocks, compare each with the output block after it; the namespace and count."""
+    found = blocks(path)
+    namespace: dict = {}
+    compared = 0
+    for i, (lang, code) in enumerate(found):
+        if lang == "python":
+            got = run_python(code, f"{path.name}, block {i + 1}", namespace)
+        elif lang == "sh":
+            got = run_shell(code)
+        else:
+            continue
+        following = found[i + 1] if i + 1 < len(found) else None
+        if following is not None and following[0] == "":
+            assert same(got, following[1]), f"block {i + 1} prints\n{got}\nnot\n{following[1]}"
+            compared += 1
+    return namespace, compared
 
 
 @pytest.fixture
@@ -99,6 +122,8 @@ def test_same_compares_text_exactly_and_numbers_closely():
     assert not same("x = 1.00001", "x = 1.0")
     assert not same("(0.0218, 'b')", "(0.0218, 'a')")
     assert not same("1 2", "1")
+    assert same("sha256:660e190629", "sha256:660e190629")  # digits that overflow a float
+    assert not same("sha256:660e190629", "sha256:660e190628")
 
 
 @pytest.mark.oracle("pandas", "statsmodels", "scikit-learn")
@@ -107,20 +132,7 @@ def test_same_compares_text_exactly_and_numbers_closely():
     "ignore:.*`disp` and `iprint` options of the L-BFGS-B:DeprecationWarning"
 )
 def test_get_started_runs_on_the_examples_and_prints_its_output(examples):
-    found = blocks(GUIDE)
-    namespace: dict = {}
-    compared = 0
-    for i, (lang, code) in enumerate(found):
-        if lang == "python":
-            got = run_python(code, f"get-started.qmd, block {i + 1}", namespace)
-        elif lang == "sh":
-            got = run_shell(code)
-        else:
-            continue
-        following = found[i + 1] if i + 1 < len(found) else None
-        if following is not None and following[0] == "":
-            assert same(got, following[1]), f"block {i + 1} prints\n{got}\nnot\n{following[1]}"
-            compared += 1
+    namespace, compared = run_page(GUIDE)
     assert compared >= 10
 
     # The page's claims, checked here so a block that silently does less fails.
@@ -129,6 +141,25 @@ def test_get_started_runs_on_the_examples_and_prints_its_output(examples):
     assert ms.default.name == "default_rate"  # the selection the page records
     assert dm.load(examples / "default_rate.json")[0].id == ms["default_rate"].id
     assert dm.load(examples / "fitted.json").names == ("loss_rate", "churn")
+
+
+@pytest.mark.oracle("pandas")
+def test_okuns_law_runs_on_the_examples_and_prints_its_output(examples):
+    namespace, compared = run_page(OKUN)
+    assert compared >= 9
+    assert [lang for lang, _ in blocks(OKUN)].count("sh") == 2
+
+    # The page's reading, checked here so a block that silently does less fails.
+    assert namespace["us"].names == ("okun", "consumption")
+    fc = namespace["fc"]
+    assert fc.origin == "2009Q3" and fc.levels == (0.9,)
+    assert 0.0084 < namespace["flat"] < 0.0085  # about 0.85% a quarter, 3.4% a year
+    baseline_2010q4 = fc.scenario.index("recession") - 1
+    assert fc.period[baseline_2010q4] == "2010Q4" and fc.scenario[baseline_2010q4] == "baseline"
+    # 9.5%, the BLS rate in 2010Q4, lies inside the baseline's 90% interval, as the page says.
+    assert fc.lower[0, baseline_2010q4] < 9.5 < fc.upper[0, baseline_2010q4]
+    assert fc.mean[baseline_2010q4] > 9.6  # the baseline still raises unemployment
+    assert namespace["c"].notes  # the baseline's income leaves its fitted range
 
 
 @pytest.mark.core
