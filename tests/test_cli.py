@@ -247,6 +247,116 @@ def test_a_model_that_reads_no_series_scores_one_row_per_line(capsys, tmp_path):
     assert (code, out) == (0, "mean\n2.5\n2.5\n2.5\n")
 
 
+# --- segmented files (design §8.7, §9) -----------------------------------------------------------
+
+SEGMENTED = str(FILES / "segmented.json")
+ROWS = (
+    "region,band,ltv,note\nsouth,2,0.3,a\nnorth,1,0.6,b\neast,1,0.9,\n,2,0.2,d\nnorth,1.0,0.5,e\n"
+)
+
+
+def _flat(name: str, b: float, series: str | None = "ltv") -> dm.Model:
+    terms = [{"name": "const", "type": "const", "estimate": b}]
+    if series is not None:
+        terms.append({"name": series, "type": "series", "series": series, "estimate": 0.5})
+    return dm.Model(name, {"kind": "linear", "target": {"series": "pd"}, "terms": terms})
+
+
+@pytest.mark.oracle("pandas")
+def test_predict_routes_a_segmented_files_rows_as_the_library_routes_a_frame(capsys, tmp_path):
+    path = _csv(tmp_path, ROWS)
+    expected = dm.load(SEGMENTED).predict(_read_csv(path, ("ltv",)))
+
+    code, out, err = _run(capsys, "predict", SEGMENTED, path)
+
+    assert (code, err) == (0, "")
+    assert out == _frame_csv(expected)
+    assert expected.notes[-1].startswith("2 rows have no route")
+
+
+@pytest.mark.core
+def test_predict_on_a_segmented_file_writes_the_librarys_numbers_bit_for_bit(capsys, tmp_path):
+    path = _csv(tmp_path, ROWS)
+    rows = _rows(ROWS)[1:]
+    data = {
+        "region": [r[0] or None for r in rows],
+        "band": [float(r[1]) for r in rows],
+        "ltv": [float(r[2]) for r in rows],
+    }
+    p = dm.load(SEGMENTED).predict(data)
+
+    code, out, _ = _run(capsys, "predict", SEGMENTED, path)
+
+    header, *lines = _rows(out)
+    assert (code, header) == (0, ["mean"])
+    assert [float(line[0]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+
+
+@pytest.mark.core
+def test_predict_with_a_model_scores_every_row_of_a_segmented_file_with_it(capsys, tmp_path):
+    path = _csv(tmp_path, ROWS)
+    sme = dm.load(SEGMENTED)["sme"]
+
+    code, out, _ = _run(capsys, "predict", SEGMENTED, path, "--model", "sme")
+
+    expected = sme.predict({"ltv": [float(r[2]) for r in _rows(ROWS)[1:]]})
+    assert code == 0
+    assert out == "mean\n" + "".join(f"{v!r}\n" for v in expected.mean.tolist())
+
+
+@pytest.mark.core
+def test_key_cells_are_read_as_the_routes_values_are_written(capsys, tmp_path):
+    file = tmp_path / "seg.json"
+    dm.segmented({("a", 1): _flat("one", 1.0), ("b", 2): _flat("two", 2.0, None)},
+                 by=["segment", "band"]).save(file)  # fmt: skip
+    path = _csv(tmp_path, "segment,band,ltv\na, 1 ,0.5\nb,2.0,\na,1e0,1\n1,2,3\n,x,0\n")
+
+    message = _library_error(lambda: dm.load(file).predict(
+        {"segment": ["a", "b", "a", "1", None], "band": [1.0, 2.0, 1.0, 2.0, "x"],
+         "ltv": [0.5, float("nan"), 1.0, 3.0, 0.0]}))  # fmt: skip
+
+    assert message.startswith(
+        "set.routes has no route for the key of 2 rows: segment = '1', band = 2 (1 row, at "
+        "position 3), segment missing, band = 'x' (1 row, at position 4);"
+    )
+    _refused(capsys, message, "predict", file, path)
+    ok = _csv(tmp_path, "segment,band,ltv\na, 1 ,0.5\nb,2.0,\na,1e0,1\n", "ok.csv")
+    assert _run(capsys, "predict", file, ok) == (0, "mean\n1.25\n2.0\n1.5\n", "")
+
+
+@pytest.mark.core
+def test_in_a_column_a_model_reads_text_is_refused_and_an_empty_cell_by_its_model(capsys, tmp_path):
+    file = tmp_path / "seg.json"
+    dm.segmented({"a": _flat("one", 1.0), "b": _flat("two", 2.0, None)}, by="segment").save(file)
+    text = _csv(tmp_path, "segment,ltv\nb,0.5\nb,x\n", "text.csv")
+    empty = _csv(tmp_path, "segment,ltv\nb,\na,0.5\na,\n", "empty.csv")
+
+    _refused(capsys, f"{text}: line 3: column 'ltv' holds 'x', which is not a number",
+             "predict", file, text)  # fmt: skip
+    _refused(capsys, "model 'one' (segment = 'a'): a value is not finite (nan) in series 'ltv' "
+             "at position 2", "predict", file, empty)  # fmt: skip
+
+
+@pytest.mark.core
+def test_show_prints_a_segmented_files_routes(capsys, tmp_path):
+    code, out, _ = _run(capsys, "show", SEGMENTED)
+
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[0] == f"{SEGMENTED}: 4 models, segmented by region, band"
+    assert lines[7:13] == [
+        "",
+        "region = 'north', band = 1 -> retail_north",
+        "region = 'south', band = 1 -> retail_south",
+        "region = 'north', band = 2 -> sme",
+        "region = 'south', band = 2 -> sme",
+        "otherwise -> pooled",
+    ]
+    file = tmp_path / "seg.json"
+    dm.segmented({"a": _flat("one", 1.0)}, by="segment").save(file)
+    assert "segment = 'a' -> one\notherwise: refused\n" in _run(capsys, "show", file)[1]
+
+
 # --- show and validate ------------------------------------------------------------------------
 
 
