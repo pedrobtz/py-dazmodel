@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import dazmodel as dm
-from dazmodel import Chain, InputError, Operation, ValidationError
+from dazmodel import Chain, InputError, Operation, ValidationError, parse_chain
 
 try:  # absent from the NumPy-only job
     import hypothesis
@@ -417,6 +417,86 @@ def test_operations_hash_compare_pickle_and_copy():
         assert type(pickle.loads(pickle.dumps(o))) is type(o)
 
 
+# Mutation testing (Stage 11) found the cases below unasserted: the mapping's length, equality
+# of operations that share a name or parameters, the messages, and `Operation.forward` passing
+# the series and periods on.
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    "obj",
+    [{"op": "log"}, {"op": "diff", "lag": 2}, {"op": "seasonal_diff", "period": 4},
+     {"op": "boxcox", "lmbda": 0.5}],
+    ids=lambda obj: obj["op"],
+)  # fmt: skip
+def test_an_operation_has_as_many_keys_as_its_object(obj):
+    assert len(op(**obj)) == len(obj) == len(list(op(**obj)))
+
+
+@pytest.mark.core
+def test_operations_differ_by_name_and_by_parameter():
+    assert op(op="diff", lag=1) != op(op="diff", lag=2)
+    assert op(op="diff", lag=1) != op(op="growth", lag=1)
+    assert op(op="diff", lag=4) != op(op="seasonal_diff", period=4)
+    assert op(op="diff", lag=1) == op(op="diff", lag=1)
+
+
+@pytest.mark.core
+def test_setting_or_deleting_an_attribute_names_it():
+    o = op(op="diff", lag=2)
+    with pytest.raises(AttributeError, match="an operation is immutable; 'lag' cannot be set"):
+        o.lag = 3
+    with pytest.raises(AttributeError, match="an operation is immutable; 'op' cannot be deleted"):
+        del o.op
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("obj", "x", "message"),
+    [
+        (
+            {"op": "log"},
+            [1.0, -1.0],
+            "log is not defined for -1.0 in series 'y' at 2000Q2: values must be greater than 0",
+        ),
+        (
+            {"op": "growth", "lag": 1},
+            [0.0, 1.0],
+            "growth is not defined for 0.0 in series 'y' at 2000Q1: "
+            "the earlier value must not be 0",
+        ),
+        ({"op": "diff", "lag": 1}, [1.0, math.nan], "a value is not finite (nan) in series 'y' at 2000Q2"),
+    ],
+    ids=["a domain", "growth's domain", "no rule"],
+)  # fmt: skip
+def test_an_operations_forward_names_the_series_and_period_it_is_given(obj, x, message):
+    with pytest.raises(InputError) as info:
+        op(**obj).forward(x, series="y", periods=QUARTERS[: len(x)])
+
+    assert str(info.value) == message
+    assert (info.value.series, info.value.period) == ("y", message.split(" at ")[1][:6])
+
+
+@pytest.mark.core
+def test_without_a_series_or_periods_the_error_names_the_series_and_the_position():
+    with pytest.raises(InputError) as info:
+        op(op="log").forward([1.0, -1.0])
+
+    assert str(info.value) == (
+        "log is not defined for -1.0 in the series at position 1: values must be greater than 0"
+    )
+    assert (info.value.series, info.value.period) == (None, None)
+
+
+@pytest.mark.core
+def test_an_anchor_too_short_for_no_values_names_the_position_after_the_labels():
+    # Periods label the anchor, then the values; with no values, the missing level is past them.
+    with pytest.raises(InputError, match="at position 1") as info:
+        op(op="diff", lag=2).inverse([], [1.0], series="y", periods=QUARTERS[:1])
+
+    assert (info.value.series, info.value.period) == ("y", None)
+
+
 @pytest.mark.core
 def test_a_chain_is_a_tuple_of_operations():
     c = Chain([{"op": "log"}, op(op="diff", lag=1)])
@@ -609,6 +689,7 @@ def test_parse_chain_reads_dazflows_grammar_and_prints_the_resolved_form(text, p
         ("diff(lag=1", "", "parentheses"),
         ("diff(lag=1))", "", "parentheses"),
         ("diff((lag=1))", "", "parentheses"),
+        ("diff((lag=1)", "", "parentheses"),
     ],
 )
 def test_parse_chain_refuses_text_by_the_pointer_of_the_operation(text, pointer, words):
@@ -966,3 +1047,119 @@ if hypothesis is not None:
             assert (info.value.series, info.value.period) == ("s", err.period)
         else:
             c.forward(x, series="s", periods=QUARTERS[: len(x)])
+
+
+# --- every problem and its message (mutation testing, Stage 11) --------------------------------
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("text", "problems"),
+    [
+        ("log,,diff", [("/1", "an empty operation: two commas in a row, or one at an end")]),
+        ("1x", [("/0", "in '1x': not of the form name or name(param=value, ...), e.g. diff(lag=4)")]),
+        ("cube", [("/0/op", "in 'cube': 'cube' is not an operation; the operations are diff, "
+                   "seasonal_diff, log, logdiff, growth, logit, boxcox")]),
+        ("diff(oops, lag=x)", [("/0", "in 'diff(oops, lag=x)': the parameter 'oops' is not name=value"),
+                               ("/0/lag", "in 'diff(oops, lag=x)': 'x' is not a number; lag is an integer")]),
+        ("diff(lag=1, lag=2, foo=3)", [("/0/lag", "in 'diff(lag=1, lag=2, foo=3)': 'lag' is given twice"),
+                                       ("/0/foo", "in 'diff(lag=1, lag=2, foo=3)': diff takes lag, not 'foo'")]),
+        ("log(a=1, b=2)", [("/0/a", "in 'log(a=1, b=2)': log takes no parameter"),
+                           ("/0/b", "in 'log(a=1, b=2)': log takes no parameter")]),
+        ("seasonal_diff(period=None, lag=2)", [
+            ("/0/lag", "in 'seasonal_diff(period=None, lag=2)': seasonal_diff takes period, not 'lag'"),
+            ("/0/period", "in 'seasonal_diff(period=None, lag=2)': seasonal_diff needs its period, which "
+             "dazmodel does not read from a frequency: write seasonal_diff(period=4) for quarterly "
+             "data, 12 for monthly")]),
+        ("diff(lag=x, foo=1)", [("/0/lag", "in 'diff(lag=x, foo=1)': 'x' is not a number; lag is an integer"),
+                                ("/0/foo", "in 'diff(lag=x, foo=1)': diff takes lag, not 'foo'")]),
+        ("boxcox(lmbda=x)", [("/0/lmbda", "in 'boxcox(lmbda=x)': 'x' is not a number; lmbda is a number")]),
+    ],
+)  # fmt: skip
+def test_parse_chain_reports_every_problem_of_a_text_with_its_message(text, problems):
+    with pytest.raises(ValidationError) as caught:
+        parse_chain(text)
+
+    assert list(caught.value.problems) == problems
+
+
+def _message(call):
+    with pytest.raises((InputError, TypeError, KeyError, ValidationError)) as caught:
+        call()
+    return str(caught.value)
+
+
+LOG = {"op": "log"}
+D1 = {"op": "diff", "lag": 1}
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda: chain(LOG).forward([[1.0], [1.0, 2.0]]),
+         "the series is not an array of numbers: its rows differ in length"),
+        (lambda: chain(LOG).forward(["a", "b"]), "the series is not an array of numbers (found dtype <U1)"),
+        (lambda: chain(LOG).forward(3.0), "the series is a single number, not a series"),
+        (lambda: chain(LOG).forward([1.0, 2.0], periods=QUARTERS[:3]),
+         "3 periods given for 2 values; periods label the values of the series"),
+        (lambda: chain(LOG).inverse([[1.0], [1.0, 2.0]]),
+         "the values to invert is not an array of numbers: its rows differ in length"),
+        (lambda: chain(LOG).inverse([1.0], ["a"]), "the anchor is not an array of numbers (found dtype <U1)"),
+        (lambda: chain(LOG).inverse([1.0], [[1.0]]), "the anchor is one series of levels, oldest first"),
+        (lambda: chain(LOG).inverse([1.0], [], periods=QUARTERS[:3]),
+         "3 periods given for 1 values; periods label the anchor, then the values"),
+        (lambda: chain(D1).inverse([1.0], [math.nan], series="y", periods=QUARTERS[:2]),
+         "an anchor value is not finite (nan) in series 'y' at 2000Q1"),
+        (lambda: chain(D1).inverse([math.inf], [1.0], series="y", periods=QUARTERS[:2]),
+         "a value to invert is not finite (inf) in series 'y' at 2000Q2"),
+        (lambda: chain({"op": "diff", "lag": 2}, D1).inverse([1.0], [1.0, 2.0], series="y", periods=QUARTERS[:3]),
+         "the chain 'diff(lag=2), diff(lag=1)' needs 3 anchor values, and 2 were given, before the value "
+         "in series 'y' at 2000Q3"),
+        (lambda: chain({"op": "logit"}).forward([0.5, 1.0], series="y", periods=QUARTERS[:2]),
+         "logit is not defined for 1.0 in series 'y' at 2000Q2: values must be between 0 and 1, both excluded"),
+        (lambda: Operation(), "build an operation with Operation.from_dict or parse_chain"),
+        (lambda: Operation.from_dict(3, "/2"), "/2: an operation is an object with an 'op'"),
+        (lambda: op(op="log")["lag"], "'lag'"),
+        (lambda: parse_chain(3), "parse_chain takes a string, not a int"),
+    ],
+)  # fmt: skip
+def test_each_refusal_of_a_chain_or_operation_says_what_is_wrong(call, message):
+    assert _message(call) == message
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("lmbda", "y"), [(0.5, -2.0), (1.0, -1.5), (1.0, -1.0), (-0.5, 2.0)])
+def test_the_inverse_of_box_cox_is_not_defined_where_lmbda_times_the_value_plus_one_is_not_positive(
+    lmbda, y
+):
+    # At lmbda * y + 1 = 0 the level would be 0, outside the transform's domain: refused there,
+    # not reached as a level that is not finite.
+    with pytest.raises(InputError) as caught:
+        op(op="boxcox", lmbda=lmbda).inverse([y], [], series="y", periods=QUARTERS[:1])
+
+    assert str(caught.value) == (
+        f"the inverse of boxcox is not defined for {y!r} in series 'y' at 2000Q1: "
+        f"{lmbda!r} * value + 1 must be greater than 0"
+    )
+
+
+@pytest.mark.core
+def test_an_error_after_two_lagged_operations_names_the_period_of_its_level():
+    # diff twice gives [1, -1, -1, 2] for levels 2..5; log refuses the first -1, at level 3.
+    err = _refusal(
+        chain(D1, D1, LOG), [1.0, 2.0, 4.0, 5.0, 5.0, 7.0], series="y", periods=QUARTERS[:6]
+    )
+
+    assert err.period == QUARTERS[3]
+
+
+@pytest.mark.core
+def test_an_anchor_outside_a_later_operations_domain_names_the_period_of_its_level():
+    # Only the last two anchor levels are read; their diff, -0.5, is the log's input at level 3.
+    c = chain(D1, LOG, D1)
+
+    with pytest.raises(InputError, match=r"log is not defined for -0\.5") as caught:
+        c.inverse([0.1], [5.0, 9.0, 2.0, 1.5], series="y", periods=QUARTERS[:5])
+
+    assert caught.value.period == QUARTERS[3]

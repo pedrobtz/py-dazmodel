@@ -40,6 +40,20 @@ def test_the_t_quantile_equals_scipys_over_the_levels(df):
 
 
 @pytest.mark.oracle("scipy")
+@pytest.mark.parametrize("df", [2000, 2000.5, 3000, 1e4, 3.3e4, 1e5, 4.7e5, 1e6])
+def test_from_2000_degrees_of_freedom_the_expansion_equals_scipys_to_rounding(df):
+    # The expansion's error is of order df^-5 (`dazmodel._quantile`): below 1e-15 here, where
+    # scipy agrees to 9.2e-16. A coefficient of the third or fourth term moved by one moves
+    # the 0.999 quantile at df 2,000 by 3e-13 or 9e-15 (mutation testing, Stage 11).
+    from scipy import stats
+
+    for level in LEVELS:
+        p = (1 + level) / 2
+
+        assert t_quantile(p, df) == pytest.approx(stats.t.ppf(p, df), rel=4e-15, abs=0), level
+
+
+@pytest.mark.oracle("scipy")
 @pytest.mark.parametrize("df", [1, 3, 30, 1e6])
 def test_the_lower_tail_equals_scipys(df):
     from scipy import stats

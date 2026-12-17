@@ -176,6 +176,58 @@ def test_values_that_are_not_json_are_refused(value):
 
 
 @pytest.mark.core
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (math.nan, "NaN is not a finite number"),
+        (math.inf, "infinity is not a finite number"),
+        (-math.inf, "-infinity is not a finite number"),
+        (
+            2**53,
+            "the integer 9007199254740992 is at or beyond 2^53 in magnitude, where integers "
+            "stop having distinct binary64 values",
+        ),
+        (
+            -(2**53),
+            "the integer -9007199254740992 is at or beyond 2^53 in magnitude, where integers "
+            "stop having distinct binary64 values",
+        ),
+    ],
+)
+def test_a_refused_number_is_named_with_its_sign(value, message):
+    # Mutation testing (Stage 11): the sign of an infinity and each message were unasserted.
+    assert _problems({"x": value}) == [("/x", message)]
+
+
+@pytest.mark.core
+def test_a_key_that_is_not_a_string_does_not_hide_the_problems_after_it():
+    problems = _problems({1: "a", "b": math.nan, "c": [math.inf]})
+
+    assert problems == [
+        ("", "the key 1 is not a string"),
+        ("/b", "NaN is not a finite number"),
+        ("/c/0", "infinity is not a finite number"),
+    ]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("argument", "pointer"),
+    [
+        (type("Model", (), {"spec": [1]})(), ""),
+        ({"name": "m", "spec": [1]}, "/spec"),
+        ([1], ""),
+    ],
+    ids=["an attribute", "a model entry", "the spec itself"],
+)
+def test_identity_refuses_a_spec_that_is_not_an_object_at_its_pointer(argument, pointer):
+    with pytest.raises(ValidationError) as caught:
+        dm.identity(argument)
+
+    assert list(caught.value.problems) == [(pointer, "a spec must be a JSON object, not list")]
+
+
+@pytest.mark.core
 def test_the_error_message_lists_every_pointer():
     with pytest.raises(ValidationError) as info:
         canonical({"a": math.nan, "b": math.inf})

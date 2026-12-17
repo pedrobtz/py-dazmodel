@@ -726,6 +726,10 @@ def test_a_target_chain_section_8_4_has_no_correction_for_is_refused(chain):
 
         assert pointer == "/models/0/spec/target/chain"
         assert "§8.4 assigns no correction" in message and str(dm.Chain(chain)) in message
+        assert (
+            "a target chain is at most one of log, logit and boxcox followed by differences "
+            "(diff, seasonal_diff; logdiff counts as log then diff), or a chain with a growth"
+        ) in message
 
 
 def test_a_log_target_smears_by_a_factor_and_a_boxcox_target_over_residuals():
@@ -951,4 +955,24 @@ def test_canonical_takes_nesting_up_to_the_limit_and_refuses_one_more():
         dm.canonical(_deep_list(MAX_DEPTH + 1))
     assert caught.value.problems == (
         ("/0" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
+    )
+
+
+def _deep_object(depth: int) -> dict:
+    out: dict = {}
+    for _ in range(depth - 1):
+        out = {"a": out}
+    return out
+
+
+def test_canonical_counts_the_depth_of_objects_as_of_arrays():
+    # Mutation testing (Stage 11): only arrays were nested to the limit.
+    assert dm.canonical(_deep_object(MAX_DEPTH)) == b'{"a":' * (MAX_DEPTH - 1) + b"{}" + b"}" * (
+        MAX_DEPTH - 1
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        dm.canonical(_deep_object(MAX_DEPTH + 1))
+    assert caught.value.problems == (
+        ("/a" * MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels, the reader's limit"),
     )
