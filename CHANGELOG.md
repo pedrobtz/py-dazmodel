@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `load` and `ModelSet.from_dict` refuse a file whose
+  `spec.time.frequency` is an array or an object with a
+  `ValidationError` at that pointer; they raised `TypeError` (#29).
 - A documentation site, <https://pedrobtz.github.io/py-dazmodel/>: the
   README as its home page, a Get started page whose output is pasted
   from a real run, and the API reference of every public name, with

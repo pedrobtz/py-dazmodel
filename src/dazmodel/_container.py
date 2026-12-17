@@ -213,7 +213,8 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
     ):
         out += _correction_problems(spec, f"{base}/spec")
     frequency = time.get("frequency") if isinstance(time, Mapping) else None
-    if frequency in _periods.PATTERNS:
+    # A string first: the schema refuses an array or object here, which a lookup cannot hash.
+    if isinstance(frequency, str) and frequency in _periods.PATTERNS:
         for k, term in enumerate(terms):
             if isinstance(term, Mapping) and term.get("type") == "trend":
                 out += _period_problems(
