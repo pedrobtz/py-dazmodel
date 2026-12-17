@@ -489,6 +489,10 @@ def test_a_chain_is_built_from_a_loaded_models_spec_and_goes_back_into_one():
                 "estimate": 0.2,
             },
         ],
+        "uncertainty": {
+            "covariance": {"type": "nonrobust", "matrix": [[0.01, 0.0], [0.0, 0.04]]},
+            "dist": "normal",
+        },
         "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "closed_form"},
     }
     state = {"origin": "2020Q4", "gap": 0.0, "anchor": {"y": [1.0], "x": [1.0] * 5}}

@@ -8,6 +8,7 @@ below, at and just above its value.
 
 import io
 import json
+import math
 import re
 
 import pytest
@@ -15,7 +16,7 @@ from _documents import FILES, example
 
 import dazmodel as dm
 from dazmodel import ModelSet, UnsupportedError, ValidationError
-from dazmodel._limits import MAX_BYTES, MAX_DEPTH, MAX_DRAWS, MAX_MODELS
+from dazmodel._limits import MAX_BYTES, MAX_DEPTH, MAX_DRAWS, MAX_MODELS, SYMMETRY
 
 pytestmark = pytest.mark.core
 
@@ -624,6 +625,175 @@ def test_every_problem_is_reported_at_once():
         "/models/1/name",
         "/set/kind",
     ]
+
+
+# --- the correction a target chain takes (design §8.4) ----------------------------------------
+
+D1, D4 = {"op": "diff", "lag": 1}, {"op": "diff", "lag": 4}
+S4 = {"op": "seasonal_diff", "period": 4}
+LOG, LOGIT, BOXCOX = {"op": "log"}, {"op": "logit"}, {"op": "boxcox", "lmbda": 0.5}
+LD1, LD4 = {"op": "logdiff", "lag": 1}, {"op": "logdiff", "lag": 4}
+G1, G4 = {"op": "growth", "lag": 1}, {"op": "growth", "lag": 4}
+
+# §8.4's table, every row, written out by hand: (target chain, the correction it takes).
+ASSIGNED = [
+    ([], "none"),
+    ([D1], "none"),
+    ([S4, D1], "none"),
+    ([LOG], "smearing"),
+    ([LOG, D1], "closed_form"),
+    ([LD1], "closed_form"),
+    ([LD4, S4], "closed_form"),
+    ([BOXCOX], "smearing"),
+    ([BOXCOX, D1], "quadrature"),
+    ([LOGIT], "quadrature"),
+    ([LOGIT, D1, D4], "quadrature"),
+    ([G1], "simulation"),
+    ([LOG, G4], "simulation"),
+    ([D1, G1], "simulation"),
+]
+UNASSIGNED = [[D1, LOG], [LOG, LOGIT], [LOG, LD1], [LD1, LD1], [S4, LOGIT], [BOXCOX, LOG, D1]]
+CORRECTIONS = ["none", "smearing", "closed_form", "quadrature", "simulation"]
+
+
+def _time(correction: str, chain: list) -> dict:
+    """A `time` block stating `correction`, with the values the schema then requires."""
+    time = {"frequency": "Q", "anchoring": {"rule": "carry"}, "correction": correction}
+    if correction == "smearing":
+        time["smearing"] = {"residuals": [0.01, -0.01]} if BOXCOX in chain else {"factor": 1.01}
+    if correction == "simulation":
+        time.update(draws=100, seed=7)
+    return time
+
+
+def _targeted(chain: list, correction: str, **spec) -> dict:
+    """The design example's time-series model with this target chain and correction."""
+    doc = example("design-example")
+    model = doc["models"][0]
+    model["spec"]["target"]["chain"] = chain
+    model["spec"]["time"] = _time(correction, chain)
+    model["spec"].update(spec)
+    return _refit(doc)
+
+
+def _chain_id(value):
+    return (str(dm.Chain(value)) or "empty") if isinstance(value, list) else str(value)
+
+
+@pytest.mark.parametrize(("chain", "correction"), ASSIGNED, ids=_chain_id)
+def test_a_target_chain_loads_with_the_correction_section_8_4_assigns(chain, correction):
+    assert len(ModelSet.from_dict(_targeted(chain, correction))) == 2
+
+
+@pytest.mark.parametrize(("chain", "correction"), ASSIGNED, ids=_chain_id)
+def test_any_other_correction_is_refused_naming_the_one_the_chain_takes(chain, correction):
+    for other in CORRECTIONS:
+        if other == correction:
+            continue
+        ((pointer, message),) = _problems(_targeted(chain, other))
+
+        assert pointer == "/models/0/spec/time/correction"
+        assert f"is {other!r}" in message and f"assigns {correction!r}" in message
+        assert str(dm.Chain(chain)) in message and "§8.4" in message
+
+
+@pytest.mark.parametrize("chain", UNASSIGNED, ids=_chain_id)
+def test_a_target_chain_section_8_4_has_no_correction_for_is_refused(chain):
+    for correction in CORRECTIONS:
+        ((pointer, message),) = _problems(_targeted(chain, correction))
+
+        assert pointer == "/models/0/spec/target/chain"
+        assert "§8.4 assigns no correction" in message and str(dm.Chain(chain)) in message
+
+
+def test_a_log_target_smears_by_a_factor_and_a_boxcox_target_over_residuals():
+    log_with_residuals = _targeted([LOG], "smearing")
+    log_with_residuals["models"][0]["spec"]["time"]["smearing"] = {"residuals": [0.01]}
+    boxcox_with_factor = _targeted([BOXCOX], "smearing")
+    boxcox_with_factor["models"][0]["spec"]["time"]["smearing"] = {"factor": 1.01}
+
+    ((pointer, message),) = _problems(_refit(log_with_residuals))
+    assert pointer == "/models/0/spec/time/smearing"
+    assert "one stored factor" in message
+    ((pointer, message),) = _problems(_refit(boxcox_with_factor))
+    assert pointer == "/models/0/spec/time/smearing"
+    assert "residuals" in message
+
+
+@pytest.mark.parametrize(
+    ("chain", "correction"),
+    [([LOG, D1], "closed_form"), ([LOGIT], "quadrature"), ([G1], "simulation")],
+)
+@pytest.mark.parametrize("uncertainty", ["null", "absent"])
+def test_a_correction_that_integrates_over_the_error_needs_uncertainty(
+    chain, correction, uncertainty
+):
+    doc = _targeted(chain, correction)
+    spec = doc["models"][0]["spec"]
+    if uncertainty == "null":
+        spec["uncertainty"] = None
+    else:
+        del spec["uncertainty"]
+
+    ((pointer, message),) = _problems(_refit(doc))
+
+    assert pointer == "/models/0/spec/time/correction"
+    assert "spec.uncertainty" in message and "standard error" in message
+
+
+@pytest.mark.parametrize(("chain", "correction"), [([D1], "none"), ([BOXCOX], "smearing")])
+def test_a_linear_or_smeared_target_needs_no_uncertainty(chain, correction):
+    doc = _targeted(chain, correction, uncertainty=None)
+
+    assert len(ModelSet.from_dict(doc)) == 2
+
+
+def _symmetric_case(off_diagonal: float) -> dict:
+    """The design example with variances 4 and 16 for its first two terms (scale 8)."""
+    doc = example("design-example")
+    doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"] = [
+        [4.0, 0.0, 0.0],
+        [off_diagonal, 16.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+    return _refit(doc)
+
+
+def test_the_covariance_matrix_is_symmetric_to_its_tolerance():
+    at = SYMMETRY * math.sqrt(4.0 * 16.0)  # the reader's own expression, so the limit is exact
+
+    for value in (math.nextafter(at, 0.0), at, -at):
+        assert len(ModelSet.from_dict(_symmetric_case(value))) == 2
+    for value in (math.nextafter(at, 1.0), 2 * at, 0.5):
+        ((pointer, message),) = _problems(_symmetric_case(value))
+
+        assert pointer == "/models/0/spec/uncertainty/covariance/matrix/0/1"
+        assert "/matrix/1/0" in message and "not symmetric" in message
+
+
+def test_every_asymmetric_pair_is_reported_once():
+    doc = example("design-example")
+    matrix = doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"]
+    matrix[1][0], matrix[2][1] = 1.0, -1.0
+
+    pointers = _pointers(_refit(doc))
+
+    assert pointers == [
+        "/models/0/spec/uncertainty/covariance/matrix/0/1",
+        "/models/0/spec/uncertainty/covariance/matrix/1/2",
+    ]
+
+
+def test_an_indefinite_but_symmetric_covariance_loads():
+    """Design §5.3 (2026-12-17): positive semi-definiteness is not checked at load."""
+    doc = example("design-example")
+    doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"] = [
+        [1.0, 2.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ]
+
+    assert len(ModelSet.from_dict(_refit(doc))) == 2
 
 
 # --- limits -----------------------------------------------------------------------------------

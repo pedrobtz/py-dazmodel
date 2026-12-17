@@ -11,16 +11,18 @@ together in one `ValidationError`.
 Stages 5 and 6).
 """
 
+import math
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
-from dazmodel import _json, _predict, _schema
+from dazmodel import _corrections, _json, _periods, _predict, _schema
 from dazmodel._errors import UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity
-from dazmodel._limits import MAX_MODELS
+from dazmodel._limits import MAX_MODELS, SYMMETRY
 from dazmodel._prediction import Prediction
+from dazmodel._transforms import Chain
 
 __all__ = ["Model", "ModelSet", "load"]
 
@@ -30,12 +32,6 @@ _VERSION = re.compile(r"dazmodel/([0-9]+)")
 # The parts of an entry that are not annotations (design §5.2).
 _PARTS = ("name", "id", "spec", "state")
 
-# Periods as pandas prints them, by `spec.time.frequency` (design §5.4).
-_PERIODS = {
-    "Y": (re.compile(r"[0-9]{4}"), "2025"),
-    "Q": (re.compile(r"[0-9]{4}Q[1-4]"), "2025Q4"),
-    "M": (re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])"), "2025-03"),
-}
 
 Problem = tuple[str, str]
 
@@ -72,10 +68,78 @@ def _under(pointer: str, problems: Iterable[Problem]) -> bool:
 
 
 def _period_problems(value: Any, frequency: str, pointer: str) -> list[Problem]:
-    pattern, example = _PERIODS[frequency]
-    if isinstance(value, str) and not pattern.fullmatch(value):
+    if isinstance(value, str) and _periods.ordinal(value, frequency) is None:
+        example = _periods.EXAMPLES[frequency]
         return [
             (pointer, f"{value!r} is not a period of frequency {frequency!r}, such as {example}")
+        ]
+    return []
+
+
+def _symmetry_problems(matrix: list, where: str) -> list[Problem]:
+    """Each pair of entries across the diagonal that differ by more than `SYMMETRY` (§5.3).
+
+    The difference is measured against sqrt(|Σii Σjj|), so in correlation units,
+    whatever the scale of each coefficient. Positive semi-definiteness is not
+    checked (§5.3 says why); `predict` refuses a negative variance.
+    """
+    out: list[Problem] = []
+    n = len(matrix)
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = matrix[i][j], matrix[j][i]
+            scale = math.sqrt(abs(matrix[i][i]) * abs(matrix[j][j]))
+            if abs(a - b) > SYMMETRY * scale:
+                out.append(
+                    (
+                        f"{where}/{i}/{j}",
+                        f"is {a!r}, but {where}/{j}/{i} is {b!r}: the covariance matrix is "
+                        f"not symmetric (to {SYMMETRY:g} of sqrt(|Σii Σjj|), §5.3)",
+                    )
+                )
+    return out
+
+
+def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
+    """The stated ``time.correction`` is the one §8.4 assigns to the target chain."""
+    chain = spec["target"].get("chain", [])
+    time = spec["time"]
+    text = str(Chain(chain)) or "(empty)"
+    expected = _corrections.assigned(chain)
+    if expected is None:
+        return [
+            (
+                f"{base}/target/chain",
+                f"§8.4 assigns no correction to the target chain {text!r}: "
+                + _corrections.described(),
+            )
+        ]
+    stated = time["correction"]
+    if stated != expected:
+        return [
+            (
+                f"{base}/time/correction",
+                f"is {stated!r}, but §8.4 assigns {expected!r} to the target chain {text!r}",
+            )
+        ]
+    kind = _corrections.smearing_kind(chain)
+    if kind is not None and kind not in time["smearing"]:
+        reason = (
+            "a log target smears by one stored factor, {'factor': f} (§8.4, §14)"
+            if kind == "factor"
+            else "a boxcox target smears over the stored residuals, {'residuals': [...]}: "
+            "a factor applies to a log only (§8.4)"
+        )
+        return [(f"{base}/time/smearing", reason)]
+    if stated in ("closed_form", "quadrature", "simulation") and not isinstance(
+        spec.get("uncertainty"), Mapping
+    ):
+        return [
+            (
+                f"{base}/time/correction",
+                f"{stated!r} integrates over the model-scale standard error, so "
+                "spec.uncertainty must be an object, not null or absent (§8.4)",
+            )
         ]
     return []
 
@@ -131,10 +195,16 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
                         f"has {_count(len(row), 'entry')}; the spec has {_count(n, 'term')}",
                     )
                 )
+        if not _under(where, found) and not _under(where, out):
+            out += _symmetry_problems(matrix, where)
 
     time = spec.get("time")
+    if isinstance(time, Mapping) and not (
+        _under(f"{base}/spec/time", found) or _under(f"{base}/spec/target", found)
+    ):
+        out += _correction_problems(spec, f"{base}/spec")
     frequency = time.get("frequency") if isinstance(time, Mapping) else None
-    if frequency in _PERIODS:
+    if frequency in _periods.PATTERNS:
         for k, term in enumerate(terms):
             if isinstance(term, Mapping) and term.get("type") == "trend":
                 out += _period_problems(

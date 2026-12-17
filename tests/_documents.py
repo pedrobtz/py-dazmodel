@@ -95,6 +95,7 @@ except ImportError:  # pragma: no cover - only in the core-only environment
 else:
     from hypothesis import strategies as st
 
+    from dazmodel._corrections import assigned, smearing_kind
     from dazmodel._limits import MAX_DRAWS
 
     names = st.text(alphabet="abcxyz_0123", min_size=1, max_size=6)
@@ -164,9 +165,14 @@ else:
         covariance: dict[str, Any] = {"type": kind}
         if kind == "HAC":
             covariance["maxlags"] = draw(st.integers(min_value=0, max_value=12))
-        covariance["matrix"] = draw(
-            st.lists(st.lists(small, min_size=n, max_size=n), min_size=n, max_size=n)
-        )
+        # Symmetric, as the reader requires (design §5.3): the lower triangle, mirrored.
+        lower = draw(st.lists(small, min_size=n * (n + 1) // 2, max_size=n * (n + 1) // 2))
+        values = iter(lower)
+        matrix = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(i + 1):
+                matrix[i][j] = matrix[j][i] = next(values)
+        covariance["matrix"] = matrix
         out: dict[str, Any] = {"covariance": covariance}
         if draw(st.booleans()):
             out["residual_sd"] = draw(st.floats(min_value=0, max_value=1e3))
@@ -179,21 +185,32 @@ else:
         return out
 
     @st.composite
-    def times(draw, frequency: str) -> dict:
+    def target_chains(draw) -> list:
+        """Target chains that §8.4 assigns a correction (design §8.4, 2026-12-17)."""
+        kind = draw(st.sampled_from(["linear", "head", "growth"]))
+        tail = draw(st.lists(operations(("diff", "seasonal_diff")), max_size=2))
+        if kind == "linear":
+            return tail
+        if kind == "head":
+            return [draw(operations(("log", "logit", "boxcox", "logdiff"))), *tail]
+        chain = draw(chains)
+        at = draw(st.integers(min_value=0, max_value=len(chain)))
+        return [*chain[:at], draw(operations(("growth",))), *chain[at:]]
+
+    @st.composite
+    def times(draw, frequency: str, chain: list) -> dict:
         rule = draw(st.sampled_from(["carry", "decay", "none"]))
         anchoring: dict[str, Any] = {"rule": rule}
         if rule == "decay":
             anchoring["decay"] = draw(st.floats(min_value=0, max_value=1))
-        correction = draw(
-            st.sampled_from(["none", "smearing", "closed_form", "quadrature", "simulation"])
-        )
+        correction = assigned(chain)  # the reader refuses any other (design §8.4)
         out: dict[str, Any] = {
             "frequency": frequency,
             "anchoring": anchoring,
             "correction": correction,
         }
         if correction == "smearing":
-            if draw(st.booleans()):
+            if smearing_kind(chain) == "factor":
                 out["smearing"] = {"factor": draw(positive)}
             else:
                 out["smearing"] = {"residuals": draw(st.lists(small, min_size=1, max_size=4))}
@@ -208,7 +225,7 @@ else:
         link = draw(st.sampled_from([None, "identity", "logit", "log"]))
         target: dict[str, Any] = {"series": draw(names)}
         if link in (None, "identity") and draw(st.booleans()):
-            target["chain"] = draw(chains) if frequency else []
+            target["chain"] = draw(target_chains()) if frequency else []
         term_names = draw(st.lists(names, min_size=1, max_size=4, unique=True))
         spec: dict[str, Any] = {
             "kind": "linear",
@@ -223,13 +240,15 @@ else:
                     st.lists(st.floats(min_value=-0.99, max_value=0.99), min_size=1, max_size=3)
                 )
             }
-        choice = draw(st.sampled_from(["absent", "null", "object"]))
+        if frequency:
+            spec["time"] = draw(times(frequency, target.get("chain", [])))
+        # Closed forms, quadrature and simulation integrate over the standard error (§8.4).
+        integrates = frequency and spec["time"]["correction"] not in ("none", "smearing")
+        choice = "object" if integrates else draw(st.sampled_from(["absent", "null", "object"]))
         if choice == "null":
             spec["uncertainty"] = None
         elif choice == "object":
             spec["uncertainty"] = draw(uncertainties(len(term_names)))
-        if frequency:
-            spec["time"] = draw(times(frequency))
         return spec, frequency
 
     @st.composite
