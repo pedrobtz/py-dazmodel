@@ -721,6 +721,40 @@ def test_seasonal_diff_of_period_one_is_accepted_where_dazflow_refuses_it():
     )
 
 
+def _well_conditioned(c, levels, *, relative=1e-6):
+    """False when a growth divides by an intermediate value near zero relative to its series.
+
+    Such a denominator is the cancellation of nearly equal values (a difference
+    before the growth), and the levels cannot be recovered from the quotient in
+    binary64, whatever the inverse does.
+    """
+    a = np.asarray(levels, dtype=float)
+    for o in c:
+        if o["op"] == "growth" and a.shape[-1] > o.consumed:
+            before = a[: a.shape[-1] - o.consumed]
+            if np.abs(before).min() < relative * max(1.0, np.abs(a).max()):
+                return False
+        a = Chain([o]).forward(a)
+    return True
+
+
+@pytest.mark.core
+def test_a_cancelled_growth_denominator_is_ill_conditioned():
+    """The case the full run's hypothesis 6.100 found (after Stage 4): not a transform bug.
+
+    diff(lag=3) turns 99.99999999999999 and 100 into 1.42e-14, growth divides by it
+    (7.0e15), and the round trip gives 3.0 for the level 2.0. The round-trip
+    property therefore leaves such cases out.
+    """
+    c = dm.parse_chain("diff(lag=3), growth(lag=3), seasonal_diff(period=2)")
+    levels = [99.99999999999999, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0]
+    y = c.forward(levels)
+
+    assert not _well_conditioned(c, levels)
+    assert y[-1] > 1e15
+    assert _well_conditioned(c, [9.0, 2.0, 1.0, 100.0, 1.0, 3.0, 1.0, 1.0, 2.0])
+
+
 if hypothesis is not None:
     from hypothesis import assume, given
     from hypothesis import strategies as st
@@ -835,6 +869,9 @@ if hypothesis is not None:
             y = c.forward(levels)
         except InputError:
             assume(False)
+        # Only well-conditioned cases: a growth denominator that cancelled to near zero
+        # cannot be inverted in binary64 (test_a_cancelled_growth_denominator_is_ill_conditioned).
+        assume(_well_conditioned(c, levels))
 
         assert y.shape == (len(levels) - c.consumed,)
         back = c.inverse(y[-horizon:], anchor)
