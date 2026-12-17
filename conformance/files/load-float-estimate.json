@@ -1,0 +1,63 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "m",
+   "id": "sha256:eeaf1c2b5ab64845fa003b630874ce777e4bbf9083d35e2921b1b5957b57ab9c",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 2.0
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": -0.35
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "chain": [
+       {
+        "op": "log"
+       }
+      ],
+      "estimate": 0.6
+     },
+     {
+      "name": "logit_share",
+      "type": "series",
+      "series": "share",
+      "chain": [
+       {
+        "op": "logit"
+       }
+      ],
+      "estimate": 0.25
+     },
+     {
+      "name": "bc_size",
+      "type": "series",
+      "series": "size",
+      "chain": [
+       {
+        "op": "boxcox",
+        "lmbda": 0.5
+       }
+      ],
+      "estimate": -0.12
+     }
+    ],
+    "uncertainty": null
+   }
+  }
+ ]
+}

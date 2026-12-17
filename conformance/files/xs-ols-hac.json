@@ -1,0 +1,108 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "xs-ols-hac",
+   "id": "sha256:60bd192445a6e94c04120b4afb32af1478823a672d971fa1373d47a424da9908",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -2.2
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": -0.35
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "chain": [
+       {
+        "op": "log"
+       }
+      ],
+      "estimate": 0.6
+     },
+     {
+      "name": "logit_share",
+      "type": "series",
+      "series": "share",
+      "chain": [
+       {
+        "op": "logit"
+       }
+      ],
+      "estimate": 0.25
+     },
+     {
+      "name": "bc_size",
+      "type": "series",
+      "series": "size",
+      "chain": [
+       {
+        "op": "boxcox",
+        "lmbda": 0.5
+       }
+      ],
+      "estimate": -0.12
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "HAC",
+      "maxlags": 2,
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02,
+        0.003,
+        0.001
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005,
+        -0.0002,
+        0.0001
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064,
+        -0.0004,
+        -0.0003
+       ],
+       [
+        0.003,
+        -0.0002,
+        -0.0004,
+        0.0016,
+        0.0002
+       ],
+       [
+        0.001,
+        0.0001,
+        -0.0003,
+        0.0002,
+        0.0009
+       ]
+      ]
+     },
+     "residual_sd": 0.6,
+     "df": 37.5,
+     "dist": "normal"
+    }
+   }
+  }
+ ]
+}

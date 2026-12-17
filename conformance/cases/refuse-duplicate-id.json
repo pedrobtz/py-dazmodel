@@ -1,0 +1,18 @@
+{
+ "case": "refuse-duplicate-id",
+ "description": "two models of one spec, so of one id",
+ "file": "files/refuse-duplicate-id.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/1/id"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

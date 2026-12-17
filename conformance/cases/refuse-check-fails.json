@@ -1,0 +1,20 @@
+{
+ "case": "refuse-check-fails",
+ "description": "a check that does not rescore within 1e-10 refuses the file at its mean",
+ "file": "files/refuse-check-fails.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/checks/0/mean/1"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scikit-learn": "1.10.0",
+  "scipy": "1.18.1"
+ }
+}

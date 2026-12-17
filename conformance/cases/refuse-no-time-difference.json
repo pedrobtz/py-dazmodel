@@ -1,0 +1,18 @@
+{
+ "case": "refuse-no-time-difference",
+ "description": "without spec.time a term chain has no difference",
+ "file": "files/refuse-no-time-difference.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/terms/1/chain/0/op"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

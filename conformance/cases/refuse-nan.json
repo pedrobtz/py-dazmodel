@@ -1,0 +1,18 @@
+{
+ "case": "refuse-nan",
+ "description": "NaN is not a JSON number",
+ "file": "files/refuse-nan.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/terms/1/estimate"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

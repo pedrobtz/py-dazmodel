@@ -1,0 +1,74 @@
+{
+ "case": "ts-every-operation-domain",
+ "description": "a path value outside its term chain's domain (logit of 1) is refused at its period",
+ "file": "files/ts-every-operation.json",
+ "predict": {
+  "data": {
+   "only": {
+    "a": [
+     12.5,
+     13.0,
+     12.8
+    ],
+    "b": [
+     0.42,
+     0.38,
+     1.0
+    ],
+    "c": [
+     8.5,
+     8.1,
+     9.0
+    ],
+    "d": [
+     1.7,
+     1.4,
+     1.8
+    ],
+    "e": [
+     22.5,
+     24.0,
+     27.0
+    ],
+    "f": [
+     108.0,
+     109.5,
+     108.5
+    ],
+    "g": [
+     57.0,
+     58.2,
+     59.0
+    ],
+    "h": [
+     3.8,
+     3.75,
+     3.9
+    ],
+    "k": [
+     3.1,
+     2.9,
+     3.3
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:648b6db8cb5f0abf3d694df52f55654691bbb36a7fed69fc028ff7368f6446d7"
+   ]
+  ],
+  "error": "InputError",
+  "series": "b",
+  "period": "2026Q3"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

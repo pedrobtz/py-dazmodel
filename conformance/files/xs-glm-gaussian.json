@@ -1,0 +1,107 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "xs-glm-gaussian",
+   "id": "sha256:dc2a6bc1b4d199464c7d27b0fdf810bb8da8f102c2f61e8c5543523753ec7ebb",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -2.2
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": -0.35
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "chain": [
+       {
+        "op": "log"
+       }
+      ],
+      "estimate": 0.6
+     },
+     {
+      "name": "logit_share",
+      "type": "series",
+      "series": "share",
+      "chain": [
+       {
+        "op": "logit"
+       }
+      ],
+      "estimate": 0.25
+     },
+     {
+      "name": "bc_size",
+      "type": "series",
+      "series": "size",
+      "chain": [
+       {
+        "op": "boxcox",
+        "lmbda": 0.5
+       }
+      ],
+      "estimate": -0.12
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        0.09,
+        -0.004,
+        -0.02,
+        0.003,
+        0.001
+       ],
+       [
+        -0.004,
+        0.0025,
+        0.0005,
+        -0.0002,
+        0.0001
+       ],
+       [
+        -0.02,
+        0.0005,
+        0.0064,
+        -0.0004,
+        -0.0003
+       ],
+       [
+        0.003,
+        -0.0002,
+        -0.0004,
+        0.0016,
+        0.0002
+       ],
+       [
+        0.001,
+        0.0001,
+        -0.0003,
+        0.0002,
+        0.0009
+       ]
+      ]
+     },
+     "df": 35.0,
+     "dist": "normal",
+     "family": "gaussian"
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-integer-2-53-annotation",
+ "description": "an integer of magnitude 2^53 in an annotation",
+ "file": "files/refuse-integer-2-53-annotation.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/x_note/0"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

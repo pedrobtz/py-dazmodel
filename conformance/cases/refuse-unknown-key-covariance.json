@@ -1,0 +1,18 @@
+{
+ "case": "refuse-unknown-key-covariance",
+ "description": "an unknown key in spec/uncertainty/covariance needs a newer dazmodel",
+ "file": "files/refuse-unknown-key-covariance.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/uncertainty/covariance/reversion"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

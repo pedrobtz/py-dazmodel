@@ -1,0 +1,59 @@
+{
+ "case": "xs-sklearn-poisson",
+ "description": "scikit-learn PoissonRegressor: no uncertainty, so no intervals by default",
+ "file": "files/xs-sklearn-poisson.json",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0
+   ],
+   "share": [
+    0.2,
+    0.45,
+    0.7,
+    0.05
+   ],
+   "size": [
+    3.0,
+    10.0,
+    0.5,
+    25.0
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "xs-sklearn-poisson",
+    "sha256:2f96633dcd6f65f241b01ab019b69b96fdb8ff33b474506730d3f192581ffc69"
+   ]
+  ],
+  "prediction": {
+   "mean": [
+    0.4413909702590489,
+    0.8925272300230969,
+    0.5300154882644852,
+    0.22498763504303043
+   ],
+   "levels": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scikit-learn": "1.10.0",
+  "scipy": "1.18.1"
+ }
+}

@@ -1,0 +1,22 @@
+{
+ "case": "xs-check",
+ "description": "a model whose embedded check rescores to scikit-learn's predict_proba loads",
+ "file": "files/xs-check.json",
+ "expect": {
+  "models": [
+   [
+    "checked",
+    "sha256:63a73edd73a1e6ed6c9650014fafe6347cc912041391c60a4320d467f33bb09a"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scikit-learn": "1.10.0",
+  "scipy": "1.18.1"
+ }
+}

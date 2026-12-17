@@ -1,0 +1,18 @@
+{
+ "case": "refuse-depth",
+ "description": "nesting 65 deep, refused at the first container too deep",
+ "file": "files/refuse-depth.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/fit/params/deep/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

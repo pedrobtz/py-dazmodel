@@ -1,0 +1,20 @@
+{
+ "case": "load-integer-below-2-53",
+ "description": "an integer just below 2^53 loads",
+ "file": "files/load-integer-below-2-53.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

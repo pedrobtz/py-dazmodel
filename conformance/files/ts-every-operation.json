@@ -1,0 +1,195 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "m",
+   "id": "sha256:648b6db8cb5f0abf3d694df52f55654691bbb36a7fed69fc028ff7368f6446d7",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.4
+     },
+     {
+      "name": "t_a",
+      "type": "series",
+      "series": "a",
+      "chain": [
+       {
+        "op": "log"
+       }
+      ],
+      "lag": 1,
+      "estimate": -0.3
+     },
+     {
+      "name": "t_b",
+      "type": "series",
+      "series": "b",
+      "chain": [
+       {
+        "op": "logit"
+       }
+      ],
+      "estimate": 0.8
+     },
+     {
+      "name": "t_c",
+      "type": "series",
+      "series": "c",
+      "chain": [
+       {
+        "op": "boxcox",
+        "lmbda": 0.5
+       }
+      ],
+      "estimate": 0.05
+     },
+     {
+      "name": "t_d",
+      "type": "series",
+      "series": "d",
+      "chain": [
+       {
+        "op": "diff",
+        "lag": 1
+       }
+      ],
+      "lag": 2,
+      "estimate": 0.6
+     },
+     {
+      "name": "t_e",
+      "type": "series",
+      "series": "e",
+      "chain": [
+       {
+        "op": "seasonal_diff",
+        "period": 4
+       }
+      ],
+      "estimate": 0.02
+     },
+     {
+      "name": "t_f",
+      "type": "series",
+      "series": "f",
+      "chain": [
+       {
+        "op": "logdiff",
+        "lag": 1
+       }
+      ],
+      "estimate": 1.5
+     },
+     {
+      "name": "t_g",
+      "type": "series",
+      "series": "g",
+      "chain": [
+       {
+        "op": "growth",
+        "lag": 4
+       }
+      ],
+      "lag": 1,
+      "estimate": -2.0
+     },
+     {
+      "name": "t_h",
+      "type": "series",
+      "series": "h",
+      "chain": [
+       {
+        "op": "log"
+       },
+       {
+        "op": "diff",
+        "lag": 1
+       }
+      ],
+      "lag": 1,
+      "estimate": 0.7
+     },
+     {
+      "name": "t_k",
+      "type": "series",
+      "series": "k",
+      "chain": [
+       {
+        "op": "boxcox",
+        "lmbda": -0.5
+       },
+       {
+        "op": "diff",
+        "lag": 2
+       }
+      ],
+      "estimate": -0.25
+     },
+     {
+      "name": "trend",
+      "type": "trend",
+      "start": "2023Q3",
+      "estimate": -0.01
+     }
+    ],
+    "uncertainty": null,
+    "time": {
+     "frequency": "Q",
+     "anchoring": {
+      "rule": "decay",
+      "decay": 0.5
+     },
+     "correction": "none"
+    }
+   },
+   "state": {
+    "origin": "2025Q4",
+    "gap": 0.01,
+    "anchor": {
+     "y": [
+      1.0
+     ],
+     "a": [
+      12.1
+     ],
+     "d": [
+      1.3,
+      1.6,
+      1.5
+     ],
+     "e": [
+      21.5,
+      23.0,
+      26.5,
+      22.0
+     ],
+     "f": [
+      107.0
+     ],
+     "g": [
+      53.0,
+      54.0,
+      55.5,
+      55.0,
+      56.5
+     ],
+     "h": [
+      3.5,
+      3.7
+     ],
+     "k": [
+      2.8,
+      3.0
+     ]
+    }
+   }
+  }
+ ]
+}

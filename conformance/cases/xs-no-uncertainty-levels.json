@@ -1,0 +1,54 @@
+{
+ "case": "xs-no-uncertainty-levels",
+ "description": "levels asked of a model without uncertainty are refused",
+ "file": "files/xs-sklearn-linear.json",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0
+   ],
+   "share": [
+    0.2,
+    0.45,
+    0.7,
+    0.05
+   ],
+   "size": [
+    3.0,
+    10.0,
+    0.5,
+    25.0
+   ]
+  },
+  "levels": [
+   0.9
+  ]
+ },
+ "expect": {
+  "models": [
+   [
+    "xs-sklearn-linear",
+    "sha256:19bd20d07a04467fe28ac6d785ef4afc9ff6b6300e2465ea09e8da9c18304883"
+   ]
+  ],
+  "error": "InputError",
+  "series": null,
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

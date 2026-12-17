@@ -1,0 +1,18 @@
+{
+ "case": "refuse-link-with-target-chain",
+ "description": "a logit link with a target chain",
+ "file": "files/refuse-link-with-target-chain.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/target/chain"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

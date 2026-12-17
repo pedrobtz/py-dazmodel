@@ -1,0 +1,39 @@
+{
+ "case": "ts-not-finite",
+ "description": "a missing value (null, read as NaN) in a path is refused at its period",
+ "file": "files/ts-diff.json",
+ "predict": {
+  "data": {
+   "base": {
+    "unemployment": [
+     4.2,
+     null,
+     4.5
+    ],
+    "hpi": [
+     186.0,
+     187.0,
+     188.0
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ]
+  ],
+  "error": "InputError",
+  "series": "unemployment",
+  "period": "2026Q2"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-asymmetric-covariance",
+ "description": "a covariance matrix that is not symmetric",
+ "file": "files/refuse-asymmetric-covariance.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/uncertainty/covariance/matrix/0/1"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

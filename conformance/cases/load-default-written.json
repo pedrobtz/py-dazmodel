@@ -1,0 +1,24 @@
+{
+ "case": "load-default-written",
+ "description": "a default written (\"lag\": 0) and left out: two ids",
+ "file": "files/load-default-written.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ],
+   [
+    "lag0",
+    "sha256:80c522d673c314e2931c5048f5055b08f031b99c2ac393a2aba444b7aa821c08"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

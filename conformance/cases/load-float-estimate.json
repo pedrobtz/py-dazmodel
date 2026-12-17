@@ -1,0 +1,20 @@
+{
+ "case": "load-float-estimate",
+ "description": "an estimate written 2 or 2.0: one id, the binary64 of 2",
+ "file": "files/load-float-estimate.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:eeaf1c2b5ab64845fa003b630874ce777e4bbf9083d35e2921b1b5957b57ab9c"
+   ]
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}
