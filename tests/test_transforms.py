@@ -681,9 +681,28 @@ def _theirs_inverse(c, y, anchor):
         return np.asarray(y, dtype=float)
     pd, transforms = _dazflow()
     history = _series(pd, anchor)
-    return transforms.inverse(
-        _series(pd, y, start=len(anchor)), [str(o) for o in c], history
-    ).to_numpy()
+    with np.errstate(over="ignore"):  # dazflow passes an overflow on, with NumPy's warning
+        return transforms.inverse(
+            _series(pd, y, start=len(anchor)), [str(o) for o in c], history
+        ).to_numpy()
+
+
+@pytest.mark.oracle("dazflow", "pandas")
+def test_an_inverse_dazflow_lets_overflow_is_refused():
+    """The case the full profile's hypothesis 6.100 found on the lowest dependencies (Stage 5).
+
+    log(0.9375) is negative, so growth turns the anchor into -25.96 and its inverse
+    multiplies the level by -24.96 each period: exp of 1003.6 overflows. `dazflow` passes
+    the inf on with NumPy's overflow warning; `dazmodel` refuses it (design §6).
+    """
+    c = dm.parse_chain("log, growth(lag=1), diff(lag=1)")
+
+    theirs = _theirs_inverse(c, [0.0, 0.0], [0.9375, 5.0])
+
+    assert np.isinf(theirs[-1])
+    with pytest.raises(InputError, match="not finite") as info:
+        c.inverse([0.0, 0.0], [0.9375, 5.0], series="s", periods=QUARTERS[:4])
+    assert info.value.period == QUARTERS[3]
 
 
 @pytest.mark.oracle("dazflow", "pandas")
@@ -858,7 +877,7 @@ if hypothesis is not None:
                 c.inverse(y, anchor, series="s", periods=periods)
             assert info.value.period == err.period
             return
-        assume(np.isfinite(theirs).all())
+        assume(np.isfinite(theirs).all())  # an overflow: test_an_inverse_dazflow_lets_overflow_...
 
         ours = c.inverse(y, anchor)
         np.testing.assert_allclose(ours, theirs, rtol=1e-12, atol=1e-12)

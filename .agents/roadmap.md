@@ -422,6 +422,12 @@ property failing on an ill-conditioned `growth` chain whose denominator
 cancels (hypothesis 6.100 on the lowest dependencies); the property now
 assumes well-conditioned chains and the falsifying example is a test of
 its own (`tests/test_transforms.py`), the 1e-8 tolerance unchanged.
+The full profile on the lowest dependencies, run before the pull
+request, found the Stage 3 inverse property failing where `dazflow`'s
+inverse overflows: it passes the inf on with NumPy's warning, which the
+suite's `filterwarnings = error` raised. The oracle now runs under
+`np.errstate(over="ignore")`, and the example is a test of its own,
+which checks that `dazmodel` refuses it (design §6).
 
 ## Stage 6 — ModelSet, checks and selection
 
