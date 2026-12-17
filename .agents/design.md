@@ -325,10 +325,13 @@ value is not refused.
 
 | Field | Content | In the set id |
 | --- | --- | --- |
-| `kind` | `search`, `challenge` or `collection` | Yes |
+| `kind` | `search`, `challenge`, `collection` or `segmented` | Yes |
 | `entries` | Per model id: `rank`, `tie_group`, `changes` (§5.7) | Yes |
 | `search` | Producer-owned and open: candidates, constraints, engine, counts, null check, inclusion shares | Yes |
 | `incumbent` | §5.7 | Yes |
+| `by` | `segmented` only: the key columns (Stage 14, below) | Yes |
+| `routes` | `segmented` only: each key and the id of the model that scores its rows | Yes, in any order |
+| `fallback` | `segmented` only: `null`, or the id of the model that scores rows no route takes | Yes |
 | `selected` | `null`, or the chosen id with `reviewer`, `date`, `reason` | No |
 | `full_results` | Relative path of the full ranked list | No |
 
@@ -371,6 +374,70 @@ Settled 2026-12-17 (Stage 6):
   "reason"}`, `reviewer` and `reason` left out when not given and `date`
   today's ISO date when not given, and keeps every other key of `set`; a
   set without a `set` block gets `{"kind": "collection"}`.
+
+Settled 2026-12-17 (Stage 14), segmented sets (D17). The owner decided
+that they are in 0.1.0 and that a row whose key has no route is refused
+unless the file names a fallback model; the rest is settled here, each
+choice the reversible one where there was a doubt.
+
+- **The block.** `{"kind": "segmented", "by": [<column>, ...], "routes":
+  [{"key": {<column>: <value>, ...}, "id": <model id>}, ...], "fallback":
+  null}`. `by` names one or more distinct key columns (non-empty
+  strings), in the order a tuple key lists them (§9). Each route takes
+  one key, an object with exactly the `by` columns, to the id of a model
+  of the file. `fallback` is `null` (or absent) or the id of the model
+  that scores the rows no route takes. `by` and `routes` (at least one)
+  are required. A route's other keys are annotations, ignored and kept,
+  as a set's are: how rows are routed changes only with the `kind`
+  (§7.2). Reason: the rule is data in the file, so any reader routes as
+  the producer did; models are named by id, as `entries` and `selected`
+  name them.
+- **Key values** are non-empty strings or integers (below 2^53, as
+  everywhere, §7.3), and one key column's values are all strings or all
+  integers. A row matches a route when its values equal the key's as
+  JSON values: a string only the same string, case and spaces included;
+  an integer the same number, so the integral float 3.0 (a pandas
+  integer column with a missing value holds floats) matches 3, and 3.5
+  matches nothing; a boolean matches nothing (`true` is not 1), nor does
+  any other value. A value that is None, NaN or pandas' NA or NaT is
+  missing and, as the owner decided, matches no route. Reason: JSON
+  equality is what the id hashes (§7.1) and any language implements; one
+  type per column lets a CSV cell be read without guessing (§9); floats,
+  booleans and an empty string as keys can come later without refusing a
+  file that loads now.
+- **What loading refuses**, by every way in, each problem at its pointer.
+  The schema states: `by` and `routes` required, `by`'s columns unique,
+  key values non-empty strings or integers; in a segmented set no
+  `entries`, `search` or `incumbent` (a search's or a review's context,
+  After 0.1.0), and `selected` only `null`, since each row's key chooses
+  its model; outside a segmented set no `by`, `routes` or `fallback`,
+  which a reader would otherwise pass over to score the default model.
+  The reader checks the rest (§7.3): a route's or the fallback's id that
+  is no model of the file (`/set/routes/<k>/id`, `/set/fallback`); a key
+  without a `by` column, or with one `by` does not name
+  (`/set/routes/<k>/key/<column>`); a second route of one key
+  (`/set/routes/<k>/key`, naming the first); a key column with strings
+  in one route and integers in another (`/set/routes/<k>/key/<column>`);
+  and a model no route reaches and that is not the fallback
+  (`/models/<i>`), as such a model scores no row, which is more often a
+  forgotten route than an intent.
+- **No time layer.** A segmented set holding a model with `spec.time` is
+  refused with `UnsupportedError` ("needs a newer dazmodel"), by every way
+  in, once the file has no other problem: routing a frame's rows has no
+  meaning for scenarios of periods, and how scenarios would be routed is
+  not designed. A later version can allow it without refusing any file
+  that loads now.
+- **The set id** also hashes `by` as written, the routes, and the
+  fallback when it is an id. The routes are hashed as their `key` and
+  `id` alone, sorted by the bytes of their canonical form (§7.1), so
+  neither the routes' order in the file nor a route's annotation changes
+  the id, and `null` and an absent fallback give one id. Reason: the
+  routing decides every prediction, so the id an extracted model cites
+  names it; the order of the routes decides nothing.
+- **Members are models.** Lookup, extraction (`m.save` writes
+  `provenance.set`, the id unchanged) and the rescoring of each model's
+  `checks` on its own input (§8.6) are as in any set; the set has no
+  checks of its own in 0.1, and the conformance cases cover the routing.
 
 ### 5.7 Challenger sets
 
@@ -549,6 +616,14 @@ newer dazmodel"). A newer key or value inside `spec` or `state` of a
 pointer, with the message "this model needs a newer dazmodel" for an
 unknown key, so that it is listed with every other problem.
 
+Settled 2026-12-17 (Stage 14): a `set.kind` the reader does not know is
+refused at `/set/kind`, its message ending "a set kind this dazmodel does
+not know needs a newer dazmodel" (the schema's `$comment`), so no reader
+scores models combined by a rule it does not know; a reader from before
+Stage 14 refuses `segmented` there. A change to how rows are routed is
+therefore a new `kind`, never a new key of `set` or of a route, which an
+older reader would ignore and score past.
+
 ### 7.3 Strict parsing
 
 `load` refuses duplicate keys (Python's `json` keeps the last, so two
@@ -581,7 +656,10 @@ spec and the id pass the schema); model names are unique, and term names
 within a spec; the covariance matrix has one row and column per term;
 periods are of the model's frequency (§5.4); `set.entries` and
 `set.selected` name models of the file (§5.6); each model id appears
-once (§5.2); and, last, each check rescores (§8.6). `dazmodel`'s validator is
+once (§5.2); a segmented set's routes and fallback name models of the
+file, its keys have exactly the `by` columns, one route per key and one
+type per column, and every model is routed to (§5.6); and, last, each
+check rescores (§8.6). `dazmodel`'s validator is
 its own interpreter of the subset of JSON Schema 2020-12 the schema uses;
 `jsonschema` is only its test oracle.
 
@@ -890,6 +968,50 @@ Settled 2026-12-17 (Stage 6):
 - The examples of §11 and `tests/files/` store the exact means (`churn`'s
   0.1783 became 0.1782864981307029), as a producer would write them.
 
+### 8.7 Segmented sets
+
+Settled 2026-12-17 (Stage 14), `ModelSet.predict(data, *, levels=None,
+history=None, what="mean")` on a segmented set (§5.6, D17):
+
+- **Inputs.** `data` is a frame or a mapping of columns, one row per
+  observation, as for a model without a time layer (§8.1). The `by`
+  columns are read as they are, not as numbers, and give the rows; a
+  missing key column, or key columns of different lengths, is an
+  `InputError` naming it. A key column may also be a model's input.
+- **Routing.** A row's key is its values in the `by` columns, matched as
+  §5.6 says; the route of that key gives its model, and a row no route
+  takes goes to the fallback. Each route's rows, in `data`'s order, are
+  scored by one call of that model's `predict` on those rows alone (a
+  frame's rows by position, a mapping's columns at those positions), all
+  the rows no route takes by one call of the fallback's, and the results
+  are put back in `data`'s order; a model on two routes is called once
+  for each. A model that gets no row is not called and reads no column.
+  Reason: the prediction is then, number for number, each segment's rows
+  scored by its own model, which is also the test oracle (bit for bit
+  only for the same calls: a product's last bit may depend on how many
+  rows it takes at once); every rule of §8 holds row by row.
+- **Rows without a route.** Without a fallback, any row whose key has no
+  route (a missing value included) is an `InputError` before any model
+  scores, naming up to five unmatched keys with their row counts and
+  first positions (`segment = 'corporate' (2 rows, first at position
+  4)`, `segment missing (1 row, at position 7)`); its `series` is the key
+  column when `by` has one, else None. With a fallback, the fallback
+  model scores them and the prediction's last note names the same keys.
+- **Levels** are the set's: None gives 0.8 and 0.95 when every model has
+  `uncertainty`, and no intervals when one has none; `levels` asked of a
+  set with a model without uncertainty is an `InputError` naming it.
+  Reason: one `Prediction` has one set of levels, and a default that
+  followed the rows a call happens to route would change the result's
+  shape with the data. `what` is as for one model, row by row; `history`
+  is an `InputError`, as for a model without a time layer; a model with
+  AR errors is an `UnsupportedError` whatever rows come.
+- **Errors and notes** of a model are prefixed with the model and its
+  route, `model 'sme' (segment = 'sme'): `, or `model 'pooled'
+  (fallback): `, and name positions in `data`, not in the route's rows.
+  The notes follow the routes' order, then the fallback's.
+- The prediction's `origin`, `scenario` and `period` are None; a frame's
+  index is kept, so `frame()` is indexed like `data`.
+
 ## 9. API
 
 ```python
@@ -1102,6 +1224,48 @@ CSV is long, with a `scenario` column for time-series models.
     anchor is the history.
   - **No pandas.** The command line uses the `csv` module and
     `ModelSet.table()`, so it works with NumPy alone.
+
+- Settled 2026-12-17 (Stage 14), segmented sets (§5.6, §8.7, D17):
+
+  ```python
+  seg = dm.segmented({"retail": m_retail, "sme": m_sme}, by="segment",
+                     fallback=m_pooled)
+  seg = dm.segmented({("north", 1): m1, ("south", 1): m2}, by=["region", "band"])
+  seg.save("pd.json"); p = dm.load("pd.json").predict(df)  # one Prediction, df's rows
+  ```
+
+  - **`segmented(models, *, by, fallback=None) -> ModelSet`.** `models`
+    maps each key to its `Model`. With one column (`by="segment"` or
+    `["segment"]`) a key is a value or a 1-tuple; with several, a tuple
+    of values in `by`'s order. A model may serve several keys and is in
+    the file once; the file holds the models in the order they first
+    appear, then the fallback if it is new. The set goes through the
+    `ModelSet` constructor, so it and `load` refuse alike; a key tuple
+    of the wrong length is a problem at `/set/routes/<k>/key`. A
+    `models` that is not a mapping, a value or a `fallback` that is not
+    a `Model`, and a `by` that is neither a string nor a sequence of
+    them are `TypeError`s.
+  - **On a segmented set,** `ms.predict` routes (§8.7). `ms.default`
+    raises `AmbiguousModelError`, even with one model, since no one model
+    scores every row and its `predict` would score past the routes (D15
+    holds for the other kinds). `select` is refused at `/set/selected`
+    and `add` at the new model's `/models/<n>`, which no route reaches:
+    a set with other routes is built again with `segmented`. Lookup,
+    `in`, `names`, `table()` (one row per model, as before; the routes
+    are `ms.set["routes"]`), `save`, `to_dict`, `from_dict`, equality and
+    pickling are as for any set.
+  - **The command line.** `dazmodel predict FILE CSV` on a segmented
+    file routes the CSV's rows, with no `--model`; `--model NAME` scores
+    every row with that model, as `ms[NAME].predict` does. A key
+    column's cells are read as the routes' values are written: as text
+    where they are strings, as numbers where they are integers (a cell
+    that is no number is kept as text, and matches nothing); an empty
+    cell is missing, as pandas reads it. In a column a model reads, an
+    empty cell is a missing value, refused by the model that scores its
+    row (position k is line k + 2), and other text is refused naming its
+    line, as for one model. `show` says `segmented by <columns>` in its
+    heading and prints the routes after the table, one `key -> model`
+    line each, then `otherwise -> <model>` or `otherwise: refused`.
 
 ## 10. Producers
 
@@ -1456,6 +1620,14 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   structure are exact. Numbers agree to a relative 1e-13, for the
   oracles' last bits. The recorded oracle versions are the only thing
   allowed to change.
+- **Segmented sets** (Stage 14). A case without a `model` on a segmented
+  file is the set's routed prediction. Its expected values are each
+  segment's rows scored by that segment's oracle (statsmodels'
+  `get_prediction`, scikit-learn's `predict`) and put back in the rows'
+  order, so the routing is checked against the generator's own
+  grouping, not dazmodel's. A case's `data` may hold a column of strings,
+  a key column, where `null` is a missing value; a column of numbers is
+  read as floats, so integer keys are matched by integral floats there.
 
 Settled 2026-12-17 (Stage 11), the checks on the tests themselves:
 
@@ -1621,6 +1793,16 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   else `AmbiguousModelError`.
 - **D16, 0.1 scope:** the container, links and both adapters come in
   0.1, before challenger sets and AR errors.
+- **D17, segmented models** (2026-12-17; the owner's request, refining
+  D7): a `segmented` set routes each row of one frame to a model by the
+  exact values of one or more key columns, and `ms.predict(frame)` is one
+  `Prediction` in the frame's row order (§5.6, §8.7, §9). In 0.1.0, by
+  the owner's decision; a row whose key has no route, or is missing, is
+  an `InputError` naming the values unless the file names a fallback
+  model, which scores them with a note, also the owner's. Exact JSON
+  matching and a rule that is data in the file keep the routing
+  reproducible in any language; time-series members, other key types and
+  models no route reaches are refused for now, each reversible.
 
 ## 16. Roadmap
 
