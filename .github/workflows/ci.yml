@@ -310,7 +310,14 @@ jobs:
         run: |
           dazmodel="$RUNNER_TEMP/wheel-env/bin/dazmodel"
           examples="$GITHUB_WORKSPACE/examples"
-          "$dazmodel" --version
+          # The version the wheel reports is the one pyproject.toml gives (Stage 13).
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('$GITHUB_WORKSPACE/pyproject.toml', 'rb'))['project']['version'])")
+          printed=$("$dazmodel" --version)
+          echo "$printed"
+          if [ "$printed" != "dazmodel $version" ]; then
+            echo "::error::dazmodel --version printed '$printed', not 'dazmodel $version'"
+            exit 1
+          fi
           "$dazmodel" validate "$examples/models.json"
           "$dazmodel" show "$examples/models.json"
           "$dazmodel" predict "$examples/models.json" "$examples/scenarios.csv" --model default_rate
