@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The `dazmodel` command: `dazmodel show FILE` prints the models, their
+  ids and their equations; `dazmodel validate FILE` checks a file;
+  `dazmodel predict FILE CSV [--model NAME]` scores a CSV. The CSV is
+  long, with a `scenario` column and an optional `period` column for a
+  time-series model. The output is the CSV that `Prediction.frame()`
+  writes. A refusal writes `dazmodel: error: <message>` on stderr and
+  exits with 1. The command needs only NumPy; it also runs as
+  `python -m dazmodel`, and has `--version`.
+- `Model.coefficients` maps each term's name to its estimate.
+  `Model.equation(*, latex=False)` writes the equation as text or LaTeX:
+  `diff(logit(default_rate), lag=1)[t] = 0.0021 + 0.231*diff(unemployment, lag=1)[t] - ...`.
+- The conformance cases, in `conformance/` in the repository and the
+  sdist: 112 files, inputs and expected outputs that another reader of
+  the format reproduces. They cover every operation, lag, link,
+  anchoring rule, correction and refusal of the format, to a relative
+  1e-12. `tools/make_conformance.py` writes them from statsmodels,
+  scikit-learn, `dazflow` and scipy, never from `dazmodel`.
+  `python -m dazmodel.conformance [DIRECTORY]` runs them.
+- `examples/models.json`: the design's two models, written by
+  `from_statsmodels` and `from_sklearn` from synthetic data, with the
+  scenarios and customers they score.
+
 - `dm.from_sklearn(est, *, name=None, target=None, features=None,
   data=None)` exports scikit-learn's LinearRegression, Ridge, RidgeCV,
   Lasso, LassoCV, ElasticNet, ElasticNetCV, binary LogisticRegression

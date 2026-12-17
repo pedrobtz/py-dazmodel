@@ -12,7 +12,8 @@ A fitted model usually crosses from the people who fit it to the people
 who use it as a table of coefficients typed back in by hand, or as a
 pickle. `dazmodel` writes linear models, from statsmodels or
 scikit-learn, as one JSON file that scores itself. This page opens a
-file of two models and scores the time-series one under two scenarios.
+file of two models, `examples/models.json` in the repository, and scores
+the time-series one under two scenarios.
 
 ```python
 import pandas as pd
@@ -39,7 +40,7 @@ selected model, it predicts directly.
 ms = dm.load("models.json")
 ms.names                        # ('default_rate', 'churn')
 fc = ms["default_rate"].predict(scenarios)
-fc.frame()                      # scenario, period, mean, lower, upper
+fc.frame()                      # scenario, period, mean, lower_0.8, upper_0.8, ...
 
 ms = ms.select("default_rate", reviewer="pb", reason="signs as expected")
 fc = ms.predict(scenarios)      # the selected model
@@ -93,12 +94,28 @@ m.save("default_rate.json")     # extracted: same id, and names the set it came 
 
 ## Where next
 
-The command line does the same without Python:
+The command line does the same without writing Python, and without
+pandas:
 
 ```sh
-dazmodel show models.json
+dazmodel show models.json       # the models, their ids and equations
+dazmodel validate models.json
 dazmodel predict models.json scenarios.csv --model default_rate
 ```
+
+The CSV is long: one row per scenario and period, the drivers in
+levels.
+
+```
+scenario,period,unemployment,hpi
+baseline,2026Q1,4.2,186.4
+baseline,2026Q2,4.3,187.1
+adverse,2026Q1,4.8,183.0
+adverse,2026Q2,5.6,179.2
+```
+
+`predict` writes the CSV that `fc.frame()` would, and a file it
+refuses exits with 1 and the reason.
 
 The design document specifies the file field by field, the scoring
 rules and the conformance cases another implementation must reproduce.

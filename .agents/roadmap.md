@@ -59,7 +59,7 @@ checks something the stage introduces and later stages build on.
 | 6 | [ModelSet, checks and selection](#stage-6--modelset-checks-and-selection) | quick | [#8](https://github.com/pedrobtz/py-dazmodel/issues/8) | [#24](https://github.com/pedrobtz/py-dazmodel/pull/24) | 2026-12-17 |
 | 7 | [statsmodels adapter](#stage-7--statsmodels-adapter) | quick | [#9](https://github.com/pedrobtz/py-dazmodel/issues/9) | [#25](https://github.com/pedrobtz/py-dazmodel/pull/25) | 2026-12-17 |
 | 8 | [scikit-learn adapter](#stage-8--scikit-learn-adapter) | quick | [#10](https://github.com/pedrobtz/py-dazmodel/issues/10) | [#26](https://github.com/pedrobtz/py-dazmodel/pull/26) | 2026-12-17 |
-| 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | | |
+| 9 | [Conformance cases and command line](#stage-9--conformance-cases-and-command-line) | full | [#11](https://github.com/pedrobtz/py-dazmodel/issues/11) | [#27](https://github.com/pedrobtz/py-dazmodel/pull/27) | 2026-12-17 |
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | | |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | | |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | | |
@@ -618,6 +618,9 @@ and a command line that does what the library does.
 - `examples/models.json`, the two models of design §11, written by the
   adapters; the full profile's package job runs `validate` and `predict`
   on it from the installed wheel.
+- Added 2026-12-17 (coordinator, on #11): `Model.coefficients` (name to
+  estimate) and `Model.equation()` (text and LaTeX) from design §9, and
+  a check that every other name §9 lists exists.
 
 **Tests.**
 
@@ -626,6 +629,10 @@ and a command line that does what the library does.
   in `tests/test_conformance.py`.
 - `dazmodel predict` output equals `ms.predict(...).frame()` written as
   CSV, and each refusal exits 1 with its message: in `tests/test_cli.py`.
+- Added 2026-12-17 (coordinator, on #11): `coefficients` equals the
+  fit's `params`, and the text equation, evaluated with
+  `dazflow.transforms`, equals `predict(what="link")`: statsmodels and
+  `dazflow` oracles, in `tests/test_equation.py`.
 
 **Exit criteria.**
 
@@ -635,6 +642,30 @@ and a command line that does what the library does.
 
 **Design.** [§12](design.md#12-testing-and-conformance),
 [§12.1](design.md#121-oracles), [§9](design.md#9-api).
+
+**Recorded at implementation (2026-12-17).** The choices the stage
+needed are settled in design §9 and §12.
+
+- Of the names §9 lists, only `coefficients` and `equation()` were
+  missing; both are added.
+- The command line works without pandas: it reads CSV with the `csv`
+  module and prints `table()`. Usage errors exit with 2, as argparse
+  does. The CSV may have a `period` column, which is checked. There are
+  no `--levels` or `--history` options, because §9 does not name them.
+- The corpus is `conformance/`, in the sdist and not in the wheel. The
+  runner, `dazmodel.conformance`, reads `./conformance` by default.
+- "To 1e-12" reads as a relative 1e-12 with an absolute 1e-14 floor, for
+  bounds near 0 found by cancellation.
+- "Regenerating changes nothing" reads as: the same files and cases,
+  numbers to a relative 1e-13, the recorded oracle versions aside.
+  Model files hold hand-written numbers, so they are byte-identical.
+- A `growth` case's tolerance is five standard errors of the difference
+  of two estimates. The generator replicates the paths with NumPy, and
+  at the file's seed they match `dazflow`'s.
+- `examples/` holds `models.json`, written by `tools/make_examples.py`
+  from synthetic data through both adapters, with `scenarios.csv` and
+  `customers.csv`. The package job runs `validate`, `show` and `predict`
+  on them, and the runner on the corpus, from the installed wheel.
 
 ## Stage 10 — Documentation site
 
