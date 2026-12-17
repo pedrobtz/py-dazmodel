@@ -1447,6 +1447,27 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   oracles' last bits. The recorded oracle versions are the only thing
   allowed to change.
 
+Settled 2026-12-17 (Stage 11), the checks on the tests themselves:
+
+- **Fuzzing is hypothesis, in pytest.** `tests/test_fuzz.py` holds the
+  reader to two oracles: Python's `json` on the same text, with §7.3's
+  rules applied to what it returns, and `jsonschema` on mutated generated
+  files, which `load` must refuse whenever `jsonschema` does, with a
+  `DazmodelError` and nothing else. The full profile runs every
+  hypothesis test at 1,000 examples (`HYPOTHESIS_PROFILE=full`), and its
+  `fuzz-reach` job keeps the branch coverage the reader's hypothesis
+  tests reach in `_json.py` and `_schema.py` at or above the floor
+  reached here, so a strategy that stops producing an input is seen.
+- **Mutation testing is mutmut**, on the four modules whose numbers or
+  bytes other implementations reproduce: the canonical form
+  (`_ids.py`), the transformations, the corrections and the t quantile.
+  It runs their oracle tests in file order under a derandomised
+  hypothesis profile (`mutation`), weekly and on demand, and gates
+  nothing: a survivor is a question about a test, which a red pull
+  request would not answer. The first run's survivors were read; those
+  that marked a missing oracle got a test, and the equivalent ones are
+  listed with their reasons in `.agents/assurance.md`.
+
 ### 12.1 Oracles
 
 Settled 2026-12-16 with the roadmap. Every oracle is a dev-group
