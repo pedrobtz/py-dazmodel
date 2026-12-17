@@ -2,23 +2,70 @@
 title: Get started
 ---
 
-<!--
-Not run: written from .agents/design.md before the API exists.
-Replace the code with real runs, and paste their output, once the
-functions are in.
--->
-
 A fitted model usually crosses from the people who fit it to the people
 who use it as a table of coefficients typed back in by hand, or as a
 pickle. `dazmodel` writes linear models, from statsmodels or
 scikit-learn, as one JSON file that scores itself. This page opens a
-file of two models, `examples/models.json` in the repository, and scores
-the time-series one under two scenarios.
+file of two models,
+[`examples/models.json`](https://github.com/pedrobtz/py-dazmodel/blob/main/examples/models.json)
+in the repository, and scores the time-series one under two scenarios.
+Every output below is pasted from a real run.
+
+```sh
+pip install "dazmodel[pandas] @ git+https://github.com/pedrobtz/py-dazmodel"
+```
+
+## One file, any model
+
+`load` is the whole interface: it checks the file (its schema, every
+model's id and the stored predictions each must reproduce) and returns
+one object that gives any model by name, position or id.
 
 ```python
 import pandas as pd
 import dazmodel as dm
 
+ms = dm.load("models.json")
+ms.names
+```
+
+```
+('default_rate', 'churn')
+```
+
+```python
+m = ms["default_rate"]
+ms[0] is m, ms["sha256:88cc"] is m
+```
+
+```
+(True, True)
+```
+
+A model is its equation. The file records every transformation and lag,
+so the equation reads as the model was fitted: the change in the logit
+of the default rate, on the change in unemployment and on house prices'
+annual growth two quarters back.
+
+```python
+print(m.equation())
+```
+
+```
+diff(logit(default_rate), lag=1)[t] = 0.03690596071565535 + 0.2072717023600958*diff(unemployment, lag=1)[t] - 1.8511896601229516*growth(hpi, lag=4)[t-2]
+```
+
+`m.equation(latex=True)` writes the same in LaTeX, and
+`m.coefficients` maps each term's name to its estimate.
+
+## Levels in, levels out
+
+A time-series model takes each scenario's drivers in levels, for the
+quarters after the forecast origin, and returns the target in its own
+units: here a default rate, not a change in its logit. The file holds
+the last observed levels the transformations need.
+
+```python
 periods = ["2026Q1", "2026Q2", "2026Q3", "2026Q4"]
 scenarios = {
     "baseline": pd.DataFrame({"unemployment": [4.2, 4.3, 4.3, 4.4],
@@ -28,94 +75,252 @@ scenarios = {
                               "hpi": [183.0, 179.2, 175.5, 172.4]},
                              index=periods),
 }
+fc = m.predict(scenarios)
+fc.origin, fc.levels
 ```
 
-## One file, any model
-
-`load` is the whole interface: it checks the file and returns one
-object that gives any model by name, position or id. With a single or
-selected model, it predicts directly.
-
-```python
-ms = dm.load("models.json")
-ms.names                        # ('default_rate', 'churn')
-fc = ms["default_rate"].predict(scenarios)
-fc.frame()                      # scenario, period, mean, lower_0.8, upper_0.8, ...
-
-ms = ms.select("default_rate", reviewer="pb", reason="signs as expected")
-fc = ms.predict(scenarios)      # the selected model
+```
+('2025Q4', (0.8, 0.95))
 ```
 
-## Levels in, levels out
-
-The file records every transformation, lag and the forecast origin, so
-results come back in the target's own units. The mean is computed
-exactly, never simulated, so it does not depend on a seed.
-
 ```python
-fc = ms.predict(scenarios, levels=(0.8, 0.95))
-fc.origin                       # the period the paths start from
+fc.frame().round(4)
 ```
 
-## From statsmodels or scikit-learn
+```
+   scenario  period    mean  lower_0.8  upper_0.8  lower_0.95  upper_0.95
+0  baseline  2026Q1  0.0218     0.0199     0.0237      0.0190      0.0248
+1  baseline  2026Q2  0.0222     0.0195     0.0250      0.0183      0.0267
+2  baseline  2026Q3  0.0224     0.0191     0.0259      0.0177      0.0280
+3  baseline  2026Q4  0.0230     0.0192     0.0272      0.0175      0.0298
+4   adverse  2026Q1  0.0246     0.0225     0.0268      0.0214      0.0280
+5   adverse  2026Q2  0.0289     0.0254     0.0325      0.0238      0.0347
+6   adverse  2026Q3  0.0346     0.0296     0.0400      0.0273      0.0432
+7   adverse  2026Q4  0.0425     0.0354     0.0500      0.0323      0.0547
+```
 
-An adapter writes a fitted object as a model and refuses to if the
-document would not reproduce the library's fitted values. `terms` says
-how each fitted column was made from the raw series; a frame indexed by
-quarter makes a time-series model, anchored at the fit's last quarter.
+The mean is computed exactly (here by quadrature, as the logit is
+undone), never simulated, so it does not depend on a seed, and the
+intervals are 80% and 95% unless `levels` says otherwise. Values outside
+the range a series was fitted on are scored, and noted:
 
 ```python
-# res: a statsmodels OLS fit on transformed columns; df: the raw series,
-# indexed by quarter (a PeriodIndex)
-ols = dm.from_statsmodels(
-    res, name="default_rate", data=df,
-    target={"series": "default_rate", "chain": "logit, diff(lag=1)"},
-    terms={
-        "d_unemp": {"series": "unemployment", "chain": ["diff(lag=1)"]},
-        "hpi_g4_l2": {"series": "hpi", "chain": ["growth(lag=4)"], "lag": 2},
-    },
-)
-# clf: a scikit-learn LogisticRegression (or a Pipeline of scalers and it)
-# fitted on a frame of drivers; its scalers are folded into the coefficients
-clf_model = dm.from_sklearn(clf, name="churn")   # no intervals: no covariance
-dm.ModelSet([ols, clf_model]).save("models.json")
+print(fc.notes[0])
+```
+
+```
+scenario 'baseline': hpi is outside its fitted range [118.00110392620783, 185.6] at 4 periods, first at 2026Q1 (186.4)
+```
+
+## Models without a time layer
+
+The second model is a scikit-learn logistic regression of churn on
+tenure. Its data are rows, a mapping or a frame, and the prediction is
+the probability:
+
+```python
+churn = ms["churn"]
+print(churn.equation())
+p = churn.predict({"tenure": [3, 12, 24, 60]})
+p.mean.round(4), p.lower
+```
+
+```
+logit(E[churned]) = -1.1313607417933549 - 0.0346353442184734*tenure
+(array([0.2253, 0.1755, 0.1232, 0.0388]), None)
+```
+
+It has no intervals: scikit-learn keeps no covariance, so the file has
+none, and the bounds are `None`.
+
+## Choosing a model
+
+With two models, the set will not guess which one to score:
+
+```python
+try:
+    ms.predict(scenarios)
+except dm.AmbiguousModelError as e:
+    print(e)
+```
+
+```
+the set has 2 models and none is selected: take one by name, ms['default_rate'], or record a choice with ms.select(...) (D15)
+```
+
+`select` records the choice, who made it and why, in a new set; that set
+predicts with the model it names, and saving it keeps the record.
+
+```python
+ms = ms.select("default_rate", reviewer="pb", date="2026-12-17",
+               reason="signs as expected")
+ms.default.name, ms.predict(scenarios).mean.round(4)[:4]
+```
+
+```
+('default_rate', array([0.0218, 0.0222, 0.0224, 0.023 ]))
 ```
 
 ## Ids that survive re-anchoring
 
-A model's id hashes only its equation, so moving it to a new origin or
-adding a note keeps the id, and editing any coefficient changes it.
+A model's id hashes only its equation, `spec`. Moving it to a new origin
+or adding a note leaves the id alone; editing any coefficient changes it.
 
 ```python
-m = ms["default_rate"]
-m.id == dm.identity(m.spec)     # True
-m.save("default_rate.json")     # extracted: same id, and names the set it came from
+m.id == dm.identity(m.spec)
 ```
 
-## Where next
+```
+True
+```
+
+```python
+entry = m.to_dict()
+entry["spec"]["terms"][1]["estimate"] += 0.01
+dm.identity(entry["spec"]) == m.id
+```
+
+```
+False
+```
+
+A model saved alone keeps its id and names the set it came from:
+
+```python
+m.save("default_rate.json")
+dm.load("default_rate.json")[0].id == m.id
+```
+
+```
+True
+```
+
+## From statsmodels or scikit-learn
+
+An adapter writes a fitted object as a model, and refuses to if the
+document would not reproduce the library's fitted values. `terms` says
+how each fitted column was made from the raw series; given the raw
+frame, indexed by quarter, the adapter rebuilds every column from it and
+makes a time-series model, anchored at the fit's last quarter.
+
+```python
+import numpy as np
+import statsmodels.api as sm
+
+rng = np.random.default_rng(3)
+raw = pd.DataFrame({"unemployment": 5 + np.cumsum(rng.normal(0, 0.15, 56))},
+                   index=pd.period_range("2012Q1", periods=56, freq="Q"))
+raw["loss_rate"] = 1.2 + 0.4 * raw["unemployment"] + rng.normal(0, 0.05, 56)
+
+changes = raw.diff().dropna()
+X = sm.add_constant(changes[["unemployment"]].set_axis(["d_unemp"], axis=1))
+res = sm.OLS(changes["loss_rate"], X).fit()
+
+loss = dm.from_statsmodels(
+    res, name="loss_rate", data=raw,
+    target={"series": "loss_rate", "chain": "diff(lag=1)"},
+    terms={"d_unemp": {"series": "unemployment", "chain": "diff(lag=1)"}},
+)
+print(loss.equation())
+loss.state["origin"]
+```
+
+```
+diff(loss_rate, lag=1)[t] = 0.001759791129219224 + 0.52653380116252*diff(unemployment, lag=1)[t]
+'2025Q4'
+```
+
+scikit-learn's scalers are folded into the coefficients, so a pipeline
+exports as a model on the inputs' own scale:
+
+```python
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+people = pd.DataFrame({"tenure": rng.uniform(1, 72, 500).round()})
+people["churned"] = rng.uniform(size=500) < 1 / (1 + np.exp(1 + 0.03 * people["tenure"]))
+clf = make_pipeline(StandardScaler(), LogisticRegression(tol=1e-12))
+clf.fit(people[["tenure"]], people["churned"])
+
+leavers = dm.from_sklearn(clf, name="churn", target="churned", data=people[["tenure"]])
+{name: round(b, 3) for name, b in leavers.coefficients.items()}
+```
+
+```
+{'const': -0.983, 'tenure': -0.032}
+```
+
+```python
+dm.ModelSet([loss, leavers]).save("fitted.json")
+dm.load("fitted.json").names
+```
+
+```
+('loss_rate', 'churn')
+```
+
+## The command line
 
 The command line does the same without writing Python, and without
-pandas:
+pandas. `show` prints the models, their fit statistics, ids and
+equations:
 
 ```sh
-dazmodel show models.json       # the models, their ids and equations
+dazmodel show models.json
+```
+
+```
+models.json: 2 models
+
+name          id                   estimator                   terms  aic       bic       llf      r2        r2_adj    scale
+default_rate  sha256:88cce3374320  statsmodels.OLS             3      -207.692  -200.399  106.846  0.838075  0.834076  0.00476976
+churn         sha256:4b0534f8c25b  sklearn.LogisticRegression  2
+
+default_rate  sha256:88cce3374320554890351bb6b53603e5f5ecec119b418cadb85b59e2b4740676
+  diff(logit(default_rate), lag=1)[t] = 0.03690596071565535 + 0.2072717023600958*diff(unemployment, lag=1)[t] - 1.8511896601229516*growth(hpi, lag=4)[t-2]
+
+churn  sha256:4b0534f8c25bdb5f8319492bfe3044aa8abab59d85d898f3d58ed6ee4f4b3d2f
+  logit(E[churned]) = -1.1313607417933549 - 0.0346353442184734*tenure
+```
+
+```sh
 dazmodel validate models.json
+```
+
+```
+models.json: valid, 2 models (default_rate, churn)
+```
+
+`predict` scores the CSV
+[`examples/scenarios.csv`](https://github.com/pedrobtz/py-dazmodel/blob/main/examples/scenarios.csv),
+long, with one row per scenario and period and the drivers in levels,
+and writes the CSV that `fc.frame()` would:
+
+```sh
 dazmodel predict models.json scenarios.csv --model default_rate
 ```
 
-The CSV is long: one row per scenario and period, the drivers in
-levels.
-
 ```
-scenario,period,unemployment,hpi
-baseline,2026Q1,4.2,186.4
-baseline,2026Q2,4.3,187.1
-adverse,2026Q1,4.8,183.0
-adverse,2026Q2,5.6,179.2
+scenario,period,mean,lower_0.8,upper_0.8,lower_0.95,upper_0.95
+baseline,2026Q1,0.021759622624995097,0.01989879747180606,0.02368337092819266,0.01900051747437269,0.02479744412503765
+baseline,2026Q2,0.02220603071075458,0.01954311573810721,0.024996911341092273,0.018306580777707884,0.026673072418126453
+baseline,2026Q3,0.022395132569541055,0.019127746640346728,0.025855545357240182,0.017655481337338644,0.027992117467001462
+baseline,2026Q4,0.0230415798229484,0.01918366996111985,0.027163199001722326,0.01748888594251936,0.029767081888258967
+adverse,2026Q1,0.024570760902359077,0.022462195234885598,0.026750664128949306,0.021444399642891795,0.028013096416093775
+adverse,2026Q2,0.028874970065993683,0.0254103859515107,0.03250491495704121,0.023800361899735403,0.03468285579193552
+adverse,2026Q3,0.034639856177487306,0.029609434102238184,0.039961979769321074,0.027336744244385175,0.043237632840348095
+adverse,2026Q4,0.042474517893946885,0.03543464189485245,0.049980078797228336,0.03232537328215961,0.054691517283815674
 ```
 
-`predict` writes the CSV that `fc.frame()` would, and a file it
-refuses exits with 1 and the reason.
+A file it refuses exits with 1 and the reason.
 
-The design document specifies the file field by field, the scoring
-rules and the conformance cases another implementation must reproduce.
+## Where next
+
+The [reference](https://pedrobtz.github.io/py-dazmodel/reference/) lists
+every public name. The
+[design](https://github.com/pedrobtz/py-dazmodel/blob/main/.agents/design.md)
+specifies the file field by field and the scoring rules, and the
+[conformance cases](https://github.com/pedrobtz/py-dazmodel/blob/main/conformance/README.md)
+are what another implementation must reproduce
+(`python -m dazmodel.conformance`).
