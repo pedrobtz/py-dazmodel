@@ -41,8 +41,9 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 12): `pyproject.toml` (hatchling, `numpy` the only
-dependency, a `pandas` extra, the oracles in the dev group), the test
+As of 2026-12-17 (Stage 13): version 0.1.0, not yet published.
+`pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
+extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
 `canonical()`, `identity()` and the error classes; the JSON Schema, the
 strict reader, `Model`, `ModelSet`, `load` and `save`; the
@@ -66,16 +67,20 @@ docstrings), built by `.github/workflows/docs.yml`; the assurance of
 Stage 11: every row of `.agents/assurance.md` filled, the reader fuzzed
 (`tests/test_fuzz.py`) with its reach measured, and mutation testing
 (`.github/workflows/mutation.yml`); and the full profile green, with a
-coverage floor, after Stage 12. The roadmap in `.agents/roadmap.md`
-takes it to v0.1.0.
+coverage floor, after Stage 12; the 0.1.0 section of `CHANGELOG.md`,
+README installation from PyPI, and `.github/workflows/release.yml`
+(Stage 13). Stage 14 (Review) is left before the release (#17).
 
 ## Versions and dependents
 
 The current version's parent issue is
 [#1](https://github.com/pedrobtz/py-dazmodel/issues/1) (`v0.1.0`); the
 release is tracked in
-[#17](https://github.com/pedrobtz/py-dazmodel/issues/17). Dependents: `dazsubset`
-(RFC 0089, not started) writes `model` and `model_set` documents;
+[#17](https://github.com/pedrobtz/py-dazmodel/issues/17). `version` in
+`pyproject.toml` is the one source: `dazmodel.__version__` and
+`dazmodel --version` read it from the installed metadata. 0.1.0 is not on
+PyPI yet (the PyPI badge says "not found" until it is). Dependents:
+`dazsubset` (RFC 0089, not started) writes `model` and `model_set` documents;
 `dazflow` would export its chosen model after its 0.1.0, and whether its
 forecast step calls `dazmodel` is open (D2).
 
@@ -108,6 +113,8 @@ uv run python tools/make_conformance.py        # rewrite conformance/files and c
 uv run python tools/make_examples.py           # rewrite examples/ through the adapters
 uv run great-docs build       # the site into docs/_site (great-docs is in the dev group)
 uv run great-docs preview     # serve it locally
+gh workflow run release.yml --repo pedrobtz/py-dazmodel --ref main   # TestPyPI, then install and run
+git tag v0.1.0 && git push origin v0.1.0   # PyPI, then the GitHub release (owner only, see #17)
 ```
 
 mutmut copies the package into `mutants/` (ignored) and forks one
@@ -165,6 +172,19 @@ request). It gates nothing: the survivors are in the job summary and an
 artefact, to be read. `.agents/assurance.md` (Mutation) lists the
 equivalent survivors with their reasons; a new survivor that marks a
 missing oracle gets a test, or an issue labelled `gap`.
+
+Release (`.github/workflows/release.yml`), by trusted publishing, with
+no token: a `v*` tag that equals `v` + the version publishes to PyPI
+(environment `pypi`) and then makes the GitHub release with the
+version's `CHANGELOG.md` section; a manual dispatch publishes to TestPyPI
+(environment `testpypi`), installs that version into a clean environment
+(its dependencies from PyPI alone) and runs `dazmodel --version`,
+`validate` and `predict` on `examples/`; a pull request that changes the
+file builds only. Every event fails without a `CHANGELOG.md` section for
+the version. TestPyPI and PyPI keep a version's files for ever, so
+dispatch once per version, on the release commit. The trusted publishers
+(owner `pedrobtz`, repository `py-dazmodel`, workflow `release.yml`,
+environments `pypi` and `testpypi`) are registered by the owner.
 
 Docs (`.github/workflows/docs.yml`): builds the site with the locked
 great-docs on Quarto 1.11.9 and fails on a docstring griffe misreads or a

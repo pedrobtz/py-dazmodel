@@ -70,8 +70,8 @@ check. `(own)`: the workflow is this repository's, not a call to r-actions.
 | Check      | Status  | Where |
 | ---------- | ------- | ----- |
 | fuzz       | done    | ci.yml (own): hypothesis in pytest, in every test job; `tests/test_fuzz.py` (arbitrary bytes into `load`, JSON text into `parse` against Python's `json`, mutated generated files through `load` against `jsonschema`), `tests/test_schema.py`, `tests/test_roundtrip.py`, `tests/test_canonical.py`, `tests/test_transforms.py`; 1,000 examples a test in the full profile's test jobs (`HYPOTHESIS_PROFILE=full`) |
-| fuzz-reach | done    | ci.yml (own): the full profile's `fuzz-reach` job, branch coverage of `_json.py` and `_schema.py` from the hypothesis tests of `tests/test_fuzz.py` and `tests/test_schema.py` alone, at the full profile, at least 87% (Stage 11 reached 88% to 89% over three runs) |
-| mutation   | done    | mutation.yml (own): mutmut on `_ids.py`, `_transforms.py`, `_corrections.py` and `_quantile.py`, weekly, on dispatch and on a pull request labelled `mutation`; survivors read below |
+| fuzz-reach | done    | ci.yml (own): the full profile's `fuzz-reach` job, branch coverage of `_json.py` and `_schema.py` from the hypothesis tests of `tests/test_fuzz.py` and `tests/test_schema.py` alone, at the full profile, at least 87% (Stage 11 reached 88% to 89% over three runs locally; the first GitHub runs, [49986301650](https://github.com/pedrobtz/py-dazmodel/actions/runs/49986301650) on 51312e2 and [49987990294](https://github.com/pedrobtz/py-dazmodel/actions/runs/49987990294) on 1248924, reached 89%: `_json.py` 87%, `_schema.py` 90%) |
+| mutation   | done    | mutation.yml (own): mutmut on `_ids.py`, `_transforms.py`, `_corrections.py` and `_quantile.py`, weekly, on dispatch and on a pull request labelled `mutation`; survivors read below; first GitHub run [49986325787](https://github.com/pedrobtz/py-dazmodel/actions/runs/49986325787) (dispatch on 51312e2, 2026-12-17) green |
 
 ## Boundaries
 
@@ -174,3 +174,11 @@ unreachable by mutmut:
 
 The two timeouts are mutants that loop for ever (`a = 1.0` in
 `_log_gamma_ratio`, `k = 1` in `_head_and_tail`): killed, by time.
+
+The first run on GitHub,
+[49986325787](https://github.com/pedrobtz/py-dazmodel/actions/runs/49986325787)
+(dispatched on 51312e2, Stage 12, 2026-12-17; Linux, 4 children, 4
+minutes), scored the same 1,756 mutants: 1,662 killed, 88 survived, 2
+timeouts and 4 not run. The 88 survivors are the equivalents of the table
+above, module by module (7, 20, 13 and 48), so there was nothing to fix;
+on Linux no mutant crashed for want of a fork-safety variable.

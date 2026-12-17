@@ -63,7 +63,7 @@ checks something the stage introduces and later stages build on.
 | 10 | [Documentation site](#stage-10--documentation-site) | quick | [#12](https://github.com/pedrobtz/py-dazmodel/issues/12) | [#28](https://github.com/pedrobtz/py-dazmodel/pull/28) | 2026-12-17 |
 | 11 | [Assurance](#stage-11--assurance) | quick | [#13](https://github.com/pedrobtz/py-dazmodel/issues/13) | [#31](https://github.com/pedrobtz/py-dazmodel/pull/31) | 2026-12-17 |
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | [#38](https://github.com/pedrobtz/py-dazmodel/pull/38) | 2026-12-17 |
-| 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | | |
+| 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | [#39](https://github.com/pedrobtz/py-dazmodel/pull/39) | 2026-12-17 |
 | 14 | [Review](#stage-14--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | | |
 
 The two `full` feature stages:
@@ -829,6 +829,18 @@ setting for the owner, and is left as it is.
 - A full-profile run is green on the merge commit.
 
 **Design.** [§3](design.md#3-goals-and-non-goals).
+
+Done 2026-12-17. `release.yml` follows `py-dazflow`'s: a `v*` tag that
+equals the version publishes to PyPI and then makes the GitHub release
+from the `CHANGELOG.md` section (#17 asks for both); a dispatch publishes
+to TestPyPI, installs the upload with its dependencies from PyPI alone,
+and checks that `dazmodel --version` prints `dazmodel 0.1.0` before
+`validate` and `predict`. The package job already ran the installed
+wheel's `--version`, `validate` and `predict`; it now also checks the
+version printed against `pyproject.toml`. The second exit criterion is
+pending the owner (2026-12-17): no trusted publisher is registered on
+TestPyPI yet (Blocking open questions), so the dispatch cannot publish.
+GitHub Pages is now enabled, and `docs.yml` deploys on `main`.
 
 ## Stage 14 — Review
 
