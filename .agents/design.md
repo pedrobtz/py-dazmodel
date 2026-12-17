@@ -671,7 +671,7 @@ tested at limit − 1, limit and limit + 1:
 
 | Limit | Value | Reason |
 | --- | --- | --- |
-| File size | 64 MiB (67,108,864 bytes) | A 1,000-term covariance matrix is about 25 MB; a search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. |
+| File size | 64 MiB (67,108,864 bytes) | A search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. Settled 2026-12-17 (Stage 15, review, #46): `save` refuses, before writing anything, a file larger than the limit, naming its size, so the package never writes a file its reader refuses; by every way out (a path, a binary or text file, `Model.save`, a model extracted from a set). As `save` lays a file out, one number a line 16 spaces in, a 1,000-term covariance matrix of full-precision doubles is about 38 MiB (39.8 MB), not the 25 MB first estimated, and the ceiling is near 1,290 terms. Writing a matrix row a line would shrink it by some 40%, a change of `save`'s layout (§9) left for later. |
 | Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
 | `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
 | Values a simulated check draws, `draws` × the check's periods | 4,000,000 | Settled 2026-12-17 (Stage 15, review, #42). Rescoring a `simulation` model's check (§8.6) draws `standard_normal((draws, H))` and takes the paths through the chain's inverse, about 36 bytes a value at the peak: 140 MiB here, where a 4 KB check of 1,000 periods at the most draws needed some 30 GiB. The adapters' check is 4 periods at 2,000 draws, and 4 periods at the most draws reach the limit. H is the check's periods as `predict` counts them: the series the terms read, or every column when they read none. A check past it is refused at `.../checks/<k>/input` before anything is drawn, by every way in, naming the draws, the periods and the limit. Simulating in chunks would bound the memory but not the time. |
@@ -1219,6 +1219,9 @@ names, model ids, unknown annotations) follow in code point order, so
 the bytes depend on the values only. An integral float in an integer
 field (`"lag": 1.0`) is written as an integer. The file is UTF-8 (not
 `\u` escapes), indented by two spaces, with a final newline.
+Settled 2026-12-17 (Stage 15, review, #46): `save` refuses a file larger
+than `load` reads (§7.3) with a `ValidationError` at the root, naming its
+size, before anything is written, so a saved file always loads.
 
 The command line covers the same: `dazmodel show models.json` (the
 table), `dazmodel validate models.json` and

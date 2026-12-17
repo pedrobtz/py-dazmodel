@@ -12,7 +12,9 @@ __all__ = [
     "SYMMETRY",
 ]
 
-# A file's size in bytes: 64 MiB. A 1,000-term covariance matrix is about 25 MB.
+# A file's size in bytes: 64 MiB, which `save` keeps to as `load` does. As `save` lays it out,
+# one number a line, a 1,000-term covariance matrix of full-precision doubles is about 38 MiB
+# and the ceiling is near 1,290 terms.
 MAX_BYTES = 64 * 2**20
 
 # Nested arrays and objects, the root counting as 1. A valid model reaches about 10.

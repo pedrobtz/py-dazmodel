@@ -244,3 +244,87 @@ if hypothesis is not None:
     @given(documents())
     def test_generated_files_save_by_value_whatever_their_key_order(doc):
         assert _saved(ModelSet.from_dict(_reversed_keys(doc))) == _saved(ModelSet.from_dict(doc))
+
+
+# --- the size limit, which save keeps to as load does (design §7.3) ---------------------------
+
+SIZE_LIMIT = 64 * 2**20  # design §7.3, written out so that a changed MAX_BYTES fails here
+
+
+def _ways_out(n: int):
+    """Each way a file is written, holding a model whose fit note is `n` characters long."""
+    spec = example("cross-section")["models"][0]["spec"]
+
+    def a_set():
+        return ModelSet([Model("m", spec, fit={"note": "x" * n})])
+
+    def a_model_of_a_set():  # extraction cites the set: Model.save's other path
+        model = Model("m", spec, fit={"note": "x" * n})
+        return ModelSet([model], set={"kind": "collection"})[0]
+
+    return {
+        "set-to-a-path": (a_set, "path"),
+        "set-to-a-binary-file": (a_set, "binary"),
+        "set-to-a-text-file": (a_set, "text"),
+        "model-to-a-path": (lambda: a_set()[0], "path"),
+        "model-of-a-set-to-a-path": (a_model_of_a_set, "path"),
+    }
+
+
+def _write(target, kind: str, tmp_path):
+    path = tmp_path / "out.json"
+    if kind == "path":
+        target.save(path)
+        return path.read_bytes()
+    buffer = io.BytesIO() if kind == "binary" else io.StringIO()
+    target.save(buffer)
+    out = buffer.getvalue()
+    return out if kind == "binary" else out.encode("utf-8")
+
+
+@pytest.mark.core
+def test_the_size_limit_is_the_designs_issue_46():
+    from dazmodel._limits import MAX_BYTES
+
+    assert MAX_BYTES == SIZE_LIMIT
+
+
+def _padding(way: str, size: int, tmp_path) -> int:
+    """The note length that makes `way` write `size` bytes: the bytes grow one per character."""
+    build, kind = _ways_out(0)[way]
+    return size - len(_write(build(), kind, tmp_path))
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("below", [1, 0], ids=["limit-1", "limit"])
+@pytest.mark.parametrize("way", list(_ways_out(0)))
+def test_a_file_up_to_the_size_limit_saves_and_loads_issue_46(way, below, tmp_path):
+    size = SIZE_LIMIT - below
+    build, kind = _ways_out(_padding(way, size, tmp_path))[way]
+    target = build()
+
+    data = _write(target, kind, tmp_path)
+
+    assert len(data) == size
+    back = dm.load(io.BytesIO(data))
+    model = target[0] if isinstance(target, ModelSet) else target
+    assert back[0].id == model.id and back[0].fit == model.fit
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("way", list(_ways_out(0)))
+def test_a_file_past_the_size_limit_is_refused_and_not_written_issue_46(way, tmp_path):
+    size = SIZE_LIMIT + 1
+    build, kind = _ways_out(_padding(way, size, tmp_path))[way]
+    target = build()
+    path = tmp_path / "past.json"
+    buffer = io.BytesIO() if kind == "binary" else io.StringIO()
+
+    with pytest.raises(dm.ValidationError) as caught:
+        target.save(path if kind == "path" else buffer)
+
+    assert caught.value.problems == (
+        ("", f"the file would be {size} bytes, larger than {SIZE_LIMIT} bytes (64 MiB), the "
+             "reader's limit: load would refuse it (§7.3)"),
+    )  # fmt: skip
+    assert not path.exists() and buffer.getvalue() in (b"", "")

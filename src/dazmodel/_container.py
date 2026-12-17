@@ -34,7 +34,7 @@ from dazmodel import (
 )
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
-from dazmodel._limits import CHECK, MAX_MODELS, MAX_SIMULATED, SYMMETRY
+from dazmodel._limits import CHECK, MAX_BYTES, MAX_MODELS, MAX_SIMULATED, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
@@ -855,6 +855,12 @@ class Model:
         ----------
         path_or_file
             A path, or a file object open for writing (binary or text).
+
+        Raises
+        ------
+        ValidationError
+            When the file would be larger than `load` reads (64 MiB, design
+            §7.3), before anything is written.
         """
         if self._set_id is None:
             ModelSet([self]).save(path_or_file)
@@ -1353,11 +1359,23 @@ class ModelSet(Sequence[Model]):
         Raises
         ------
         ValidationError
-            When the set has no model: a file holds at least one.
+            When the set has no model: a file holds at least one; or when the
+            file would be larger than `load` reads (64 MiB, design §7.3), before
+            anything is written.
         """
         if not self._models:
             raise ValidationError([("/models", "a file needs at least one model")])
         data = _json.dumps(self.to_dict())
+        if len(data) > MAX_BYTES:
+            raise ValidationError(
+                [
+                    (
+                        "",
+                        f"the file would be {len(data)} bytes, larger than {MAX_BYTES} bytes "
+                        "(64 MiB), the reader's limit: load would refuse it (§7.3)",
+                    )
+                ]
+            )
         if isinstance(path_or_file, str) or hasattr(path_or_file, "__fspath__"):
             with open(path_or_file, "wb") as f:
                 f.write(data)
