@@ -1735,7 +1735,8 @@ Settled 2026-12-18 (review's suggestions, #49 items 5 and 6, #75 item 11):
   caller never passed; an unknown `terms` or `features` column is
   reported at `/spec/terms`; `features` may be any sequence of names, a
   NumPy array or a pandas Index included. The probe of `from_sklearn`
-  without `data` stays as above (#85).
+  moved to the link scale and the scalers' centre (2026-12-18, #85, D24,
+  below).
 
 Settled 2026-12-17 (Stage 8), `from_sklearn`, exported as
 `dm.from_sklearn` and from `dazmodel.adapters`, which imports without
@@ -1776,15 +1777,42 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   unless `fit_intercept` is false and the folded intercept is 0; a
   feature named `const` next to it is refused. Then **the coefficients
   are always checked** (with or without `data`) against scikit-learn's
-  own `predict` (`predict_proba[:, 1]` for LogisticRegression, the
-  probability of `classes_[1]`) at the origin and at each unit column,
-  to `_limits.PARITY` of the size of the sum compared (D20), else a
-  `ValidationError` at `/spec/terms` naming the probe row. The pipeline
-  sums `intercept_` and `coef_` times each scaled column a·x + m, so the
-  constant's size is |`intercept_`| + |`coef_`|·|m| (|m| taken step by
-  step), which the folded intercept may cancel; each slope's is |`coef_`·a|. Reason: without `data` nothing else would catch a fold
-  that does not reproduce the pipeline; an affine map agrees everywhere
-  once it agrees at those p + 1 points.
+  own linear predictor, on the link scale: `predict` for an identity
+  link, `decision_function` for LogisticRegression, the log of `predict`
+  for PoissonRegressor (scikit-learn gives its linear predictor no public
+  name), at p + 1 rows: where the estimator sees its columns at 0 (the
+  scalers' centre −m/a, the origin without scalers) and at 1 each in turn,
+  to `_limits.PARITY` of the size of the sum the pipeline computes there
+  (D20), else a `ValidationError` at `/spec/terms` naming the probe row.
+  For a log link whose linear predictor at those rows is past ±700, where
+  `predict` overflows or underflows, the rows move along `coef_` to where
+  it is 0, each step 1 / max(1, |`coef_`ⱼ|). The pipeline sums
+  `intercept_` and `coef_` times each scaled column t, so the size of its
+  sum is |`intercept_`| + Σⱼ|`coef_`ⱼ|·(|tⱼ| + eⱼ), eⱼ what its scalers'
+  arithmetic can round tⱼ by, each operation rounding on its result: 0 for
+  the caller's column; a step t = (x − c)·a (StandardScaler, RobustScaler,
+  MaxAbsScaler, which subtract first) gives |a|·e + |t|, a step t = x·a + m
+  (MinMaxScaler) |a|·e + |a·x| + |t|. Without scalers that is Σⱼ|xⱼ||bⱼ|.
+  The same size, times g⁻¹′, is the parity scale on `data` (below).
+  Reason: without `data` nothing else would catch a fold that does not
+  reproduce the pipeline; an affine map agrees everywhere once it agrees
+  at those p + 1 points, and on the link scale g⁻¹ neither overflows nor
+  saturates away a difference. The folded coefficients sum terms that may
+  be far larger than the pipeline's (a standardised column far from 0 for
+  its spread): their rounding is the file's, not the pipeline's, so a fold
+  that cannot hold the pipeline's predictions to 1e-10 on the columns' own
+  scale is refused, with or without `data`, saying to centre the column
+  before the pipeline.
+  Settled 2026-12-18 (#85, D24): 0.1 probed on the mean scale at the raw
+  origin, which refused a PoissonRegressor whose intercept is past 709
+  (`predict` inf there, inf − inf NaN), checked nothing where a logit
+  saturates (a StandardScaler and a LogisticRegression on years:
+  `predict_proba` exactly 0 at every probe row), and exported a
+  StandardScaler fold on a column at 1.7e9 or 1e15 that differs from the
+  pipeline on its own rows by 5e-5 and 1 relative; D20 had sized the
+  pipeline's sum with its scalers' shifts, which a scaler that subtracts
+  first never adds, so `data` exported it too. A library value that is
+  not finite now differs from every value (its bound was inf).
 - **Names, `features` and target.** The columns are `feature_names_in_`;
   a fit on an array has none, and is refused without `features`.
   `features` is a list of the columns' names (each a series of its own
@@ -1811,7 +1839,8 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   every chain, lag and the target chain can read), which is why `data`
   must be the frame the estimator was fitted on. The parity refusal
   compares `est.predict` on that design with the coefficients' (at
-  `/spec/terms`), since there is no fitted design or target to compare
+  `/spec/terms`, to 1e-10 of the size of the pipeline's sum above, times
+  g⁻¹′), since there is no fitted design or target to compare
   columns with; a wrong mapping the estimator cannot reveal is the
   caller's. The target's column is read only with a time layer, for the
   gap at the origin and the smearing residuals (refused as an
@@ -2214,6 +2243,14 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   dates are days of the calendar, checked by readers since a pattern
   cannot; a model card is a record reviewers act on, so a wrong type is a
   refusal rather than a value no one reads (§5.5).
+- **D24, the probe on the link scale** (2026-12-18, #85):
+  `from_sklearn`'s probe compares the linear predictor
+  (`decision_function`, the log of `predict`) where the estimator sees its
+  columns at 0 and 1 (the scalers' centre), to 1e-10 of the size of the
+  sum the pipeline computes, scalers' rounding included, which is also
+  the scale on `data`; so a saturating logit or an overflowing exp hides
+  nothing, and a fold the file cannot hold to 1e-10 is refused with or
+  without `data` (§10.1).
 
 ## 16. Roadmap
 
