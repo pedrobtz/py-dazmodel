@@ -1,7 +1,7 @@
 [project]
 name = "dazmodel"
 version = "0.1.0"
-description = "Store fitted linear models as JSON and score them"
+description = "Portable JSON format and scorer for fitted linear models"
 readme = "README.md"
 authors = [
     { name = "pedrobtz", email = "pedrobtz@gmail.com" }
