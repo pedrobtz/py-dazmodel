@@ -80,6 +80,32 @@ def test_pythons_json_reads_back_what_was_saved(name):
 
 
 @pytest.mark.core
+def test_a_card_is_saved_in_the_schemas_order_unknown_keys_last_issue_93():
+    """As every annotation: the fields the schema names in its order, then the rest sorted."""
+    card = {
+        "x_tier": 2,
+        "review_date": "2027-06-30",
+        "approval": {"x_ticket": "MRM-12", "date": "2026-12-01", "reviewer": "A. Reviewer"},
+        "limitations": ["b", "a"],
+        "a_note": None,
+        "owner": "pricing",
+        "purpose": "Price a flat",
+    }
+    model = Model("m", example("cross-section")["models"][1]["spec"], card=card)
+    buffer = io.BytesIO()
+    model.save(buffer)
+
+    saved = json.loads(buffer.getvalue())["models"][0]["card"]
+
+    assert saved == card
+    assert list(saved) == [
+        "purpose", "owner", "limitations", "approval", "review_date", "a_note", "x_tier"
+    ]  # fmt: skip
+    assert list(saved["approval"]) == ["reviewer", "date", "x_ticket"]
+    assert dm.load(io.BytesIO(buffer.getvalue()))[0] == model
+
+
+@pytest.mark.core
 @pytest.mark.parametrize("name", sorted(EXAMPLES))
 def test_saving_twice_and_saving_what_was_loaded_give_the_same_bytes(name):
     ms = ModelSet.from_dict(example(name))

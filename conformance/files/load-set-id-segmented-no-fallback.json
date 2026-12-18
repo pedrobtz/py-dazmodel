@@ -55,6 +55,13 @@
     "estimator": "statsmodels.OLS",
     "r2": 0.41
    },
+   "card": {
+    "owner": "credit risk",
+    "approval": {
+     "reviewer": "B. Reviewer",
+     "date": "2026-11-30"
+    }
+   },
    "checks": [
     {
      "input": {

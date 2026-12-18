@@ -167,14 +167,34 @@ def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
     return []
 
 
+def _card_problems(card: Any, base: str, found: _schema.Found) -> list[Problem]:
+    """The card's dates name days of the calendar: the schema's pattern allows 2026-02-30."""
+    approval = card.get("approval") if isinstance(card, Mapping) else None
+    dates = (
+        ("review_date", card.get("review_date") if isinstance(card, Mapping) else None),
+        ("approval/date", approval.get("date") if isinstance(approval, Mapping) else None),
+    )
+    out: list[Problem] = []
+    for key, value in dates:
+        where = f"{base}/card/{key}"
+        if isinstance(value, str) and where not in found:
+            try:
+                datetime.date.fromisoformat(value)
+            except ValueError:
+                out.append((where, f"{value!r} is not a day of the calendar (§5.5)"))
+    return out
+
+
 def _model_problems(entry: Any, base: str, found: _schema.Found) -> list[Problem]:
     """The checks of one model entry that its schema cannot state (design §7.3).
 
     `found` indexes the schema's problems: the id is compared only when the spec
     and the id passed the schema, since the hash of a broken spec says nothing.
     """
-    out: list[Problem] = []
-    if not isinstance(entry, Mapping) or not isinstance(entry.get("spec"), Mapping):
+    if not isinstance(entry, Mapping):
+        return []
+    out = _card_problems(entry.get("card"), base, found)
+    if not isinstance(entry.get("spec"), Mapping):
         return out
     spec = entry["spec"]
     checkable = f"{base}/spec" not in found and f"{base}/id" not in found
@@ -700,7 +720,14 @@ class Model:
 
     @property
     def card(self) -> Mapping[str, Any] | None:
-        """The model card: purpose, owner and limitations (design §5.5), or None."""
+        """The model card (design §5.5, D23), or None.
+
+        ``purpose`` and ``owner`` are strings, ``limitations`` a tuple of
+        strings, ``approval`` a mapping of ``reviewer`` and ``date``, and
+        ``review_date`` an ISO date (``"2027-06-30"``); every key is
+        optional, and any other key is kept, unread. The card is an
+        annotation: it is outside the id, so editing it keeps the model's id.
+        """
         return self._annotations.get("card")
 
     @property

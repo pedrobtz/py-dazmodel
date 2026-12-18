@@ -7,7 +7,8 @@
        {"name": "x1", "type": "series", "series": "x1", "estimate": 1.25}],
      "uncertainty": {"covariance": {"type": "HC0", "matrix": [[0.01, 0.0], [0.0, 0.04]]},
                      "residual_sd": 0.7, "df": 97, "dist": "normal"}},
-   "provenance": {"producer": "dazsubset 0.1.0", "search": "search-3", "inference": "post_selection_naive"}},
+   "provenance": {"producer": "dazsubset 0.1.0", "search": "search-3", "inference": "post_selection_naive"},
+   "card": {"limitations": []}},
   {"name": "m2", "id": "sha256:74295115cf28005e6ea709db7c323e873beb40b6d222fe012362edcf47821e9a",
    "spec": {"kind": "linear", "target": {"series": "y"},
      "terms": [

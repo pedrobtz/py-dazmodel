@@ -45,6 +45,9 @@
     "producer": "dazsubset 0.1.0",
     "search": "search-3",
     "inference": "post_selection_naive"
+   },
+   "card": {
+    "limitations": []
    }
   },
   {

@@ -191,6 +191,20 @@ def test_checks_and_annotations_stay_out_of_the_id():
     assert identity(model) == STORED["churn"]
 
 
+def test_a_typed_card_stays_out_of_the_id_issue_93():
+    model = copy.deepcopy(CHURN)
+    model["card"] = {
+        "purpose": "Flag customers likely to leave",
+        "owner": "retention",
+        "limitations": ["Retail customers only"],
+        "approval": {"reviewer": "A. Reviewer", "date": "2026-12-01"},
+        "review_date": "2027-06-30",
+        "x_tier": 2,
+    }
+
+    assert identity(model) == STORED["churn"]
+
+
 def test_an_object_with_a_spec_attribute_is_a_model():
     class Model:
         spec = CHURN["spec"]

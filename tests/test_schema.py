@@ -290,6 +290,40 @@ def test_verdicts_equal_jsonschemas_on_mutated_examples(name):
     assert invalid > 100  # the mutations do reach the schema's refusals
 
 
+CARDS = [
+    {},
+    {"x_any": [1, {"y": None}]},
+    {"purpose": "p", "owner": "o", "limitations": ["a", "b"], "review_date": "2027-06-30"},
+    {"approval": {"reviewer": "r", "date": "2026-12-01", "x_ticket": 1}},
+    {"approval": {"reviewer": "r", "date": "2026-02-30"}},  # the pattern's verdict: valid
+    {"approval": {"reviewer": "r"}},
+    {"approval": {"date": "2026-12-01"}},
+    {"approval": []},
+    {"limitations": [1]},
+    {"limitations": {"a": "b"}},
+    {"owner": None},
+    {"purpose": 1.5},
+    {"review_date": "2027-13-01"},
+    {"review_date": "2027-12-32"},
+    {"review_date": "27-12-01"},
+    {"review_date": " 2027-12-01"},
+    {"review_date": "2027-12-01\n"},
+    {"review_date": "\uff12\uff10\uff12\uff17-12-01"},  # fullwidth digits
+    [],
+    "card",
+]
+
+
+@pytest.mark.oracle("jsonschema")
+@pytest.mark.parametrize("card", CARDS, ids=[json.dumps(c, ensure_ascii=False) for c in CARDS])
+def test_card_verdicts_equal_jsonschemas_issue_93(card):
+    validator = jsonschema.Draft202012Validator(_schema_document())
+    doc = example("cross-section")
+    doc["models"][1]["card"] = card
+
+    assert _verdict(doc) == validator.is_valid(doc)
+
+
 @pytest.mark.oracle("jsonschema")
 def test_the_problems_point_where_jsonschema_does():
     """Each jsonschema error lies at, or under, a pointer the package reports."""

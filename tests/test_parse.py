@@ -325,6 +325,100 @@ def test_unknown_annotation_keys_load_and_are_kept():
     assert "x_root" not in ms.to_dict()
 
 
+# --- the card (#93) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("edit", "where"),
+    [
+        ({"owner": 3}, "/owner"),
+        ({"purpose": ["a"]}, "/purpose"),
+        ({"limitations": "one"}, "/limitations"),
+        ({"limitations": ["one", 2]}, "/limitations/1"),
+        ({"approval": "A. Reviewer"}, "/approval"),
+        ({"approval": {"reviewer": "A. Reviewer"}}, "/approval/date"),
+        ({"approval": {"date": "2026-12-01"}}, "/approval/reviewer"),
+        ({"approval": {"reviewer": 1, "date": "2026-12-01"}}, "/approval/reviewer"),
+        ({"approval": {"reviewer": "A", "date": "1 December 2026"}}, "/approval/date"),
+        ({"review_date": "2027-6-30"}, "/review_date"),
+        ({"review_date": "2027-06-30T00:00:00"}, "/review_date"),
+        ({"review_date": 20270630}, "/review_date"),
+    ],
+)
+def test_a_wrongly_typed_card_field_is_refused_at_its_pointer(edit, where):
+    doc = example("cross-section")
+    doc["models"][1]["card"].update(edit)
+
+    assert _pointers(doc) == [f"/models/1/card{where}"]
+    assert _pointers(json.dumps(doc)) == [f"/models/1/card{where}"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "where"),
+    [
+        ({"review_date": "2027-02-29"}, "/review_date"),
+        ({"review_date": "0000-01-01"}, "/review_date"),
+        ({"approval": {"reviewer": "A", "date": "2026-11-31"}}, "/approval/date"),
+    ],
+)
+def test_a_card_date_the_calendar_has_not_is_refused(edit, where):
+    """The schema's pattern allows the 31st of any month; the reader checks the day."""
+    doc = example("cross-section")
+    doc["models"][1]["card"].update(edit)
+
+    (problem,) = _problems(doc)
+
+    assert problem[0] == f"/models/1/card{where}"
+    assert "is not a day of the calendar" in problem[1]
+
+
+def test_a_card_on_a_model_with_a_broken_spec_is_still_checked():
+    doc = example("cross-section")
+    doc["models"][1]["spec"] = []
+    doc["models"][1]["card"]["review_date"] = "2027-02-30"
+
+    assert "/models/1/card/review_date" in _pointers(doc)
+
+
+@pytest.mark.parametrize("entry", [3, "m", None, []])
+def test_a_model_entry_that_is_not_an_object_is_one_problem_at_its_pointer(entry):
+    doc = example("cross-section")
+    doc["models"][1] = entry
+
+    pointers = _pointers(doc)
+
+    assert "/models/1" in pointers  # the set's references to it may follow
+    assert not [p for p in pointers if p.startswith("/models/1/")]
+
+
+def test_model_validates_its_card_through_the_same_path():
+    good = {"owner": "pricing", "review_date": "2028-02-29", "x_tier": 2}
+    assert Model("m", SPEC, card=good).card == good
+
+    for card, where in (
+        ({"owner": 3}, "/card/owner"),
+        ({"review_date": "2027-02-29"}, "/card/review_date"),
+        ("a card", "/card"),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            Model("m", SPEC, card=card)
+        assert [p for p, _ in caught.value.problems] == [where]
+
+
+def test_unknown_card_keys_load_and_are_kept():
+    ms = dm.load(FILES / "cross-section.json")
+    card = ms["price"].card
+
+    assert card["x_tier"] == 2
+    assert card["approval"]["x_ticket"] == "MRM-12"
+    assert card["limitations"] == ("Flats of 20 to 300 square metres", "Not for new builds")
+    assert ms["price"].to_dict()["card"]["approval"] == {
+        "reviewer": "A. Reviewer",
+        "date": "2026-12-01",
+        "x_ticket": "MRM-12",
+    }
+
+
 # --- ids --------------------------------------------------------------------------------------
 
 
