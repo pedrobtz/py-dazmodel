@@ -109,7 +109,7 @@ uv add --dev '<pkg>>=<lowest>'                # a dev-group tool
 uv run --resolution lowest-direct --isolated --all-extras --python 3.12 pytest
 git checkout uv.lock          # the run above rewrites uv.lock in lowest-direct mode
 HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
-uv run --all-extras mutmut run   # mutation testing ([tool.mutmut]; about 5 min on 6 cores), then
+OMP_NUM_THREADS=1 uv run --all-extras mutmut run   # mutation testing ([tool.mutmut]; about an hour on 6 cores), then
 uv run mutmut results            # the survivors; `mutmut show <name>` prints one's diff
 uv run dazmodel show examples/models.json      # also validate FILE, predict FILE CSV [--model MODEL]
 uv run dazmodel predict examples/models.json examples/scenarios.csv --model default_rate
@@ -128,7 +128,10 @@ workflow does, so a test gives the same verdict against every mutant. On
 macOS, set `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` and
 `VECLIB_MAXIMUM_THREADS=1` too: without them a forked child that calls
 scipy can crash, and mutmut reports the mutant as `segfault`. Linux, where
-the workflow runs, needs neither.
+the workflow runs, needs neither. On every platform set
+`OMP_NUM_THREADS=1`: scikit-learn's OpenMP pool deadlocks in a forked
+child, and the hung mutants show as timeouts (#86). To run one group,
+pass its patterns, e.g. `mutmut run 'dazmodel._quantile*'`.
 
 The site build needs Quarto 1.11.9 on `PATH` (the `Docs` workflow installs
 it; Positron ships one under `Contents/Resources/app/quarto/bin`). The
@@ -173,9 +176,12 @@ cancels nothing, and the `opened` run of a pull request opened with
 full profile (its own concurrency group, so neither is cancelled).
 Labels: `full-ci`, `ci:docs`, `stage`, `mutation`, `gap`.
 
-Mutation (`.github/workflows/mutation.yml`): mutmut on `_ids.py`,
-`_transforms.py`, `_corrections.py` and `_quantile.py` against the test
-modules `[tool.mutmut]` lists, weekly, on dispatch and on a pull request
+Mutation (`.github/workflows/mutation.yml`): mutmut on the modules
+`[tool.mutmut]` lists (since #86, v0.2.0: `_ids`, `_transforms`,
+`_corrections`, `_quantile`, `_estimates`, `_state`, `_inputs`,
+`_prediction`, `_segmented`, `_cli`, `_container` and the adapters'
+`_export` and `_sklearn`, about 8,500 mutants) against the test modules it
+lists, in four jobs (numerics, container, inputs, adapters), weekly, on dispatch and on a pull request
 labelled `mutation` (never otherwise, so it costs nothing per pull
 request). It gates nothing: the survivors are in the job summary and an
 artefact, to be read. `.agents/assurance.md` (Mutation) lists the
