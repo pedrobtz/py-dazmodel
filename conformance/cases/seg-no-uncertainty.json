@@ -41,6 +41,7 @@
     "sha256:8ba9d75457e039420997382485066c6d556ec5c8d051f79f7334ce7d9797d4ab"
    ]
   ],
+  "set_id": "sha256:e4264580b1931f3c30675f0bb2055269f0571f63d538f8643b03e99c425e4425",
   "prediction": {
    "mean": [
     0.9986294361119891,
@@ -51,7 +52,15 @@
     1.0964349545669325
    ],
    "levels": []
-  }
+  },
+  "model": [
+   "sme_plain",
+   "retail",
+   "retail",
+   "sme_plain",
+   "retail",
+   "sme_plain"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

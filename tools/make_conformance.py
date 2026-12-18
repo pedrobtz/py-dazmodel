@@ -19,7 +19,8 @@ blocks the import):
 - ids: this script's own canonical form (design §7.1), checked against the
   ids design §11 stores;
 - segmented sets: each route's rows scored on their own by the oracle of
-  its model (statsmodels or scikit-learn), put back in the rows' order;
+  its model (statsmodels or scikit-learn), put back in the rows' order,
+  with the name of the model each row's route (or the fallback) gives;
 - verdicts: each file that should load is valid under the published JSON
   Schema by ``jsonschema``, and each refusal that the schema states is
   invalid under it, each one it cannot state valid.
@@ -58,6 +59,13 @@ DESIGN_IDS = {
     "default_rate": "sha256:28a8672dbc62a2a0d05b178a03828643b647f52f3ec1e677071c70e65ca20bff",
     "churn": "sha256:a93c5d9a51dd8e338d94b84f02205263454d796671c277149c67657624dc1d04",
 }
+# The set ids of three example files, as tests/test_modelset.py and tests/test_segmented.py
+# store them (computed there with hashlib over design §5.6's document).
+SET_IDS = {
+    "design-example": "sha256:b7027399dd8a2a5579398b35a41f1c1adc02659af6b4d651f07491ef07c5c4f0",
+    "search": "sha256:685e004f6d2f13fe04c2374fe09c110d909d16b18fbbee395e7cb858f91d4a45",
+    "segmented": "sha256:4a1231438640860f746e82fc577cae8eab8f5a902539a5bf4b9708b8802303d9",
+}
 
 # Design §7.3's limits.
 MAX_BYTES = 64 * 1024 * 1024
@@ -95,6 +103,31 @@ def canonical(value) -> str:
 
 def identity(spec: dict) -> str:
     text = canonical({"dazmodel": 1, "spec": spec})
+    return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def set_identity(doc: dict) -> str | None:
+    """Design §5.6's set id of a file, None without a ``set`` block.
+
+    The canonical form of ``{"dazmodel": 1, "models": [<ids>], "set": {...}}``, the set
+    holding ``kind``, ``entries``, ``search`` and ``incumbent`` as the file has them. A
+    segmented set adds ``by`` sorted, its routes as ``key`` and ``id`` alone sorted by their
+    canonical form, and ``fallback`` when it is an id, and sorts the model ids; any other
+    kind keeps the model ids in file order.
+    """
+    the_set = doc.get("set")
+    if the_set is None:
+        return None
+    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent") if k in the_set}
+    models = [m["id"] for m in doc["models"]]
+    if the_set["kind"] == "segmented":
+        models.sort()
+        body["by"] = sorted(the_set["by"])
+        routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
+        body["routes"] = sorted(routes, key=canonical)
+        if the_set.get("fallback") is not None:
+            body["fallback"] = the_set["fallback"]
+    text = canonical({"dazmodel": 1, "models": models, "set": body})
     return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
@@ -198,8 +231,9 @@ class Corpus:
 
 
 def loads(doc: dict) -> dict:
-    """What a valid file's case expects of loading: its models' names and ids, in order."""
-    return {"models": [[m["name"], m["id"]] for m in doc["models"]]}
+    """What a valid file's case expects of loading: its models' names and ids, in order, and
+    its set id (None without a set block)."""
+    return {"models": [[m["name"], m["id"]] for m in doc["models"]], "set_id": set_identity(doc)}
 
 
 def refused(error: str, pointers=None, **fields) -> dict:
@@ -1164,6 +1198,8 @@ def design_example(corpus: Corpus) -> None:
     for m in doc["models"]:
         if identity(m["spec"]) != DESIGN_IDS[m["name"]] or m["id"] != DESIGN_IDS[m["name"]]:
             raise AssertionError(f"design §11's id of {m['name']} is not this script's")
+    if set_identity(doc) != SET_IDS["design-example"]:
+        raise AssertionError("design-example.json's stored set id is not this script's")
     path = corpus.file("design-example", DESIGN_EXAMPLE.read_bytes())
     corpus.case("design-example", "design §11's file loads, with §11's ids", path,
                 expect=loads(doc))  # fmt: skip
@@ -1624,20 +1660,27 @@ def _rows(data: dict, positions) -> dict:
 
 
 def _routed(n: int, parts, levels) -> dict:
-    """Each segment's prediction, from its oracle on its rows alone, put back at their rows."""
+    """Each segment's prediction, from its oracle on its rows alone, put back at their rows,
+    and the name of the model that scored each row (`expect.model`, #87).
+
+    `parts` holds ``(positions, prediction, name)``: a segment's rows, its oracle's
+    prediction of them and its model's name.
+    """
     out = {"mean": [None] * n, "levels": list(levels)}
+    names = [None] * n
     if levels:
         out["lower"] = [[None] * n for _ in levels]
         out["upper"] = [[None] * n for _ in levels]
-    for positions, pred in parts:
+    for positions, pred, name in parts:
         for j, i in enumerate(positions):
+            names[i] = name
             out["mean"][i] = pred["mean"][j]
             for k in range(len(levels)):
                 out["lower"][k][i] = pred["lower"][k][j]
                 out["upper"][k][i] = pred["upper"][k][j]
     if any(v is None for v in out["mean"]):
         raise AssertionError("a row no segment scored")
-    return out
+    return {"prediction": out, "model": names}
 
 
 def _positions(column, value) -> list[int]:
@@ -1675,10 +1718,12 @@ def segmented(corpus: Corpus) -> None:
     sme, sme_res = ols("sme", [0.9, -0.08, 0.04], 0.05, 21.0)
     pooled, pooled_res = ols("pooled", [0.6, 0.01, 0.0], 0.04, 120.0)
 
-    def part(res, data, value, column="segment", *, kind="OLS", which="mean", exog=seg_exog):
+    def part(name, res, data, value, column="segment", *, kind="OLS", which="mean",
+             exog=seg_exog):  # fmt: skip
         positions = _positions(data[column], value)
         rows = _rows(data, positions)
-        return positions, _statsmodels_prediction(res, exog(rows), levels, kind=kind, which=which)
+        pred = _statsmodels_prediction(res, exog(rows), levels, kind=kind, which=which)
+        return positions, pred, name
 
     # One key column: each segment's rows scored by its own OLS, put back in order.
     doc = document(retail, sme, set_=_seg_set(["segment"], [(("retail",), retail),
@@ -1690,8 +1735,8 @@ def segmented(corpus: Corpus) -> None:
         "a segmented set by one column: each row scored by its segment's OLS, in the rows' order",
         path,
         predict={"data": SEG_DATA},
-        expect={**loads(doc), "prediction": _routed(n, [part(retail_res, SEG_DATA, "retail"),
-                                                        part(sme_res, SEG_DATA, "sme")], levels)},
+        expect={**loads(doc), **_routed(n, [part("retail", retail_res, SEG_DATA, "retail"),
+                                            part("sme", sme_res, SEG_DATA, "sme")], levels)},
         oracles=oracles,
     )  # fmt: skip
     corpus.case(
@@ -1701,7 +1746,7 @@ def segmented(corpus: Corpus) -> None:
         model="sme",
         predict={"data": SEG_DATA},
         expect={**loads(doc), "prediction": _statsmodels_prediction(
-            sme_res, seg_exog(SEG_DATA), levels, kind="OLS")},
+            sme_res, seg_exog(SEG_DATA), levels, kind="OLS"), "model": None},
         oracles=oracles,
     )  # fmt: skip
     for name, segment, series, what in [
@@ -1733,10 +1778,10 @@ def segmented(corpus: Corpus) -> None:
         "a fallback model scores the rows whose key no route has, or is missing",
         path,
         predict={"data": data},
-        expect={**loads(doc), "prediction": _routed(len(data["x"]), [
-            part(retail_res, data, "retail"), part(sme_res, data, "sme"),
+        expect={**loads(doc), **_routed(len(data["x"]), [
+            part("retail", retail_res, data, "retail"), part("sme", sme_res, data, "sme"),
             (rest, _statsmodels_prediction(pooled_res, seg_exog(_rows(data, rest)), levels,
-                                           kind="OLS"))], levels)},
+                                           kind="OLS"), "pooled")], levels)},
         oracles=oracles,
     )  # fmt: skip
 
@@ -1767,12 +1812,14 @@ def segmented(corpus: Corpus) -> None:
     keys = list(zip(SEG2_DATA["region"], SEG2_DATA["band"], strict=True))
     for suffix, which in [("", "mean"), ("-link", "linear")]:
         parts = []
-        for key, res in [(("north", 1), north_res), (("south", 1), south_res),
-                         (("north", 2), band2_res), (("south", 2), band2_res)]:  # fmt: skip
+        for key, res, name in [(("north", 1), north_res, "north_1"),
+                               (("south", 1), south_res, "south_1"),
+                               (("north", 2), band2_res, "band_2"),
+                               (("south", 2), band2_res, "band_2")]:  # fmt: skip
             positions = [i for i, k in enumerate(keys) if k == key]
             rows = _rows(SEG2_DATA, positions)
             parts.append((positions, _statsmodels_prediction(
-                res, band_exog(rows), levels, kind="GLM", which=which)))  # fmt: skip
+                res, band_exog(rows), levels, kind="GLM", which=which), name))  # fmt: skip
         corpus.case(
             f"seg-two-columns{suffix}",
             "a segmented set by two columns, one an integer that the models also read, one "
@@ -1781,7 +1828,7 @@ def segmented(corpus: Corpus) -> None:
             "on their own",
             path,
             predict={"data": SEG2_DATA, **({"what": "link"} if which == "linear" else {})},
-            expect={**loads(doc), "prediction": _routed(len(keys), parts, levels)},
+            expect={**loads(doc), **_routed(len(keys), parts, levels)},
             oracles=oracles,
         )  # fmt: skip
     corpus.case(
@@ -1809,7 +1856,7 @@ def segmented(corpus: Corpus) -> None:
                                                               (("sme",), plain)]))  # fmt: skip
     path = corpus.file("seg-no-uncertainty", doc)
     sme_rows = _positions(SEG_DATA["segment"], "sme")
-    retail_rows, retail_mean = part(retail_res, SEG_DATA, "retail")
+    retail_rows, retail_mean, _ = part("retail", retail_res, SEG_DATA, "retail")
     mean = [None] * n
     for j, i in enumerate(retail_rows):
         mean[i] = retail_mean["mean"][j]
@@ -1821,7 +1868,11 @@ def segmented(corpus: Corpus) -> None:
         "scikit-learn's",
         path,
         predict={"data": SEG_DATA},
-        expect={**loads(doc), "prediction": {"mean": mean, "levels": []}},
+        expect={
+            **loads(doc),
+            "prediction": {"mean": mean, "levels": []},
+            "model": ["sme_plain" if i in sme_rows else "retail" for i in range(n)],
+        },
         oracles=("statsmodels", "scikit-learn", "scipy"),
     )
     corpus.case(
@@ -1830,6 +1881,45 @@ def segmented(corpus: Corpus) -> None:
         path,
         predict={"data": SEG_DATA, "levels": [0.9]},
         expect={**loads(doc), **refused("InputError", series=None, period=None)},
+    )
+
+    # A boolean key column (a typed column, conformance/README.md) matches no integer key:
+    # true is not 1 (design §5.6). With a fallback every row is the fallback's; without one,
+    # an InputError names the column. The same column as integers routes each row.
+    flags = {"x": SEG_DATA["x"][:4], "income": SEG_DATA["income"][:4]}
+    booleans = {**flags, "band": {"type": "boolean", "values": [True, False, True, False]}}
+    integers = {**flags, "band": {"type": "integer", "values": [1, 0, 1, 0]}}
+    by_band = [((1,), retail), ((0,), sme)]
+    doc = document(retail, sme, pooled, set_=_seg_set(["band"], by_band, pooled))
+    path = corpus.file("seg-integer-key-fallback", doc)
+    corpus.case(
+        "seg-boolean-key-fallback",
+        "a boolean key column matches no integer key (true is not 1): the fallback scores "
+        "every row",
+        path,
+        predict={"data": booleans},
+        expect={**loads(doc), "prediction": _statsmodels_prediction(
+            pooled_res, seg_exog(flags), levels, kind="OLS"), "model": ["pooled"] * 4},
+        oracles=oracles,
+    )  # fmt: skip
+    band = [1, 0, 1, 0]
+    corpus.case(
+        "seg-integer-key-fallback",
+        "an integer key column routes 1 and 0 to their models, which a boolean one does not",
+        path,
+        predict={"data": integers},
+        expect={**loads(doc), **_routed(4, [
+            part("retail", retail_res, {**flags, "band": band}, 1, "band"),
+            part("sme", sme_res, {**flags, "band": band}, 0, "band")], levels)},
+        oracles=oracles,
+    )  # fmt: skip
+    doc = document(retail, sme, set_=_seg_set(["band"], by_band))
+    corpus.case(
+        "seg-boolean-key-unmatched",
+        "a boolean key column with no fallback: an InputError naming the key column",
+        corpus.file("seg-integer-key", doc),
+        predict={"data": booleans},
+        expect={**loads(doc), **refused("InputError", series="band", period=None)},
     )
 
     # Loading: a route's annotation is kept, a null fallback is none.
@@ -1927,6 +2017,76 @@ def segmented(corpus: Corpus) -> None:
                 expect=refused("UnsupportedError"))  # fmt: skip
 
 
+# --- set ids (design §5.6) --------------------------------------------------------------------
+
+
+def set_ids(corpus: Corpus) -> None:
+    """Set ids, against the ids the test suite stores, and what does and does not reach them."""
+    docs = {}
+    for name in ("search", "segmented"):
+        docs[name] = json.loads((ROOT / "tests" / "files" / f"{name}.json").read_text("utf-8"))
+        if set_identity(docs[name]) != SET_IDS[name]:
+            raise AssertionError(f"{name}.json's stored set id is not this script's")
+        corpus.case(f"load-set-id-{name}", f"a {docs[name]['set']['kind']} set's id, as the "
+                    "test suite stores it", corpus.file(f"load-set-id-{name}", docs[name]),
+                    expect=loads(docs[name]))  # fmt: skip
+
+    def variant(name, base, description, edit) -> str:
+        doc = json.loads(json.dumps(docs[base]))
+        edit(doc)
+        corpus.case(name, description, corpus.file(name, doc), expect=loads(doc))
+        return set_identity(doc)
+
+    def same(a, b, should):
+        if (a == b) != should:
+            raise AssertionError(f"set ids {a} and {b}: {'not ' if should else ''}the same")
+
+    def chosen(doc):
+        doc["set"].update(selected={"id": doc["models"][1]["id"], "reviewer": "pb"},
+                          full_results="elsewhere.parquet", x_note=[1, 2])  # fmt: skip
+        doc["models"][0]["name"] = "m1_renamed"
+
+    same(variant("load-set-id-search-selected", "search", "a choice, the full results, an "
+                 "unknown key of the set and a model's name do not reach the set id", chosen),
+         SET_IDS["search"], True)  # fmt: skip
+    same(variant("load-set-id-search-reordered", "search", "outside a segmented set, the "
+                 "models' order in the file reaches the set id", lambda d: d["models"].reverse()),
+         SET_IDS["search"], False)  # fmt: skip
+
+    def reordered(doc):
+        the_set = doc["set"]
+        doc["models"].reverse()
+        the_set["by"].reverse()
+        the_set["routes"] = [{"key": dict(reversed(r["key"].items())), "id": r["id"]}
+                             for r in reversed(the_set["routes"])]  # fmt: skip
+        del the_set["x_set_note"]
+
+    def swapped(doc):
+        routes = doc["set"]["routes"]
+        routes[0]["id"], routes[1]["id"] = routes[1]["id"], routes[0]["id"]
+
+    same(variant("load-set-id-segmented-reordered", "segmented", "a segmented set's models, "
+                 "by columns, routes and keys in another order, without annotations: the same "
+                 "set id", reordered), SET_IDS["segmented"], True)  # fmt: skip
+    same(variant("load-set-id-segmented-swapped", "segmented", "two routes' models swapped: "
+                 "another set id", swapped), SET_IDS["segmented"], False)  # fmt: skip
+
+    def fallback(model):
+        def edit(doc):
+            pooled = doc["models"].pop()
+            if doc["set"].pop("fallback") != pooled["id"]:
+                raise AssertionError("segmented.json's fallback is not its last model")
+            if model is not None:
+                doc["set"]["fallback"] = doc["models"][model]["id"]
+
+        return edit
+
+    same(variant("load-set-id-segmented-fallback", "segmented", "a fallback that a route also "
+                 "takes", fallback(2)),
+         variant("load-set-id-segmented-no-fallback", "segmented", "the same set without its "
+                 "fallback: another set id", fallback(None)), False)  # fmt: skip
+
+
 def main(argv: list[str]) -> None:
     directory = Path(argv[1]) if len(argv) > 1 else ROOT / "conformance"
     corpus = Corpus()
@@ -1934,6 +2094,7 @@ def main(argv: list[str]) -> None:
     time_series(corpus)
     refusals(corpus)
     segmented(corpus)
+    set_ids(corpus)
     corpus.write(directory)
     print(f"{len(corpus.cases)} cases, {len(corpus.files)} files in {directory}")
 

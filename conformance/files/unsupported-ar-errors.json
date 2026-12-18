@@ -193,6 +193,10 @@
     },
     "r2": 0.31,
     "aic": null
+   },
+   "card": {
+    "purpose": "Monthly growth path under stress scenarios",
+    "review_date": "2028-02-29"
    }
   }
  ]

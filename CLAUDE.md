@@ -225,7 +225,8 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   §8.6, §10.1).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`,
-  `_id_problems`, `_symmetry_problems`, `_correction_problems`), then
+  `_id_problems`, `_symmetry_problems`, `_correction_problems`,
+  `_card_problems` for the card's calendar dates), then
   `_check_problems`, which rescores a model's `checks` with `predict`
   (after `_rescored` has bounded what that allocates, §7.3)
   once the model has no other problem (§8.6). A `Model` taken from a
@@ -245,6 +246,11 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   calls): one `_predict.predict` call per route on its rows alone, with
   `rows=` the rows' positions in the data, so errors and notes name
   them.
+- `src/dazmodel/_state.py`: a time-series model's `state` (§5.4, D25),
+  shared by an export and `Model.reanchor`: `windows` and `anchor` (the
+  levels up to the origin each series' chains and lags read), `gap` and
+  `link_scale`, and `reanchor`, the new state from a caller's history,
+  with η at the origin rebuilt by `_predict._time_design`.
 - `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period
@@ -274,13 +280,18 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `inputs.range` and the check), and `from_sklearn` (`_sklearn.py`:
   recognition by public package and class name, `SUPPORTED` and
   `SCALERS`, the fold of the scalers, `_probe`, the check of the folded
-  coefficients against `predict` at the origin and each unit column).
+  coefficients on the link scale (`decision_function`, the log of a
+  Poisson `predict`) at the scalers' centre and each unit column, D24).
   scikit-learn keeps no design or target, so its `Fitted` has
   `exog=None` and a `predict` function, and `export` rebuilds the design
   from `data` alone (all its rows, from the first period its chains read)
-  and compares `predict` there.
+  and compares `predict` there. Parity is measured on the scale of the
+  sum compared (`Fitted.size(x)`, `_export._parity_scale`, D20).
 - `src/dazmodel/_equation.py`: `equation(spec, *, latex=False)`, which
   `Model.equation` calls (design §9).
+- `src/dazmodel/_estimates.py`: `estimates(spec, level)`, the coefficient
+  table (`COLUMNS`), which `Model.estimates` and `ModelSet.estimates` call
+  (design §9, D22).
 - `src/dazmodel/_cli.py`: the `dazmodel` command (`main`, the console
   script; `src/dazmodel/__main__.py` for `python -m dazmodel`). It reads
   the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`,

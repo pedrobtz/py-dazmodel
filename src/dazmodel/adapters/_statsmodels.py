@@ -203,8 +203,11 @@ def from_statsmodels(
         The raw frame the design was built from, in levels. With it, every
         column is rebuilt through `terms` and the export is refused unless
         the rebuilt design, the target and the fitted values reproduce
-        statsmodels' to 1e-10 · max(1, |value|); ``inputs.range`` and one
-        check are filled. A frame indexed by period (a ``PeriodIndex``, or
+        statsmodels' to 1e-10 · max(1, |value|), the fitted values to
+        1e-10 of the size of their sum where that is larger (Σ|x||b|
+        times the slope of the inverse link: rounding alone reaches it
+        when large terms cancel, #102); ``inputs.range`` and one check
+        are filled. A frame indexed by period (a ``PeriodIndex``, or
         periods as text) makes a time-series model: its frequency, the
         anchoring `decay` 0.5, the correction its target chain takes, and
         ``state`` (the origin, the fit's last period; the gap there; the

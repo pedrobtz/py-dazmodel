@@ -1,0 +1,33 @@
+{
+ "case": "load-set-id-segmented",
+ "description": "a segmented set's id, as the test suite stores it",
+ "file": "files/load-set-id-segmented.json",
+ "expect": {
+  "models": [
+   [
+    "retail_north",
+    "sha256:4ac4e3db4eaee15bb71b52d815746091ff2bde2a2dcf34cd52624bb35bc61977"
+   ],
+   [
+    "retail_south",
+    "sha256:625fa6e0a01f6cb4078f3f62d5bd77ca553cafe64f87a869123d59c766d96db3"
+   ],
+   [
+    "sme",
+    "sha256:d8b3b0e11e3c2db1bfa7e189fe9f648043bd3227aef32801b0ffad194989c00a"
+   ],
+   [
+    "pooled",
+    "sha256:2d23fe76ce60b28e6ccb3a244dbfcd6b7a1e9549f73100a2538f0535a09db40a"
+   ]
+  ],
+  "set_id": "sha256:4a1231438640860f746e82fc577cae8eab8f5a902539a5bf4b9708b8802303d9"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

@@ -38,7 +38,7 @@
         "inputs": {"$ref": "#/$defs/inputs"},
         "fit": {"$ref": "#/$defs/fit"},
         "provenance": {"$ref": "#/$defs/provenance"},
-        "card": {"description": "Purpose, owner, limitations, approval (0.2).", "type": "object"},
+        "card": {"$ref": "#/$defs/card"},
         "checks": {"$ref": "#/$defs/checks"}
       },
       "allOf": [
@@ -444,6 +444,30 @@
           "then": {"$comment": "swap names the terms out and in", "required": ["out", "in"]}
         }
       ]
+    },
+    "date": {
+      "description": "An ISO 8601 calendar date, 2026-12-18; readers refuse a day the month does not have (§5.5).",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "card": {
+      "description": "The model card, an annotation outside the id (§5.5, D23); other keys are ignored.",
+      "type": "object",
+      "properties": {
+        "purpose": {"type": "string"},
+        "owner": {"type": "string"},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+        "approval": {
+          "description": "Who approved the model and when, as selected names a reviewer and a date (§5.6).",
+          "type": "object",
+          "required": ["reviewer", "date"],
+          "properties": {
+            "reviewer": {"type": "string"},
+            "date": {"$ref": "#/$defs/date"}
+          }
+        },
+        "review_date": {"$ref": "#/$defs/date"}
+      }
     },
     "selected": {
       "description": "null, or the chosen model; not in the set id (§5.6).",

@@ -1,0 +1,53 @@
+{
+ "case": "seg-boolean-key-unmatched",
+ "description": "a boolean key column with no fallback: an InputError naming the key column",
+ "file": "files/seg-integer-key.json",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0
+   ],
+   "band": {
+    "type": "boolean",
+    "values": [
+     true,
+     false,
+     true,
+     false
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "retail",
+    "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   ],
+   [
+    "sme",
+    "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2"
+   ]
+  ],
+  "set_id": "sha256:7bff2d98dbd561b5d25728a0b7239c78d910b3dd3e9b3df8c28e189328b22318",
+  "error": "InputError",
+  "series": "band",
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

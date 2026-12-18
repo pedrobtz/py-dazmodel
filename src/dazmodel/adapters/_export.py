@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from dazmodel import _corrections, _inputs, _periods
+from dazmodel import _corrections, _inputs, _periods, _state
 from dazmodel._container import Model
 from dazmodel._errors import InputError, ValidationError
 from dazmodel._limits import PARITY
@@ -112,6 +112,12 @@ class Fitted:
     constant
         The column that is the library's intercept, which is the constant
         whatever its values (scikit-learn's ``intercept_``), or None.
+    size
+        The size of the sum the library computes at each row of a design
+        (one column per term, in `columns` order), on the link scale, or
+        None for Σⱼ|xⱼ||bⱼ|: the parity is measured on it (`_parity_scale`,
+        #102). scikit-learn's pipeline sums its own coefficients times the
+        scaled columns, not the folded ones times the caller's (#85).
     """
 
     library: str
@@ -131,6 +137,7 @@ class Fitted:
     params: dict = field(default_factory=dict)
     predict: Callable[[np.ndarray], np.ndarray] | None = None
     constant: str | None = None
+    size: Callable[[np.ndarray], np.ndarray] | None = None
 
 
 # --- terms and target -------------------------------------------------------------------------
@@ -515,12 +522,41 @@ def _positions(fitted: Fitted, data: _Data, need: int) -> np.ndarray:
     return np.arange(nobs)
 
 
-def _first_differing(ours: np.ndarray, theirs: np.ndarray) -> int | None:
-    """The first position where `ours` and `theirs` differ by more than `PARITY`, or None."""
+def _first_differing(
+    ours: np.ndarray, theirs: np.ndarray, scale: np.ndarray | None = None
+) -> int | None:
+    """The first position where `ours` and `theirs` differ by more than `PARITY`, or None.
+
+    `PARITY` times max(1, |theirs|), or times `scale` where that is larger:
+    the size of the sum a fitted value is (`_parity_scale`, #102). A `theirs`
+    that is not finite differs from everything: its bound would be inf (#85).
+    """
     with np.errstate(invalid="ignore"):
-        close = np.abs(ours - theirs) <= PARITY * np.maximum(1.0, np.abs(theirs))
+        bound = np.maximum(1.0, np.abs(theirs))
+        if scale is not None:
+            bound = np.maximum(bound, scale)
+        close = (np.abs(ours - theirs) <= PARITY * bound) & np.isfinite(theirs)
     bad = np.flatnonzero(~close)
     return int(bad[0]) if bad.size else None
+
+
+def _parity_scale(link: str, size: np.ndarray, mean: np.ndarray) -> np.ndarray:
+    """The size of the sum each fitted value g⁻¹(xβ) is, on the mean's scale (#102).
+
+    The linear predictor is a sum whose rounding reaches about ε·`size`, the
+    size of its terms (Σⱼ|xⱼ||bⱼ|, or what `Fitted.size` gives), whatever its
+    value: two libraries that add the same terms in another order differ by
+    that much when large terms cancel. g⁻¹ takes it to the mean's scale
+    times its slope there: 1, μ for a log link, μ(1 - μ) for a logit. A
+    wrong column, lag, row or order moves a fitted value by far more than
+    1e-10 of it.
+    """
+    with np.errstate(invalid="ignore", over="ignore"):
+        if link == "log":
+            return size * np.abs(mean)
+        if link == "logit":
+            return size * mean * (1.0 - mean)
+    return size
 
 
 def _through(chain: Chain, levels: np.ndarray, data: _Data, pos: np.ndarray, *, lag: int,
@@ -635,15 +671,6 @@ def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) ->
     return y
 
 
-def _link_scale(link: str, y: float) -> float:
-    with np.errstate(all="ignore"):
-        if link == "logit":
-            return float(np.log(y / (1.0 - y)))
-        if link == "log":
-            return float(np.log(y))
-    return float(y)
-
-
 def _refuse_history(cols: list[Column], goal: Target, data: Any) -> None:
     """Without a time layer nothing reads an earlier row (design §5.3): refuse what would."""
     how = (
@@ -754,7 +781,8 @@ def export(
     theirs = fitted.fitted
     if theirs is None:
         theirs = np.asarray(fitted.predict(x), dtype=np.float64)
-    k = _first_differing(mean, theirs)
+    size = np.abs(x) @ np.abs(fitted.estimates) if fitted.size is None else fitted.size(x)
+    k = _first_differing(mean, theirs, _parity_scale(fitted.link, size, mean))
     if k is not None:
         raise ValidationError(
             [
@@ -795,7 +823,7 @@ def export(
         )
     at = int(np.argmax(pos))
     eta = (fitted.exog if fitted.exog is not None else x) @ fitted.estimates
-    gap = _link_scale(fitted.link, float(observed[at])) - float(eta[at])
+    gap = _state.gap(fitted.link, float(observed[at]), float(eta[at]))
     if not math.isfinite(gap):
         raise ValidationError(
             [
@@ -823,18 +851,15 @@ def export(
         )
     if correction == "simulation":
         time_layer["draws"], time_layer["seed"] = DRAWS, SEED
-    anchor = {s: raw.columns[s][last - n + 1 : last + 1].tolist() for s, n in need.items() if n}
-    if goal.chain.consumed:
-        if goal.series not in raw.columns:
-            raise InputError(
-                f"the data has no column {goal.series!r}, the target, whose last "
-                f"{goal.chain.consumed} levels up to the origin {origin} its chain "
-                f"{str(goal.chain)!r} reads",
-                series=goal.series,
-            )
-        anchor[goal.series] = raw.columns[goal.series][
-            last - goal.chain.consumed + 1 : last + 1
-        ].tolist()
+    if goal.chain.consumed and goal.series not in raw.columns:
+        raise InputError(
+            f"the data has no column {goal.series!r}, the target, whose last "
+            f"{goal.chain.consumed} levels up to the origin {origin} its chain "
+            f"{str(goal.chain)!r} reads",
+            series=goal.series,
+        )
+    window = _state.windows(need, goal.series, goal.chain.consumed)
+    anchor = _state.anchor({s: raw.columns[s][: last + 1] for s in window}, window)
     state = {"origin": origin, "gap": gap, "anchor": anchor}
     fit["sample"] = {"start": raw.labels[first], "end": origin, "n": nobs}
     spec = spec_of(cols, time_layer)

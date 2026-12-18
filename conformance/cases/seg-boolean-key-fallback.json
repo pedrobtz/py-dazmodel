@@ -1,0 +1,102 @@
+{
+ "case": "seg-boolean-key-fallback",
+ "description": "a boolean key column matches no integer key (true is not 1): the fallback scores every row",
+ "file": "files/seg-integer-key-fallback.json",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0
+   ],
+   "band": {
+    "type": "boolean",
+    "values": [
+     true,
+     false,
+     true,
+     false
+    ]
+   }
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "retail",
+    "sha256:ab9ae868283b9e2108fc7ac507055df0b41caee584a3c1ffe6747db10daec157"
+   ],
+   [
+    "sme",
+    "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2"
+   ],
+   [
+    "pooled",
+    "sha256:5f498d63db46bd107ec595d718880706f0248afb8553ecf3a972c3b2c38642de"
+   ]
+  ],
+  "set_id": "sha256:bb49e64ebfe8da18adbcffe32945894326b80c4a20e5c23d07f949499b64a2f1",
+  "prediction": {
+   "mean": [
+    0.605,
+    0.588,
+    0.62,
+    0.6
+   ],
+   "levels": [
+    0.8,
+    0.95
+   ],
+   "lower": [
+    [
+     0.38859599133925204,
+     0.329824956381166,
+     0.3971066997686759,
+     0.3620973517239464
+    ],
+    [
+     0.27250775710303266,
+     0.19132897784985137,
+     0.27753733593354435,
+     0.23447634077593243
+    ]
+   ],
+   "upper": [
+    [
+     0.8214040086607479,
+     0.846175043618834,
+     0.8428933002313241,
+     0.8379026482760535
+    ],
+    [
+     0.9374922428969673,
+     0.9846710221501486,
+     0.9624626640664556,
+     0.9655236592240675
+    ]
+   ]
+  },
+  "model": [
+   "pooled",
+   "pooled",
+   "pooled",
+   "pooled"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "statsmodels": "0.15.0"
+ }
+}

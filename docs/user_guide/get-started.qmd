@@ -56,7 +56,22 @@ diff(logit(default_rate), lag=1)[t] = 0.03690596071565535 + 0.2072717023600958*d
 ```
 
 `m.equation(latex=True)` writes the same in LaTeX, and
-`m.coefficients` maps each term's name to its estimate.
+`m.coefficients` maps each term's name to its estimate. The file keeps
+the estimates' covariance too (here the HAC one the model was fitted
+with, so its tests are normal), which makes the whole coefficient table
+readable without the data or a refit:
+
+```python
+pd.DataFrame(m.estimates()).set_index("term")
+```
+
+```
+           estimate  std_error  statistic       p_value  conf_low  conf_high
+term
+const      0.036906   0.008609   4.286939  1.811521e-05  0.020033   0.053779
+d_unemp    0.207272   0.010160  20.401688  1.615417e-92  0.187359   0.227184
+hpi_g4_l2 -1.851190   0.215031  -8.608947  7.373443e-18 -2.272642  -1.429737
+```
 
 ## Levels in, levels out
 
@@ -197,9 +212,11 @@ set.routes has no route for the key of 1 row: segment = 'corporate' (1 row, at p
 ("1 row has no route and is scored by the fallback model 'churn': segment = 'corporate' (1 row, at position 1)",)
 ```
 
-Saved, the set is one file with its routes; `dazmodel predict` routes a
-CSV's rows the same way, with no `--model`, and writes the fallback's
-note to stderr.
+The prediction's `model` names the model that scored each row, the
+fallback's included, and `frame()` shows it in a `model` column. Saved,
+the set is one file with its routes; `dazmodel predict` routes a CSV's
+rows the same way, with no `--model`, writes that `model` column first
+and the fallback's note to stderr.
 
 ## Ids that survive re-anchoring
 
@@ -304,7 +321,8 @@ dm.load("fitted.json").names
 
 The command line does the same without writing Python, and without
 pandas. `show` prints the models, their fit statistics, ids and
-equations:
+equations (with `--estimates`, each equation's coefficient table under
+it):
 
 ```sh
 dazmodel show models.json

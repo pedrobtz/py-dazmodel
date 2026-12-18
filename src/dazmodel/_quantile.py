@@ -1,4 +1,6 @@
-"""Quantiles of the normal and Student t distributions, in pure Python (design D13, §8.5).
+"""Quantiles and upper tails of the normal and Student t distributions, in pure Python.
+
+Design D13, §8.5 (the quantiles) and §9 (the tails, for `Model.estimates`' p-values).
 
 NumPy is the only required dependency, so the t quantile is not scipy's:
 it inverts the t distribution's upper tail by safeguarded Newton steps,
@@ -21,12 +23,29 @@ of freedom. There, t² / df overflows a double before the quantile does
 in ln(t² / df); a quantile past the largest double is infinite, below
 about 0.003 degrees of freedom (#49). The normal quantile is the
 standard library's (Wichura's AS 241).
+
+The upper tail `t_sf` is the same continued fraction below 1,000 degrees of
+freedom, where its error stays below about 1e-13. From there on, where the
+fraction converges slowly enough that stopping at a step of 1e-16 leaves an
+error growing to about 4e-11 at 10^6 degrees of freedom (#84), it is
+DiDonato and Morris's asymptotic expansion of I_x(a, b) for a large and
+b <= 1 (TOMS 708's BGRAT, 1992, §9), with b = 1/2: the normal tail of
+sqrt(2z), z = (df/2 - 1/4) ln(1 + t²/df) (Hill's transformation, 1970),
+times a series in 1/(df/2 - 1/4)² whose terms fall like
+(ln(1 + t²/df) / 2)^(2n) / (2n + 1)!. Both agree with mpmath to a relative
+1e-13, and in the far tail, where the tail is about exp(-z), to
+5e-16 · |ln p|: z carries the rounding of t²/df, as in any binary64
+evaluation. `tests/test_tquantile.py` compares them with `scipy.stats.t.sf`
+to a relative 1e-12 over df 0.1 to 10^7, wherever scipy's tail is a normal
+double, and with mpmath past t = 1e150, where t² overflows and scipy's tail
+does not hold. The normal tail is `math.erfc`.
 """
 
+import functools
 import math
 from statistics import NormalDist
 
-__all__ = ["normal_quantile", "t_quantile"]
+__all__ = ["normal_quantile", "normal_sf", "t_quantile", "t_sf"]
 
 _NORMAL = NormalDist()
 _EPS = 1e-16
@@ -48,6 +67,13 @@ _STIRLING = (
 _SERIES_FROM = 20.0
 # From here on the expansion in 1/df is exact to rounding; below, Newton on the tail.
 _EXPANSION_FROM = 2000.0
+# From here on `t_sf` is the asymptotic expansion of the tail; below, its continued fraction.
+_TAIL_EXPANSION_FROM = 1000.0
+_SQRT_PI = math.sqrt(math.pi)
+# Past this z = s², exp(s²) erfc(s) is its asymptotic series (exp(s²) overflows near 709.8).
+_ERFCX_SERIES_FROM = 26.0
+# Past this z the tail, below exp(-z), is no double: it is 0.
+_TAIL_UNDERFLOW = 750.0
 
 
 def _check_probability(p: float) -> float:
@@ -130,6 +156,70 @@ def _continued_fraction(a: float, b: float, x: float) -> float:
     raise ArithmeticError(msg)  # pragma: no cover
 
 
+@functools.cache
+def _bgrat_coefficients(terms: int = 30) -> tuple[float, ...]:
+    """BGRAT's d_n for b = 1/2, n = 1..`terms` (DiDonato and Morris 1992, (9.6) and (9.7)).
+
+    With c_n = 1 / (2n + 1)!, d_n = (b - 1) c_n + (1/n) Σ_{i<n} (i b - n) c_i d_{n-i}.
+    """
+    c: list[float] = []
+    d: list[float] = []
+    cn = 1.0
+    for n in range(1, terms + 1):
+        cn /= (2 * n) * (2 * n + 1)
+        c.append(cn)
+        s = sum((0.5 * i - n) * c[i - 1] * d[n - 1 - i] for i in range(1, n))
+        d.append(-0.5 * cn + s / n)
+    return tuple(d)
+
+
+def _erfcx(s: float) -> float:
+    """exp(s²) erfc(s) for s >= 0, accurate to a few units of s² times the rounding."""
+    if s < _ERFCX_SERIES_FROM:
+        return math.exp(s * s) * math.erfc(s)
+    w = 2.0 * s * s  # 1 - 1/(2s²) + 3/(2s²)² - ...: below 1e-30 after 12 terms at s = 26
+    term = out = 1.0
+    for k in range(1, 12):
+        term *= -(2 * k - 1) / w
+        out += term
+    return out / (s * _SQRT_PI)
+
+
+def _t_tail_expansion(t: float, df: float) -> float:
+    """P(T > t) for t > 0 and df from `_TAIL_EXPANSION_FROM`: BGRAT with a = df/2, b = 1/2.
+
+    I_x(a, 1/2) = u (Q(1/2, z) / r + Σ d_n j_n) (DiDonato and Morris 1992, §9), with
+    x = df / (df + t²), nu = a - 1/4, z = -nu ln x, Q(1/2, z) = erfc(√z),
+    r = √z e^-z / √π and u = r Γ(a + 1/2) / (Γ(a) √nu). Here the sum is divided
+    through by Q / r, so e^±z never meet: I_x = erfc(√z) Γ(a + 1/2) / (Γ(a) √nu)
+    (1 + Σ d_n j_n r / Q), and j_n's recurrence carries r / Q.
+    """
+    a = 0.5 * df
+    nu = a - 0.25
+    log1p_r = math.log1p(t * t / df)  # -ln x, without cancellation; inf past the largest double
+    z = nu * log1p_r
+    if z > _TAIL_UNDERFLOW:
+        return 0.0
+    s = math.sqrt(z)
+    front = 0.5 * math.exp(_log_gamma_ratio(a) - 0.5 * math.log(nu)) * math.erfc(s)
+    r_over_q = s / (_SQRT_PI * _erfcx(s))
+    v = 0.25 / (nu * nu)
+    t2 = 0.25 * log1p_r * log1p_r
+    j = total = power = 1.0
+    # From 1,000 degrees of freedom the series converges to 1e-16 within 12 terms (#84); the
+    # coefficients are computed on first use, not at import, so mutation testing reaches them.
+    for n, d in enumerate(_bgrat_coefficients(), start=1):
+        b2n = 2 * n - 1.5  # b + 2(n - 1)
+        j = (b2n * (b2n + 1.0) * j + (z + b2n + 1.0) * power * r_over_q) * v
+        power *= t2
+        dj = d * j
+        total += dj
+        if abs(dj) <= _EPS * total:
+            return front * total
+    msg = "the t tail's asymptotic expansion did not converge"  # pragma: no cover
+    raise ArithmeticError(msg)  # pragma: no cover
+
+
 def _t_tail(t: float, df: float, log_beta: float) -> float:
     """P(T > t) for t > 0, with `log_beta` = ln B(df/2, 1/2)."""
     a = 0.5 * df
@@ -197,6 +287,80 @@ def _t_upper(tail: float, df: float) -> float:
             return new
         t = new
     return t  # pragma: no cover - Newton converges in a handful of steps
+
+
+def normal_sf(x: float) -> float:
+    """The standard normal distribution's upper tail, P(Z > x).
+
+    Parameters
+    ----------
+    x
+        A number; infinities give 0 and 1, NaN is refused.
+
+    Returns
+    -------
+    float
+        ``erfc(x / √2) / 2``, relative to a few units of x² times the rounding.
+
+    Raises
+    ------
+    ValueError
+        When `x` is NaN.
+    """
+    x = float(x)
+    if math.isnan(x):
+        raise ValueError("the normal tail of NaN is not defined")
+    # The tail at |x|, reflected for x < 0, so that normal_sf(-x) == 1 - normal_sf(x) exactly:
+    # erfc(-a) is not 2 - erfc(a) to the last bit in every libm (glibc differs from macOS's).
+    tail = 0.5 * math.erfc(abs(x) / math.sqrt(2.0))
+    return tail if x >= 0.0 else 1.0 - tail
+
+
+def t_sf(t: float, df: float) -> float:
+    """Student's t distribution's upper tail, P(T > t), with `df` degrees of freedom.
+
+    Parameters
+    ----------
+    t
+        A number; infinities give 0 and 1, NaN is refused.
+    df
+        Degrees of freedom, positive; need not be an integer. Infinity
+        gives the normal tail.
+
+    Returns
+    -------
+    float
+        ``t_sf(-t, df) == 1 - t_sf(t, df)``; 0 where the tail is below the
+        smallest double.
+
+    Raises
+    ------
+    ValueError
+        When `t` is NaN or `df` is not positive.
+
+    Examples
+    --------
+    >>> round(2 * t_sf(2.228138851986, 10), 12)
+    0.05
+    """
+    t = float(t)
+    df = float(df)
+    if not df > 0.0:
+        raise ValueError(f"the degrees of freedom must be positive, not {df!r}")
+    if math.isnan(t):
+        raise ValueError("the t tail of NaN is not defined")
+    if df == math.inf:
+        return normal_sf(t)  # reflected for t < 0 there, as below
+    x = abs(t)
+    if x == 0.0:
+        return 0.5
+    if x == math.inf:
+        tail = 0.0
+    elif df >= _TAIL_EXPANSION_FROM:
+        tail = _t_tail_expansion(x, df)
+    else:
+        tail = _t_tail(x, df, 0.5 * math.log(math.pi) - _log_gamma_ratio(0.5 * df))
+    return tail if t > 0.0 else 1.0 - tail
 
 
 def t_quantile(p: float, df: float) -> float:

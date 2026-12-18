@@ -12,6 +12,8 @@ fit: its `Design` builds the fitted design and the future one, statsmodels'
 `get_prediction` scores that, `dazflow`'s `adjustment` anchors it with the
 fit's last residual and its `back_transform` takes it to the target's
 levels, as design §12.1 does for scoring.
+A re-anchored export (`Model.reanchor`, #94) is compared with the export at
+its new origin, and with `dazflow`'s projection from that origin.
 
 The `core` tests run without statsmodels: the adapters import, refuse an
 object they do not know, and export a results object recognised by its
@@ -521,6 +523,96 @@ def test_parity_holds_to_1e_10_absolute_below_1_and_relative_above(path, delta, 
         )
 
 
+def _offsetting(level, eps, seed):
+    """Issue #102's fit: two columns at `level`, nearly collinear, with offsetting coefficients.
+
+    Each fitted value is a sum of terms about 1e6 times its size, so rounding alone moves
+    it by more than 1e-10 · max(1, |fitted value|).
+    """
+    import pandas as pd
+    import statsmodels.api as sm
+
+    n = 60
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal(n)
+    x1 = level + z
+    x2 = level + z + eps * rng.standard_normal(n)
+    y = (x1 - x2) / eps + 0.1 * rng.standard_normal(n)
+    df = pd.DataFrame({"x1": x1, "x2": x2, "y": y}, index=pd.period_range("2000Q1", periods=n, freq="Q"))  # fmt: skip
+    return sm.OLS(df["y"], sm.add_constant(df[["x1", "x2"]])).fit(), df
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(("level", "eps"), [(100, 1e-3), (1000, 1e-3), (1000, 1e-2), (10000, 1e-2)])
+def test_a_fit_whose_terms_are_much_larger_than_its_fitted_values_exports_issue_102(level, eps):
+    # The reproduction of #102: refused 0, 20, 0 and 19 times of 20 when the parity was
+    # measured on max(1, |fitted value|) alone; the sum's scale, Σ|x||β|, passes them all.
+    for seed in range(20):
+        res, df = _offsetting(level, eps, seed)
+
+        model = dm.from_statsmodels(res, data=df)
+
+        assert [t["estimate"] for t in model.spec["terms"]] == res.params.tolist()
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(
+    "wrong",
+    ["a column shifted by one period", "a wrong lag", "a wrong column order"],
+)
+def test_a_wrong_rebuild_of_such_a_fit_is_still_refused_issue_102(wrong):
+    import statsmodels.api as sm
+
+    res, df = _offsetting(1000, 1e-3, 0)
+    terms, data = None, df.copy()
+    if wrong == "a column shifted by one period":
+        data["x1"] = np.roll(df["x1"].to_numpy(), 1)
+    elif wrong == "a wrong lag":
+        # Fitted on all periods but the first, which data keeps for the lag to read.
+        res = sm.OLS(df["y"].iloc[1:], sm.add_constant(df[["x1", "x2"]].iloc[1:])).fit()
+        terms = {"x1": {"series": "x1", "lag": 1}}
+    else:
+        terms = {"x1": "x2", "x2": "x1"}
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, terms=terms, data=data)
+
+    assert caught.value.problems[0][0] == "/spec/terms/1"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+def test_the_fitted_values_parity_is_measured_on_the_scale_of_the_sum_issue_102(factor, loads):
+    # Columns at 1e6 with offsetting coefficients: the fitted values are 1.5 to 3.5 and the
+    # sums of their terms' sizes about 2e6, every number exact in binary64. statsmodels'
+    # fitted values are off at row 0 by `factor` times 1e-10 of that sum: 1.3e5 times
+    # 1e-10 · max(1, |fitted value|), yet within the rounding of a sum of that size.
+    exog = np.column_stack([np.ones(4), 1e6 + np.array([1.0, 2.0, 4.0, 3.0]), 1e6 + np.array([0.0, 0.0, 1.0, 1.0])])  # fmt: skip
+    params = np.array([0.5, 1.0, -1.0])
+    sizes = np.abs(exog) @ np.abs(params)
+    assert sizes[0] == 2000001.5
+    shift = np.array([factor * 1e-10 * sizes[0], 0.0, 0.0, 0.0])
+    endog = exog @ params + [0.1, -0.1, 0.1, -0.1]
+    model = _fake("statsmodels.regression.linear_model", "OLS", endog=endog, exog=exog,
+                  exog_names=["const", "x1", "x2"], endog_names="y",
+                  data=types.SimpleNamespace(row_labels=None))  # fmt: skip
+    res = _fake(
+        "statsmodels.regression.linear_model", "RegressionResultsWrapper", model=model,
+        params=params, cov_type="nonrobust", cov_kwds={}, mse_resid=0.04, df_resid=1.0,
+        use_t=True, rsquared=0.9, rsquared_adj=0.8, aic=1.0, bic=2.0, llf=3.0, scale=0.04,
+        cov_params=lambda: np.eye(3) * 0.01, predict=lambda: exog @ params + shift,
+    )  # fmt: skip
+    data = {"x1": exog[:, 1], "x2": exog[:, 2], "y": endog}
+
+    if loads:
+        assert dm.from_statsmodels(res, data=data).spec["terms"][1]["estimate"] == 1.0
+    else:
+        with pytest.raises(ValidationError) as caught:
+            dm.from_statsmodels(res, data=data)
+        ((pointer, message),) = caught.value.problems
+        assert pointer == "/spec/terms" and "row 0" in message
+
+
 @pytest.mark.oracle("statsmodels", "pandas")
 def test_a_column_terms_names_that_the_fit_lacks_is_refused_with_the_columns():
     res, _train, _new = _fit("OLS")
@@ -813,13 +905,17 @@ def _future(res, levels, design, paths):
     return ahead, exog
 
 
-def _dazflows(res, levels, design, chain_text, levels_asked, *, simulated=False):
-    """`dazflow`'s projection of the fit `res` under SCENARIOS: one Forecast per scenario."""
+def _dazflows(res, levels, design, chain_text, levels_asked, *, simulated=False, gap=None):
+    """`dazflow`'s projection of the fit `res` under SCENARIOS: one Forecast per scenario.
+
+    From the end of `design` and `levels`, with the fit's last residual as the
+    gap unless `gap` is given (a later origin's).
+    """
     from dazflow.models import Forecast
     from dazflow.steps.forecast import adjustment, back_transform
     from scipy import stats
 
-    gap = float(res.resid.iloc[-1])
+    gap = float(res.resid.iloc[-1]) if gap is None else gap
     chain = [str(o) for o in dm.parse_chain(chain_text)]
     out = {}
     for name, paths in SCENARIOS.items():
@@ -1148,14 +1244,15 @@ def test_a_fit_on_arrays_needs_data_as_long_as_its_sample():
 
 
 @pytest.mark.oracle("statsmodels", "dazflow", "pandas")
-def test_a_gap_with_no_value_on_the_links_scale_is_refused():
-    res, levels, _ = _ts_fit(glm=True, levels=_quarterly(last_rate=0.0))
+@pytest.mark.parametrize("last", [0.0, 1.0])  # 1.0 raised ZeroDivisionError before #94
+def test_a_gap_with_no_value_on_the_links_scale_is_refused(last):
+    res, levels, _ = _ts_fit(glm=True, levels=_quarterly(last_rate=last))
 
     with pytest.raises(ValidationError) as caught:
         dm.from_statsmodels(res, terms=DRIVER_TERMS, data=levels)
 
     ((pointer, message),) = caught.value.problems
-    assert pointer == "/state/gap" and "logit" in message and "0.0" in message
+    assert pointer == "/state/gap" and "logit" in message and repr(last) in message
 
 
 @pytest.mark.oracle("statsmodels", "dazflow", "pandas")
@@ -1173,6 +1270,123 @@ def test_a_time_series_export_saves_loads_and_rescores_its_check(tmp_path):
     check = model.checks[0]
     scenario = {k: list(v) for k, v in check["input"].items()}
     assert list(model.predict({"s": scenario}, levels=()).mean) == list(check["mean"])
+
+
+# --- re-anchoring an export (#94, D25) --------------------------------------------------------
+
+CHAINS = ["", "diff(lag=1)", "log", "boxcox(lmbda=0.5)", "logit, diff(lag=1)", "growth(lag=4)"]
+
+
+def _gap_at(res, chain_text, levels, *, glm=False):
+    """The gap at `levels`' last period, from `dazflow`'s design there and statsmodels' η."""
+    import statsmodels.api as sm
+
+    y, X = _design(chain_text, levels).frames(levels)
+    exog = sm.add_constant(X, has_constant="add")
+    if glm:
+        eta = float(np.asarray(res.predict(exog, which="linear"))[-1])
+        return math.log(y.iloc[-1] / (1 - y.iloc[-1])) - eta
+    return float(y.iloc[-1]) - float(np.asarray(res.predict(exog))[-1])
+
+
+def _expected_anchor(levels, chain_text):
+    out = {
+        "unemployment": levels["unemployment"][-1:].tolist(),
+        "hpi": levels["hpi"][-6:].tolist(),
+    }
+    consumed = dm.parse_chain(chain_text).consumed
+    if consumed:
+        out["rate"] = levels["rate"][-consumed:].tolist()
+    return out
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas", "scipy")
+@pytest.mark.parametrize("chain", ["", "diff(lag=1)", "log", "boxcox(lmbda=0.5)", "growth(lag=1)", "growth(lag=4)"])  # fmt: skip
+def test_a_reanchored_export_projects_as_dazflow_projects_from_the_new_origin(chain):
+    # The chains `dazflow` projects as dazmodel does at the export's own origin (above).
+    # The fit ends at 2021Q4; four more quarters are observed, and the model moves to 2022Q4.
+    levels_asked = (0.5, 0.8, 0.95)
+    longer = _quarterly(n=44)
+    res, levels, _ = _ts_fit(chain, levels=longer.iloc[:40])
+    target = {"series": "rate", "chain": chain}
+    model = dm.from_statsmodels(res, target=target, terms=DRIVER_TERMS, data=levels)
+
+    moved = model.reanchor(longer)
+
+    gap = _gap_at(res, chain, longer)
+    assert moved.state["origin"] == "2022Q4" == str(longer.index[-1])
+    assert moved.state["gap"] == pytest.approx(gap, rel=1e-12, abs=1e-15)
+    assert moved.to_dict()["state"]["anchor"] == _expected_anchor(longer, chain)
+    assert moved.spec == model.spec and moved.id == model.id
+    simulated = chain.startswith("growth")
+    theirs = _dazflows(
+        res, longer, _design(chain, longer), chain, levels_asked, simulated=simulated, gap=gap
+    )
+    _assert_equal_to_dazflow(moved.predict(SCENARIOS, levels=levels_asked), theirs, levels_asked)
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas")
+@pytest.mark.parametrize("chain", CHAINS)
+def test_reanchoring_takes_the_state_an_export_at_that_origin_takes(chain):
+    # The export at 2022Q4 is the oracle: re-anchored back to 2021Q4 and forward again, the
+    # model has its state, and projects as it does. The anchor is the data's levels, bit for
+    # bit; the gap's η is rebuilt from the spec, not the library's design, so it equals the
+    # export's to the parity of design §10.1 (bit for bit here but for growth's last bit).
+    longer = _quarterly(n=44)
+    res, _, _ = _ts_fit(chain, levels=longer)
+    target = {"series": "rate", "chain": chain}
+    at_end = dm.from_statsmodels(res, target=target, terms=DRIVER_TERMS, data=longer)
+
+    earlier = at_end.reanchor(longer.iloc[:40])
+    again = earlier.reanchor(longer)
+
+    assert earlier.state["origin"] == "2021Q4"
+    assert earlier.to_dict()["state"]["anchor"] == _expected_anchor(longer.iloc[:40], chain)
+    assert earlier.state["gap"] == pytest.approx(
+        _gap_at(res, chain, longer.iloc[:40]), rel=1e-12, abs=1e-15
+    )
+    assert again.state["origin"] == at_end.state["origin"]
+    assert again.state["anchor"] == at_end.state["anchor"]
+    assert again.state["gap"] == pytest.approx(at_end.state["gap"], rel=1e-12, abs=1e-15)
+    np.testing.assert_allclose(
+        again.predict(SCENARIOS).mean, at_end.predict(SCENARIOS).mean, rtol=1e-12, atol=1e-15
+    )
+    assert again.id == earlier.id == at_end.id
+    assert at_end.checks and again.checks is None
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas")
+def test_a_reanchored_glm_takes_its_gap_on_the_link_scale():
+    longer = _quarterly(n=44)
+    res, levels, _ = _ts_fit(glm=True, levels=longer.iloc[:40])
+    model = dm.from_statsmodels(res, terms=DRIVER_TERMS, data=levels)
+
+    moved = model.reanchor(longer)
+
+    gap = _gap_at(res, "", longer, glm=True)
+    assert moved.state["gap"] == pytest.approx(gap, rel=1e-12)
+    assert moved.state["gap"] != pytest.approx(model.state["gap"])
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas")
+def test_a_reanchored_export_saves_loads_and_keeps_its_id(tmp_path):
+    longer = _quarterly(n=44)
+    res, levels, _ = _ts_fit("diff(lag=1)", levels=longer.iloc[:40])
+    model = dm.from_statsmodels(
+        res, target={"series": "rate", "chain": "diff(lag=1)"}, terms=DRIVER_TERMS, data=levels
+    )
+    before = model.to_dict()
+
+    moved = model.reanchor(longer)
+    moved.save(tmp_path / "moved.json")
+    (back,) = dm.load(tmp_path / "moved.json")
+
+    assert back == moved and back.id == model.id
+    assert back.state["origin"] == "2022Q4"
+    assert model.to_dict() == before
+    assert {k: v for k, v in moved.to_dict().items() if k not in ("state", "checks")} == {
+        k: v for k, v in before.items() if k not in ("state", "checks")
+    }
 
 
 # --- without statsmodels (core) ---------------------------------------------------------------

@@ -1,12 +1,17 @@
 """The command line (design §9): ``dazmodel show``, ``validate`` and ``predict``.
 
+``show`` prints a model's card, when it has one, under its equation (#93);
+``show --estimates`` adds each model's coefficient table (`Model.estimates`,
+at the level 0.95) after it, aligned as the models' table is.
+
 NumPy only: the scenarios are read with the standard library's `csv` into
 the mapping form `Model.predict` takes (design §8.1), and the prediction is
 written with it, each number in shortest round-trip form, as pandas'
 ``to_csv`` writes ``Prediction.frame()``. pandas is never imported.
 
 A segmented file's rows are routed as `ModelSet.predict` routes them
-(design §8.7), each key column read as its routes' values are written.
+(design §8.7), each key column read as its routes' values are written, and
+the output starts with a ``model`` column naming each row's model.
 
 Every refusal of the library (a `DazmodelError`), a file that cannot be
 opened, a model the file does not have and a CSV that is not a table of
@@ -25,7 +30,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any, TextIO
 
-from dazmodel import _inputs, _periods, _segmented
+from dazmodel import _estimates, _inputs, _periods, _segmented
 from dazmodel._container import Model, ModelSet, load
 from dazmodel._errors import AmbiguousModelError, DazmodelError, InputError
 
@@ -40,6 +45,9 @@ _POSITION = re.compile(r"[0-9]+", re.ASCII)
 # The column that names a row's scenario, and the optional one that names its period.
 SCENARIO = "scenario"
 PERIOD = "period"
+
+# The column of a segmented set's output that names each row's model (#87).
+MODEL = "model"
 
 
 class _Refusal(Exception):
@@ -61,6 +69,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     show = commands.add_parser("show", help="print a file's models and their equations")
     show.add_argument("file", help="a dazmodel/1 file")
+    show.add_argument(
+        "--estimates",
+        action="store_true",
+        help="print each model's coefficient table under its equation: estimate, standard "
+        "error, statistic, two-sided p-value and 95%% confidence interval",
+    )
     validate = commands.add_parser("validate", help="check a file as load does")
     validate.add_argument("file", help="a dazmodel/1 file")
     predict = commands.add_parser("predict", help="score a model on the rows of a CSV")
@@ -101,21 +115,24 @@ def _cell(value: Any) -> str:
     return str(value)
 
 
-def _table(ms: ModelSet) -> list[str]:
-    """``ms.table()`` as aligned text: the id cut to a prefix, the terms counted."""
-    rows = ms.table()
-    header = list(rows[0])
-    cells = [header]
-    for row in rows:
-        values = dict(row, id=row["id"][:19], terms=len(row["terms"]))
-        cells.append([_cell(values[key]) for key in header])
+def _aligned(header: list[str], rows: list[dict[str, Any]], indent: str = "") -> list[str]:
+    """`rows` under `header` as text columns, two spaces apart, each cell as `_cell` writes it."""
+    cells = [header] + [[_cell(row[key]) for key in header] for row in rows]
     widths = [max(len(line[k]) for line in cells) for k in range(len(header))]
     return [
-        "  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip() for line in cells
+        indent + "  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip()
+        for line in cells
     ]
 
 
-def _show(path: str) -> str:
+def _table(ms: ModelSet) -> list[str]:
+    """``ms.table()`` as aligned text: the id cut to a prefix, the terms counted."""
+    rows = ms.table()
+    values = [dict(row, id=row["id"][:19], terms=len(row["terms"])) for row in rows]
+    return _aligned(list(rows[0]), values)
+
+
+def _show(path: str, estimates: bool = False) -> str:
     ms = load(path)
     chosen = _selected(ms)
     heading = f"{path}: {_count(len(ms))}"
@@ -128,8 +145,37 @@ def _show(path: str) -> str:
     if segmented:
         lines += ["", *_routes(ms)]
     for m in ms:
-        lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}"]
+        lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}", *_card(m.card)]
+        if estimates:  # #84: the coefficient table, at the level 0.95
+            lines += ["", *_aligned(list(_estimates.COLUMNS), m.estimates(), "  ")]
     return "\n".join(lines) + "\n"
+
+
+# The card's fields `show` prints, in this order; other keys of a card are not read (§5.5).
+_CARD = ("purpose", "owner", "limitations", "approval", "review_date")
+
+
+def _card(card: Any) -> list[str]:
+    """A blank line, then the card's fields as ``key  value`` lines; nothing without a card.
+
+    Each limitation is a line of its own, under the first; the approval is
+    ``reviewer, date``.
+    """
+    rows: list[tuple[str, str]] = []
+    for key in _CARD:
+        if card is None or key not in card:
+            continue
+        value = card[key]
+        if key == "limitations":
+            rows += [(key if i == 0 else "", text) for i, text in enumerate(value)]
+        elif key == "approval":
+            rows.append((key, f"{value['reviewer']}, {value['date']}"))
+        else:
+            rows.append((key, value))
+    if not rows:
+        return []
+    width = max(len(key) for key, _ in rows)
+    return ["", *(f"  {key.ljust(width)}  {value}".rstrip() for key, value in rows)]
 
 
 def _routes(ms: ModelSet) -> list[str]:
@@ -293,6 +339,9 @@ def _write(prediction: Any, out: TextIO) -> None:
     if prediction.scenario is not None:
         header += [SCENARIO, PERIOD]
         columns += [list(prediction.scenario), list(prediction.period)]
+    if prediction.model is not None:  # a segmented set's: each row's model (#87)
+        header.append(MODEL)
+        columns.append(list(prediction.model))
     header.append("mean")
     columns.append([repr(v) for v in prediction.mean.tolist()])
     for i, level in enumerate(prediction.levels):
@@ -377,8 +426,8 @@ def _emit(stream: TextIO, text: str, errors: str = "surrogateescape") -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line on `argv` (``sys.argv[1:]`` by default); return the exit status.
 
-    ``dazmodel show FILE`` prints the table of `ModelSet.table` and each
-    model's equation; ``dazmodel validate FILE`` loads the file as `load`
+    ``dazmodel show FILE [--estimates]`` prints the table of `ModelSet.table`
+    and each model's equation (and its `Model.estimates`); ``dazmodel validate FILE`` loads the file as `load`
     does and says it is valid; ``dazmodel predict FILE CSV [--model MODEL]``
     writes the prediction as CSV on stdout, routing a segmented file's rows
     (design §9).
@@ -388,7 +437,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     notes: tuple[str, ...] = ()
     try:
         if args.command == "show":
-            text = _show(args.file)
+            text = _show(args.file, args.estimates)
         elif args.command == "validate":
             text = _validate(args.file)
         else:

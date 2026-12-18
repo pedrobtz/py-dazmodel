@@ -27,11 +27,13 @@ from typing import Any, Self, SupportsIndex, overload
 from dazmodel import (
     _corrections,
     _equation,
+    _estimates,
     _json,
     _periods,
     _predict,
     _schema,
     _segmented,
+    _state,
 )
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
@@ -166,14 +168,34 @@ def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
     return []
 
 
+def _card_problems(card: Any, base: str, found: _schema.Found) -> list[Problem]:
+    """The card's dates name days of the calendar: the schema's pattern allows 2026-02-30."""
+    approval = card.get("approval") if isinstance(card, Mapping) else None
+    dates = (
+        ("review_date", card.get("review_date") if isinstance(card, Mapping) else None),
+        ("approval/date", approval.get("date") if isinstance(approval, Mapping) else None),
+    )
+    out: list[Problem] = []
+    for key, value in dates:
+        where = f"{base}/card/{key}"
+        if isinstance(value, str) and where not in found:
+            try:
+                datetime.date.fromisoformat(value)
+            except ValueError:
+                out.append((where, f"{value!r} is not a day of the calendar (§5.5)"))
+    return out
+
+
 def _model_problems(entry: Any, base: str, found: _schema.Found) -> list[Problem]:
     """The checks of one model entry that its schema cannot state (design §7.3).
 
     `found` indexes the schema's problems: the id is compared only when the spec
     and the id passed the schema, since the hash of a broken spec says nothing.
     """
-    out: list[Problem] = []
-    if not isinstance(entry, Mapping) or not isinstance(entry.get("spec"), Mapping):
+    if not isinstance(entry, Mapping):
+        return []
+    out = _card_problems(entry.get("card"), base, found)
+    if not isinstance(entry.get("spec"), Mapping):
         return out
     spec = entry["spec"]
     checkable = f"{base}/spec" not in found and f"{base}/id" not in found
@@ -699,7 +721,14 @@ class Model:
 
     @property
     def card(self) -> Mapping[str, Any] | None:
-        """The model card: purpose, owner and limitations (design §5.5), or None."""
+        """The model card (design §5.5, D23), or None.
+
+        ``purpose`` and ``owner`` are strings, ``limitations`` a tuple of
+        strings, ``approval`` a mapping of ``reviewer`` and ``date``, and
+        ``review_date`` an ISO date (``"2027-06-30"``); every key is
+        optional, and any other key is kept, unread. The card is an
+        annotation: it is outside the id, so editing it keeps the model's id.
+        """
         return self._annotations.get("card")
 
     @property
@@ -715,6 +744,54 @@ class Model:
         passes (design §5.3): ``m.coefficients["d_unemp"]``.
         """
         return MappingProxyType({t["name"]: float(t["estimate"]) for t in self._spec["terms"]})
+
+    def estimates(self, level: float = 0.95) -> list[dict[str, Any]]:
+        """The coefficient table, from the file alone: one row per term (design §9).
+
+        Each row has ``term``, ``estimate``, ``std_error`` (the square root of
+        the stored covariance's diagonal, on the input scale), ``statistic``
+        (estimate / std_error), ``p_value`` (two-sided, under
+        ``uncertainty.dist``: Student t with ``df``, or the normal) and
+        ``conf_low`` and ``conf_high`` (estimate ± q · std_error, q as the
+        intervals of `predict` take it at `level`), in ``spec.terms`` order.
+        For a statsmodels fit these are its ``params``, ``bse``,
+        ``tvalues``, ``pvalues`` and ``conf_int(1 - level)``. Plain values,
+        so ``pandas.DataFrame(m.estimates())`` is the frame.
+
+        A term whose variance is 0 has a std_error of 0.0, no statistic or
+        p-value (None) and an interval that is its estimate; one whose
+        variance is negative (the file's covariance is not checked to be
+        positive semi-definite) has None for all five. Without
+        ``uncertainty`` (a scikit-learn model) every column but the estimate
+        is None.
+
+        Parameters
+        ----------
+        level
+            The confidence intervals' level, a binary64 number strictly
+            between 0 and 1, as `predict` takes one.
+
+        Returns
+        -------
+        list of dict
+
+        Raises
+        ------
+        InputError
+            When `level` is not such a level, as `predict` refuses it.
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> unc = {"covariance": {"type": "nonrobust", "matrix": [[0.04]]}, "dist": "normal"}
+        >>> m = dm.Model("y", {"kind": "linear", "target": {"series": "y"},
+        ...                    "terms": [{"name": "const", "type": "const", "estimate": 0.5}],
+        ...                    "uncertainty": unc})
+        >>> row = m.estimates()[0]
+        >>> row["std_error"], row["statistic"], round(row["p_value"], 6)
+        (0.2, 2.5, 0.012419)
+        """
+        return _estimates.estimates(self._spec, level)
 
     def equation(self, *, latex: bool = False) -> str:
         """The model's linear predictor written as an equation (design §8.2, §9).
@@ -865,6 +942,78 @@ class Model:
         array([0.1783, 0.1261])
         """
         return _predict.predict(self, data, levels=levels, history=history, what=what)
+
+    def reanchor(self, history: Any, *, origin: Any = None) -> "Model":
+        """The same model with a new `state`, at a later (or another) origin (design §5.4, D25).
+
+        The new ``state`` is what an adapter's export takes from the fit's
+        data (§10.1), here from `history`: ``origin``; ``gap``, the observed
+        target at the origin on the model's scale (through its chain, or the
+        link) minus the linear predictor η there, which the anchoring adds
+        to the forecast (§8.3); and ``anchor``, each series' levels up to the
+        origin that its chains and lags read. ``spec`` is unchanged, so the
+        id is too (§5.2, D11). The stored ``checks`` are dropped: they were
+        computed from the old state (§8.6), and rewriting them with this
+        package's own `predict` would certify itself. Every other
+        annotation is kept as it is, and a model taken from a `ModelSet`
+        with a ``set`` block still cites that set when saved, as the set id
+        does not hash ``state`` (§5.6). The model itself is not changed: a
+        new `Model` is returned, validated as `Model.from_dict` validates.
+
+        Parameters
+        ----------
+        history
+            The levels, oldest first, of the target and of every series the
+            terms read: a pandas DataFrame indexed by consecutive periods (a
+            ``PeriodIndex`` or periods as text), or a mapping of series names
+            to arrays of levels, each ending at `origin`. Each series needs
+            the levels its chains and lags read before the origin, and its
+            level there. Other columns are not read.
+        origin
+            The new origin, a period of ``spec.time.frequency`` (``"2026Q2"``,
+            or a pandas ``Period``). With a frame, None takes the last period
+            at which every series has a value, and a period given must be one
+            of the frame's; with a mapping it is required.
+
+        Returns
+        -------
+        Model
+
+        Raises
+        ------
+        InputError
+            A model without ``spec.time``; `history` without a series the
+            model reads, too short for its chains and lags, not ending at
+            `origin` (or not containing it), whose periods are not
+            consecutive, holding a value that is not a finite number or lies
+            outside a chain's domain where it is read; an `origin` that is not
+            a period, or missing with a mapping; a gap that is not finite (a
+            0 or 1 target under a ``logit`` link), naming the series and
+            period (`InputError.series`, `InputError.period`).
+        UnsupportedError
+            A model with AR errors (``spec.errors``).
+        TypeError
+            When `history` is neither a DataFrame nor a mapping.
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> m = dm.Model("y", {"kind": "linear", "target": {"series": "y"},
+        ...                    "terms": [{"name": "const", "type": "const", "estimate": 1.0},
+        ...                              {"name": "x", "type": "series", "series": "x",
+        ...                               "estimate": 0.5}],
+        ...                    "uncertainty": None,
+        ...                    "time": {"frequency": "Q", "anchoring": {"rule": "carry"},
+        ...                             "correction": "none"}},
+        ...              {"origin": "2025Q4", "gap": 0.0, "anchor": {}})
+        >>> later = m.reanchor({"x": [2.0, 4.0], "y": [2.1, 3.25]}, origin="2026Q2")
+        >>> later.state["origin"], later.state["gap"], later.id == m.id
+        ('2026Q2', 0.25, True)
+        """
+        entry = self.to_dict()
+        entry["state"] = _state.reanchor(self, history, origin)
+        entry.pop("checks", None)
+        return type(self).from_dict(entry)._in_set(self._set_id)
 
     def to_dict(self) -> dict[str, Any]:
         """The model's entry as plain JSON values, in the order `save` writes it.
@@ -1310,6 +1459,33 @@ class ModelSet(Sequence[Model]):
                 row[key] = fit[key] if _number(fit.get(key)) else None
             rows.append(row)
         return rows
+
+    def estimates(self, level: float = 0.95) -> list[dict[str, Any]]:
+        """Every model's coefficient table, one long table in file order (design §9).
+
+        Each row is a row of `Model.estimates`, with ``model`` (the model's
+        name) and ``id`` first, so challengers compare term by term:
+        ``pandas.DataFrame(ms.estimates())`` is the frame.
+
+        Parameters
+        ----------
+        level
+            The confidence intervals' level, a binary64 number strictly
+            between 0 and 1, as `Model.predict` takes one.
+
+        Returns
+        -------
+        list of dict
+
+        Raises
+        ------
+        InputError
+            When `level` is not such a level, even for an empty set.
+        """
+        _estimates.estimates({"terms": []}, level)  # the level is checked once, before any model
+        return [
+            {"model": m.name, "id": m.id, **row} for m in self._models for row in m.estimates(level)
+        ]
 
     def __len__(self) -> int:
         return len(self._models)

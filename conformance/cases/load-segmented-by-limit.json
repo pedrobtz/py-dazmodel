@@ -12,7 +12,8 @@
     "sme",
     "sha256:513772d75711711cbcd2f1adbc405566723cf7dcfd7346a59a38b1526fa8d7e2"
    ]
-  ]
+  ],
+  "set_id": "sha256:d93224bb69b671ae7f91ee0f79ac87b26271c5edcdfd3df6cfc6613ba33d523c"
  },
  "tolerance": {
   "relative": 1e-12,

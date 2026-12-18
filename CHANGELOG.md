@@ -1,5 +1,91 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- `Model.estimates(level=0.95)` gives the coefficient table from the file
+  alone, without the data, a refit or statsmodels: one row per term with
+  `term`, `estimate`, `std_error` (from the stored covariance),
+  `statistic`, a two-sided `p_value` under the stored distribution
+  (Student t with the stored degrees of freedom, or the normal) and
+  `conf_low` and `conf_high` at `level`. For a statsmodels export these
+  are its `params`, `bse`, `tvalues`, `pvalues` and `conf_int`.
+  `ModelSet.estimates()` gives every model's rows, with `model` and `id`
+  first, and `dazmodel show FILE --estimates` prints each model's table
+  under its equation. A zero variance has a standard error of 0 and no
+  test; a negative one, and a model without uncertainty (scikit-learn's),
+  give the estimate alone. The p-values come from a pure-Python t tail,
+  so NumPy stays the only dependency (#84).
+- The `card` annotation is typed (design §5.5): `purpose` and `owner`
+  strings, `limitations` a list of strings, `approval` a `reviewer` and a
+  `date`, and `review_date`, dates in ISO form (`2027-06-30`) and days of
+  the calendar. Every field is optional and other keys are still kept;
+  the card stays outside the id. `dazmodel show` prints a model's card
+  under its equation (#93).
+- A segmented set's prediction names the model that scored each row:
+  `Prediction.model`, one name per row (the fallback's for a row no
+  route takes), None for any other prediction. `to_dict()` has a `model`
+  key, and `Prediction(model=...)` checks one name per row (#87).
+- `Model.reanchor(history, *, origin=None)` moves a time-series model
+  to a new origin: a new `state` (origin, gap and anchor) computed from
+  the levels in `history`, a frame indexed by period or a mapping of
+  arrays ending at the origin, exactly as an export computes it from the
+  fit's data. The spec, and so the id, are unchanged; the stored `checks`
+  are dropped, since they assume the old state, and every other
+  annotation is kept. With a frame the origin defaults to the last period
+  at which the target and every driver have a value (#94).
+
+### Changes
+
+- A `card` with a wrongly typed `purpose`, `owner`, `limitations`,
+  `approval` or `review_date` is now refused by `load` and `Model(card=)`
+  at its pointer (`/models/0/card/owner`); 0.1 accepted any object (#93).
+
+- On a segmented set, `Prediction.frame()` and `dazmodel predict`'s CSV
+  start with a new `model` column, before `mean`; a script reading that
+  CSV by position must skip it. Every other prediction's frame and CSV
+  are unchanged, character for character (#87).
+
+### Bug fixes
+
+- `from_statsmodels` and `from_sklearn` no longer refuse correct fits
+  whose fitted values are sums of much larger terms that cancel (columns
+  in levels with offsetting coefficients): the fitted values, and
+  `from_sklearn`'s probe, are compared to 1e-10 of the size of the sum,
+  max(1, |value|, Σ|x||b| on the mean's scale), where rounding alone
+  reached past 1e-10 · max(1, |value|). A wrong column, lag or column
+  order is still refused (#102).
+- `from_sklearn` compares the folded coefficients with the estimator's
+  linear predictor (`decision_function` for LogisticRegression, the log
+  of `predict` for PoissonRegressor), where the estimator sees its columns
+  at 0 and 1: the scalers' centre, not the raw origin. A PoissonRegressor
+  whose intercept is past 709 (`predict` inf at the origin) is exported,
+  and a logit that saturates at the origin (`predict_proba` 0 there) is
+  checked. A StandardScaler fold on a column far from 0 for its spread,
+  whose coefficients on the column's scale cannot reproduce the
+  pipeline's predictions to 1e-10 (5e-5 off at 1.7e9, 1.0 off at 1e15),
+  is now refused with or without `data`, saying to centre the column
+  before the pipeline; 0.1 exported it without `data` (#85).
+- `from_statsmodels` on a time-series GLM whose observed target at the
+  origin is exactly 1 under a `logit` link raises the `ValidationError` at
+  `/state/gap` that a target of 0 raises, not a `ZeroDivisionError`
+  (#94).
+
+### Conformance
+
+- Every case of a file that loads states its set id (`expect.set_id`,
+  `null` without a `set` block), computed by the generator apart from
+  the package; new cases pin what reaches a set id and what does not
+  (a choice, names, the order of a segmented set's routes, models and
+  `by` columns), against the ids the test suite stores (#89).
+- A case's `data` column may be typed, `{"type": ..., "values": [...]}`
+  (`number`, `integer`, `string` or `boolean`), and new cases show that a
+  boolean key column matches no integer key: the fallback scores its rows,
+  or the prediction is refused without one (#89).
+- A segmented case states the model of each row (`expect.model`), which
+  the runner compares when a case has it; no expected number moved (#87).
+
 ## 0.1.0 (2026-12-18)
 
 The first release. `dazmodel` stores fitted linear models as JSON and

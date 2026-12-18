@@ -316,6 +316,48 @@ pandas prints it from 3.1. Earlier pandas prints `998Q1`, so a pandas
 `Period` in a frame's index is read with its year padded to four digits,
 and the labels of a prediction are the same on every pandas.
 
+Settled 2026-12-18 (#94, D25): **re-anchoring.** `m.reanchor(history, *,
+origin=None)` returns the model with a new `state` and the same `spec`,
+so the same id (§5.2, D11). The state is the one an export takes from
+the fit's data (§10.1), here from `history`, by the same code
+(`_state.py`): `anchor` holds, per series, the levels up to the origin
+its chains and lags read (a driver's largest `consumed + lag`, the
+target chain's `consumed`), copied from the history; `gap` is the
+observed target at the origin through its chain (or on its link's scale)
+minus η there, with η rebuilt from `spec` at the origin as `predict`
+builds a period's terms, trend included. An export's η is the library's
+design times the coefficients instead, so a model re-anchored at its
+export's origin has the export's anchor bit for bit and its gap to the
+parity of §10.1.
+
+- **History.** The target and every series the terms read, in levels,
+  oldest first, each with the levels its chains and lags read before the
+  origin and its level there: a frame indexed by consecutive periods, or
+  a mapping of arrays, each ending at the origin, as `predict`'s
+  `history` (§8.1) reads them, with its refusals. Other columns are not
+  read. Too few levels is an `InputError` naming the series and the
+  first period needed; a value that is not finite or outside a chain's
+  domain where it is read, or a gap that is not finite (a target of 0 or
+  1 under a `logit` link), one naming the series and period.
+- **The origin.** With a frame, `origin=None` is the last period at which
+  every series the model reads has a value (a target not yet observed at
+  the frame's last period moves the origin back); a given origin must be
+  one of the frame's periods. A mapping's arrays carry no periods, so
+  with one the origin is required. A string or a pandas `Period` of the
+  model's frequency; anything else is an `InputError`.
+- **Annotations.** `checks` are dropped (§8.6): they were computed from
+  the old state, and rewriting them with this package's own `predict`
+  would certify itself. Every other annotation is kept as it was, unknown
+  ones included: `fit.sample` and `inputs.<series>.range` still describe
+  the fit. A model taken from a set with a `set` block still cites that
+  set when saved (§5.6), since the set id does not hash `state`.
+- **Refusals.** A model without `spec.time` is an `InputError`, as
+  `history` given to one is (§9); one with AR errors an
+  `UnsupportedError`, as `predict` refuses it, until the AR state (§4) is
+  designed; `history` that is neither a frame nor a mapping a `TypeError`.
+  The model is never changed: a new `Model` comes back, validated as
+  `Model.from_dict` validates (loading is validating).
+
 ### 5.5 Annotations
 
 | Field | Content |
@@ -323,7 +365,7 @@ and the labels of a prediction are the same on every pandas.
 | `inputs` | Per input series: `unit`, `range` seen in fitting, `expected_sign`; the target's `unit` |
 | `fit` | `estimator` (`statsmodels.OLS`, `sklearn.Ridge`, …), `library` and version, hyper-parameters, `sample` (start, end, n), fit statistics and diagnostics; optional values may be `null` |
 | `provenance` | Producer and version, data fingerprint, run or search id, commit, `supersedes` (the id of the production model this one replaced), `inference` (`naive` or `post_selection_naive`) |
-| `card` | Purpose, owner, limitations, approval and review date (0.2) |
+| `card` | `purpose`, `owner`, `limitations`, `approval` (`reviewer`, `date`) and `review_date` (0.2, D23) |
 | `checks` | Input and expected output pairs, with the `state` origin they assume (§8.6) |
 
 Settled 2026-12-16 (Stage 2): annotations are open objects (unknown keys
@@ -334,6 +376,18 @@ numbers, `expected_sign` −1, 0 or 1; `fit` values strings, objects or
 and `mean` (a number or an array of numbers), and an optional `origin`.
 Annotation values are typed but not enumerated, so a new `inference`
 value is not refused.
+
+Settled 2026-12-18 (#93, D23): `card` is typed. `purpose` and `owner` are
+strings, `limitations` an array of strings, `approval` an object with a
+string `reviewer` and a `date`, both required (the names `selected` uses,
+§5.6), and `review_date` a `date`: `YYYY-MM-DD` by the schema's pattern,
+and a day of the calendar, which readers check (`2027-02-29` is refused at
+its pointer). Every field is optional; any other key, in the card or in
+`approval`, is ignored and kept, and `save` writes it after the named
+fields in code point order, as for every annotation (§7.2). `selected`'s
+`date` stays any string, since 0.1 files wrote one. `dazmodel show` prints
+a card's fields under the model's equation (§9). The card stays outside
+the id (§5.2).
 
 ### 5.6 `set`
 
@@ -1059,7 +1113,9 @@ Settled 2026-12-18 (review's suggestions, #49, #73, #75):
   1 (#49 item 7). Every refusal is an `InputError`.
 - **`Prediction(...)`** checks what it is given (#73): levels as above,
   and an index with one label per row; it cannot be deleted from (#75
-  item 6).
+  item 6). Settled 2026-12-18 (#87): `model=None` too, a sequence of one
+  model name per row, each a string (a `str` subclass kept as its value,
+  as `scenario` is), else an `InputError`; a string itself is refused.
 - **The t quantile below 1 degree of freedom** (#49 item 4) uses the
   tail's logarithmic form once t/sqrt(df) passes 1e100, where t² would
   overflow, and is infinite where the quantile passes the largest
@@ -1093,7 +1149,7 @@ Settled 2026-12-17 (Stage 6):
   check's `origin` is therefore required (by the schema) and must be
   `state.origin` (by the reader, at `.../checks/<k>/origin`): a check of
   another origin was computed from a state the file no longer holds, so
-  re-anchoring (§13) rewrites or drops the checks. Without a time layer
+  re-anchoring (§5.4, D25) drops the checks. Without a time layer
   rows assume no state, and the schema refuses an `origin`.
 - **Rescoring.** Every way in (`load`, `from_dict`, the constructors)
   rescores each check of a model that has no other problem, after the
@@ -1181,6 +1237,18 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   `Model.predict` refuses it, naming both columns.
 - The prediction's `origin`, `scenario` and `period` are None; a frame's
   index is kept, so `frame()` is indexed like `data`.
+- **The model of each row.** Settled 2026-12-18 (#87, D21):
+  `Prediction.model` is a tuple of model names, one per row, in
+  `data`'s order: the name of the route's model, or the fallback's for a
+  row no route takes. It is None for every other prediction (`Model.predict`,
+  a set of another kind, `ms[name].predict` on a segmented set). One name
+  per output row: a segmented set has no time-series member (D17), so
+  today a time-series prediction's `model` is None; should one come, its
+  rows are its scenarios' periods (§9), and each gets a name. `frame()`
+  and `to_dict()` carry it (§9). Reason: with a fallback, the numbers
+  alone do not say which rows a segment's model scored, and the notes
+  name keys, not rows; a name is what `show` and `ms[name]` use, and it is
+  unique in a set, where an id may serve several routes alike.
 
 ## 9. API
 
@@ -1207,14 +1275,17 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
 - `ModelSet(models=(), *, set=None)`: a read-only sequence of `Model`,
   indexable by position, name or id (a unique id prefix is enough);
   `names`, `default`, `predict`, `select`, `add`, `table` (one row per
-  model: name, id, estimator, terms, fit statistics), `save`,
-  `to_dict`. `add` and `select` return a new `ModelSet`.
+  model: name, id, estimator, terms, fit statistics), `estimates` (one
+  row per model and term), `save`, `to_dict`. `add` and `select` return a new `ModelSet`.
 - `Model` (frozen): `id`, `name`, `spec`, `state`, `inputs`,
-  `coefficients` (name to estimate), `predict(data, *, levels=None,
-  history=None, what="mean")`, `equation()` (text and LaTeX), `save`,
+  `coefficients` (name to estimate), `estimates(level=0.95)` (the
+  coefficient table, settled below), `predict(data, *, levels=None,
+  history=None, what="mean")`, `reanchor(history, *, origin=None)` (a new
+  `state`, the same id, §5.4, D25), `equation()` (text and LaTeX), `save`,
   `to_dict`, `from_dict`.
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
-  `origin`, `notes`, `frame()`, `to_dict()`.
+  `origin`, `notes`, `model` (a segmented set's, §8.7), `frame()`,
+  `to_dict()`.
 - `identity(spec_or_model) -> str`, `canonical(obj) -> bytes`,
   `parse_chain(text) -> Chain` (a tuple; settled below).
 - Errors: `DazmodelError`, with `ValidationError` (every problem, by
@@ -1290,6 +1361,12 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   `period`, on a `RangeIndex`; `to_dict()` adds the keys `scenario` and
   `period` after `notes`. A time-series model scores without pandas when
   its scenarios and history are mappings.
+  Settled 2026-12-18 (#87, D21): `Prediction` gains `model`, one model
+  name per row for a segmented set's prediction (§8.7), else None. Only
+  then does `frame()` have a `model` column, after `scenario` and
+  `period` and before `mean` (a label first, as those are, then the
+  numbers); `to_dict()` adds the key `model` after `period`, None outside
+  a segmented set. Every other prediction's `frame()` is as before.
 
 - Settled 2026-12-17 (Stage 6), the loading interface:
   - **Lookup.** `ms[key]`: an integer is a position (`IndexError` past
@@ -1376,6 +1453,67 @@ CSV is long, with a `scenario` column for time-series models.
     `\text{}`, with LaTeX's special characters escaped. Periods are
     subscripts (`_{t-2}`), products are `\,` and exponents are
     `\times 10^{n}`.
+- Settled 2026-12-18 (#84, D22), the coefficient table from the file
+  alone, in statsmodels' vocabulary (`params`, `bse`, `pvalues`,
+  `conf_int`) rather than broom's `tidy()`:
+  - **`Model.estimates(level=0.95)`** is a list of plain dicts, one per
+    term in `spec.terms` order: `term`, `estimate` (a float), `std_error`
+    (sqrt of the stored covariance's diagonal, on the input scale,
+    §5.3), `statistic` (estimate / std_error), `p_value` (two-sided,
+    2 P(T > |statistic|) under `uncertainty.dist`: Student t with `df`,
+    or the normal) and `conf_low` and `conf_high` (estimate ±
+    q · std_error, q the quantile of §8.5's intervals at `level`). So
+    `pandas.DataFrame(m.estimates())` is the frame, and for a statsmodels
+    export the columns are its `params`, `bse`, `tvalues`, `pvalues` and
+    `conf_int(1 - level)`. `level` is checked as one of `predict`'s levels
+    (§8.5, the same `InputError` and message), with or without
+    uncertainty. **`ModelSet.estimates(level=0.95)`** is every model's
+    rows in file order, with `model` (the name) and `id` first: a long
+    table that compares challengers term by term; an empty set gives `[]`
+    after checking the level.
+  - **A variance of 0** gives `std_error` 0.0, `statistic` and `p_value`
+    None and an interval equal to the estimate; **a negative diagonal**
+    (positive semi-definiteness is not checked at load, §5.3) gives None
+    for `std_error`, `statistic`, `p_value` and both bounds; **no
+    `uncertainty`** (every scikit-learn model) gives None for every
+    column but `estimate`. Reason: a file that loads and scores should
+    not fail to describe itself, and a refusal here would make one bad
+    term hide the rest. A statistic past the largest double is infinite,
+    its p-value 0.
+  - **The tails** are pure Python next to the quantile (D13):
+    `normal_sf` is `math.erfc(x/√2)/2`, and the t tail is
+    I_x(df/2, 1/2)/2, x = df/(df + t²), by the quantile's continued
+    fraction below 1,000 degrees of freedom and, from there, DiDonato and
+    Morris's asymptotic expansion for a large and b ≤ 1 (TOMS 708's
+    BGRAT) with b = 1/2: Hill's normalising z = (df/2 − 1/4) ln(1 + t²/df)
+    and a series in 1/(df/2 − 1/4)² that converges in at most 12 terms
+    there. Reason: the fraction converges slowly from about df 1,000 and
+    stopping it at a step of 1e-16 left an error of 4e-11 at 10^6
+    degrees of freedom (t near √3), while the expansion's error against
+    mpmath is about 5e-16 · max(1, z) (1e-15 at t = 3). Both equal
+    scipy's `t.sf` to a relative 1e-12 over df 0.1 to 10^7 wherever
+    scipy's tail is a normal double, and mpmath where t² overflows (t
+    past 1e150), where scipy's does not hold; in the far tail every
+    binary64 evaluation carries about z times the rounding of t²/df
+    (4e-13 between the two at z near 700), and below the smallest normal
+    double (2.2e-308) only an absolute agreement holds; scipy 1.18.1's
+    df 1 tail loses digits near t = 0 (1e-9 at t = 1e-8), so the Cauchy
+    tail is the oracle there. The quantile is unchanged.
+  - **`dazmodel show FILE`** prints, under a model's equation, a blank
+    line and its card's fields (#93, D23), `key  value` with the keys
+    aligned, in the order `purpose`, `owner`, `limitations` (one line
+    each), `approval` (`reviewer, date`) and `review_date`; keys the card
+    does not name are not printed, and a model without any of the fields
+    prints as before, character for character.
+  - **`dazmodel show FILE --estimates`** prints, under each model's
+    equation (and its card), a blank line and its table at the level 0.95, indented by
+    two spaces and aligned as the models' table is: the columns of
+    `Model.estimates` as named there, numbers in `.6g`, None as an empty
+    cell. Without `--estimates` the output is as before, character for
+    character. A `--level` is not offered (the default is statsmodels'
+    `summary()`'s), and nor is a CSV of the table, which
+    `ms.estimates()` gives in Python.
+
 - Settled 2026-12-17 (Stage 9), the command line. It is `dazmodel`, a
   console script and `python -m dazmodel`, with `--version`.
   - **Output and exit codes.** Each command writes its result on stdout
@@ -1484,6 +1622,10 @@ CSV is long, with a `scenario` column for time-series models.
     line, as for one model. `show` says `segmented by <columns>` in its
     heading and prints the routes after the table, one `key -> model`
     line each, then `otherwise -> <model>` or `otherwise: refused`.
+    Settled 2026-12-18 (#87, D21): routed, the output starts with a
+    `model` column, the name of each row's model, as `frame()` has it;
+    with `--model`, and for a file of another kind, the output is as
+    before, character for character.
 
 ## 10. Producers
 
@@ -1500,8 +1642,9 @@ raises `UnsupportedError` naming the supported ones. A results object
 knows its design matrix, not how it was made, so `terms` maps each
 column to its series, chain and lag (objects or text forms). With
 `data`, the raw frame, the adapter rebuilds the matrix, **refuses to
-export unless it reproduces `fittedvalues` or `est.predict` to 1e-10**,
-and fills `state`, `inputs.range` and `checks`.
+export unless it reproduces `fittedvalues` or `est.predict` to 1e-10**
+(of the size of the sum compared, D20), and fills `state`,
+`inputs.range` and `checks`.
 
 | Source | Captured | Not captured |
 | --- | --- | --- |
@@ -1568,9 +1711,24 @@ the time layer, ranges and checks.
 - **With `data`, the parity refusal.** Each column rebuilt from `data`
   through its term, the target through its chain, and the fitted values
   g⁻¹(Xb) against `res.predict()` agree to 1e-10 · max(1, |library's
-  value|) (`_limits.PARITY`), else a `ValidationError` at
-  `/spec/terms/<j>` naming the column and its first differing row or
-  period, at `/spec/target`, or at `/spec/terms` for the fitted values.
+  value|) (`_limits.PARITY`), the fitted values to 1e-10 of
+  max(1, |library's value|, |g⁻¹′(xb)| · Σⱼ|xⱼ||bⱼ|) at each row, else a
+  `ValidationError` at `/spec/terms/<j>` naming the column and its first
+  differing row or period, at `/spec/target`, or at `/spec/terms` for
+  the fitted values.
+  Settled 2026-12-18 (#102, D20): a fitted value is a sum, whose
+  rounding is about ε · Σⱼ|xⱼ||bⱼ| whatever its total, so two libraries
+  that add the same terms in another order differ by more than
+  1e-10 · |ŷ| when large terms cancel (columns in levels near 1000 with
+  offsetting coefficients, Σ about 10⁶ |ŷ|), and a correct fit was
+  refused. g⁻¹′ takes the sum's rounding to the mean's scale (1, μ for
+  `log`, μ(1 − μ) for `logit`). A wrong series, chain, lag, row or column
+  order moves a fitted value by far more than 1e-10 of that sum, and the
+  columns are compared first anyway. The columns and the target keep
+  max(1, |library's value|): each is one chain of the elementwise
+  operations of §6 on one or two levels, not a sum, its rounding
+  relative to its own value (a difference of two levels is correctly
+  rounded, so the same levels give the same bits).
   `data` that cannot be read (a missing series, a non-finite value where
   it is read, a period gap, rows the fit used that it lacks) is an
   `InputError` naming the series and period. The rows are matched by the
@@ -1620,7 +1778,8 @@ Settled 2026-12-18 (review's suggestions, #49 items 5 and 6, #75 item 11):
   caller never passed; an unknown `terms` or `features` column is
   reported at `/spec/terms`; `features` may be any sequence of names, a
   NumPy array or a pandas Index included. The probe of `from_sklearn`
-  without `data` stays as above (#85).
+  moved to the link scale and the scalers' centre (2026-12-18, #85, D24,
+  below).
 
 Settled 2026-12-17 (Stage 8), `from_sklearn`, exported as
 `dm.from_sklearn` and from `dazmodel.adapters`, which imports without
@@ -1661,12 +1820,42 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   unless `fit_intercept` is false and the folded intercept is 0; a
   feature named `const` next to it is refused. Then **the coefficients
   are always checked** (with or without `data`) against scikit-learn's
-  own `predict` (`predict_proba[:, 1]` for LogisticRegression, the
-  probability of `classes_[1]`) at the origin and at each unit column,
-  to `_limits.PARITY`, else a `ValidationError` at `/spec/terms` naming
-  the probe row. Reason: without `data` nothing else would catch a fold
-  that does not reproduce the pipeline; an affine map agrees everywhere
-  once it agrees at those p + 1 points.
+  own linear predictor, on the link scale: `predict` for an identity
+  link, `decision_function` for LogisticRegression, the log of `predict`
+  for PoissonRegressor (scikit-learn gives its linear predictor no public
+  name), at p + 1 rows: where the estimator sees its columns at 0 (the
+  scalers' centre −m/a, the origin without scalers) and at 1 each in turn,
+  to `_limits.PARITY` of the size of the sum the pipeline computes there
+  (D20), else a `ValidationError` at `/spec/terms` naming the probe row.
+  For a log link whose linear predictor at those rows is past ±700, where
+  `predict` overflows or underflows, the rows move along `coef_` to where
+  it is 0, each step 1 / max(1, |`coef_`ⱼ|). The pipeline sums
+  `intercept_` and `coef_` times each scaled column t, so the size of its
+  sum is |`intercept_`| + Σⱼ|`coef_`ⱼ|·(|tⱼ| + eⱼ), eⱼ what its scalers'
+  arithmetic can round tⱼ by, each operation rounding on its result: 0 for
+  the caller's column; a step t = (x − c)·a (StandardScaler, RobustScaler,
+  MaxAbsScaler, which subtract first) gives |a|·e + |t|, a step t = x·a + m
+  (MinMaxScaler) |a|·e + |a·x| + |t|. Without scalers that is Σⱼ|xⱼ||bⱼ|.
+  The same size, times g⁻¹′, is the parity scale on `data` (below).
+  Reason: without `data` nothing else would catch a fold that does not
+  reproduce the pipeline; an affine map agrees everywhere once it agrees
+  at those p + 1 points, and on the link scale g⁻¹ neither overflows nor
+  saturates away a difference. The folded coefficients sum terms that may
+  be far larger than the pipeline's (a standardised column far from 0 for
+  its spread): their rounding is the file's, not the pipeline's, so a fold
+  that cannot hold the pipeline's predictions to 1e-10 on the columns' own
+  scale is refused, with or without `data`, saying to centre the column
+  before the pipeline.
+  Settled 2026-12-18 (#85, D24): 0.1 probed on the mean scale at the raw
+  origin, which refused a PoissonRegressor whose intercept is past 709
+  (`predict` inf there, inf − inf NaN), checked nothing where a logit
+  saturates (a StandardScaler and a LogisticRegression on years:
+  `predict_proba` exactly 0 at every probe row), and exported a
+  StandardScaler fold on a column at 1.7e9 or 1e15 that differs from the
+  pipeline on its own rows by 5e-5 and 1 relative; D20 had sized the
+  pipeline's sum with its scalers' shifts, which a scaler that subtracts
+  first never adds, so `data` exported it too. A library value that is
+  not finite now differs from every value (its bound was inf).
 - **Names, `features` and target.** The columns are `feature_names_in_`;
   a fit on an array has none, and is refused without `features`.
   `features` is a list of the columns' names (each a series of its own
@@ -1693,7 +1882,8 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   every chain, lag and the target chain can read), which is why `data`
   must be the frame the estimator was fitted on. The parity refusal
   compares `est.predict` on that design with the coefficients' (at
-  `/spec/terms`), since there is no fitted design or target to compare
+  `/spec/terms`, to 1e-10 of the size of the pipeline's sum above, times
+  g⁻¹′), since there is no fitted design or target to compare
   columns with; a wrong mapping the estimator cannot reveal is the
   caller's. The target's column is read only with a time layer, for the
   gap at the origin and the smearing residuals (refused as an
@@ -1839,6 +2029,18 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   is checked by its class. A `ValidationError` must report exactly the
   JSON pointers listed, in any order. An `InputError` must report its
   `series` and `period`.
+  Settled 2026-12-18 (#89, D19): a case also expects the set id
+  (`expect.set_id`, `null` without a `set` block) of every file that
+  loads, which the generator computes with `hashlib` from §5.6 and checks
+  against the ids the test suite stores; and a column of `data` may be
+  typed, `{"type": "number" | "integer" | "string" | "boolean", "values":
+  [...]}`, so a boolean key column is a case. Each `expect` field is
+  compared only when the case has it, so a later field (`expect.model`,
+  #87) is added without touching the cases before it.
+  Settled 2026-12-18 (#87, D21): a segmented case that predicts states
+  `expect.model`, the name of each row's model (`null` when it names a
+  `model` to score every row), which the generator writes from the
+  routes it scores apart, and the runner compares when it is there.
 - **Tolerance.** Numbers agree when |got − expected| ≤ 1e-12 ·
   |expected| + 1e-14. The absolute part covers values near 0, such as a
   bound found by cancellation; on the corpus, `dazmodel`'s worst relative
@@ -1911,6 +2113,7 @@ dependency, never a runtime one:
 | Transformations | `dazflow.transforms` forward and inverse on the same series |
 | Linear predictions and intervals | statsmodels `get_prediction` (OLS `nonrobust` with t, `HC3` and `HAC` with the normal, GLM) |
 | t quantile | `scipy.stats.t.ppf` |
+| t and normal tails, coefficient table | `scipy.stats.t.sf` and `norm.sf` (mpmath where t² overflows); statsmodels' `params`, `bse`, `tvalues`, `pvalues` and `conf_int` |
 | Time-series corrections | `dazflow`'s `back_transform` for linear chains, smearing and `growth` (same draws and seed); `scipy.integrate.quad` over the normal density for quadrature and closed forms |
 | Adapters | the library's own `fittedvalues`, `predict` and `predict_proba` |
 | Conformance cases | generated by `tools/make_conformance.py` from the oracles above, never from `dazmodel`, with the oracles' versions recorded in each case |
@@ -1973,6 +2176,7 @@ floor to dodge it would drop the oldest releases from the comparison.
 | `dm.diff(a, b)`: term changes and coefficient z-scores; writes `changes` | 0.2 |
 | `m.reanchor(history)`: a new `state`, same id | 0.2 |
 | `card` | 0.2 |
+| `estimates()`: the coefficient table (standard errors, tests, intervals) from the file, and `show --estimates` | 0.2 |
 | JSON Lines container (header line, one model per line) and `.gz` | 0.2 |
 | `to_sql()` for models without a time layer | Later |
 | R reader (D8) | Later |
@@ -2055,6 +2259,50 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
 - **D18, a lagged target** (2026-12-17, Stage 15, #45): with `time`, a
   term on the target's own series is refused (§5.3), as `dazflow`
   refuses such a driver, until recursive scoring (#37) is designed.
+- **D19, set ids and typed columns in the conformance cases**
+  (2026-12-18, #89): every case of a file that loads states its set id,
+  and a case's column may name its JSON type, so the set id's rules and
+  "a boolean matches nothing" are part of the contract (§12).
+- **D20, parity on the scale of the sum** (2026-12-18, #102): an
+  export's fitted values (and `from_sklearn`'s probe) are compared to
+  1e-10 of max(1, |value|, |g⁻¹′| · Σ|x||b|), since a sum's rounding is
+  on the scale of its terms and correct fits of offsetting terms were
+  refused; columns and the target keep max(1, |value|) (§10.1).
+- **D21, the model of each row** (2026-12-18, #87): a segmented set's
+  `Prediction.model` names each row's model, fallback included, and
+  `frame()`, `to_dict()`, `dazmodel predict` and the conformance cases
+  carry it (a `model` column before `mean`); single-model output is
+  unchanged, so no existing reader of it breaks (§8.7, §9, §12).
+- **D22, the coefficient table** (2026-12-18, #84): `estimates()`
+  computes standard errors, tests and intervals from `spec.uncertainty`
+  alone, a zero variance giving no test and a negative one no standard
+  error rather than a refusal, so a file that loads always describes
+  itself; the p-values' t tail is pure Python (D13), with an asymptotic
+  expansion from 1,000 degrees of freedom where the continued fraction
+  loses digits (§9).
+- **D23, a typed card** (2026-12-18, #93): `card` keeps an annotation's
+  rules (outside the id, unknown keys ignored and kept) with types for
+  `purpose`, `owner`, `limitations`, `approval` and `review_date`, and its
+  dates are days of the calendar, checked by readers since a pattern
+  cannot; a model card is a record reviewers act on, so a wrong type is a
+  refusal rather than a value no one reads (§5.5).
+- **D24, the probe on the link scale** (2026-12-18, #85):
+  `from_sklearn`'s probe compares the linear predictor
+  (`decision_function`, the log of `predict`) where the estimator sees its
+  columns at 0 and 1 (the scalers' centre), to 1e-10 of the size of the
+  sum the pipeline computes, scalers' rounding included, which is also
+  the scale on `data`; so a saturating logit or an overflowing exp hides
+  nothing, and a fold the file cannot hold to 1e-10 is refused with or
+  without `data` (§10.1).
+- **D25, re-anchoring** (2026-12-18, #94): `m.reanchor(history, *,
+  origin=None)` computes the new `state` from the caller's levels by the
+  code an export takes it from the fit's data with (the anchor windows,
+  and the target through its chain or link minus η rebuilt from `spec` at
+  the origin), keeps the id and every annotation but `checks`, which it
+  drops rather than rewrite with its own `predict`, and keeps a set
+  member's citation of its set, whose id does not hash `state`; a
+  mapping's arrays have no periods, so with one the origin is named
+  (§5.4, §8.6, §9).
 
 ## 16. Roadmap
 

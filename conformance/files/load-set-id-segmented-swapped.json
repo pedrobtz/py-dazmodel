@@ -1,0 +1,220 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "retail_north",
+   "id": "sha256:4ac4e3db4eaee15bb71b52d815746091ff2bde2a2dcf34cd52624bb35bc61977",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.012
+     },
+     {
+      "name": "ltv",
+      "type": "series",
+      "series": "ltv",
+      "estimate": 0.018
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        1e-06,
+        -2e-07
+       ],
+       [
+        -2e-07,
+        4e-07
+       ]
+      ]
+     },
+     "residual_sd": 0.004,
+     "df": 120,
+     "dist": "t"
+    }
+   },
+   "inputs": {
+    "ltv": {
+     "unit": "ratio",
+     "range": [
+      0.1,
+      1.2
+     ],
+     "expected_sign": 1
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.OLS",
+    "r2": 0.41
+   },
+   "card": {
+    "owner": "credit risk",
+    "approval": {
+     "reviewer": "B. Reviewer",
+     "date": "2026-11-30"
+    }
+   },
+   "checks": [
+    {
+     "input": {
+      "ltv": [
+       0.5,
+       0.8
+      ]
+     },
+     "mean": [
+      0.020999999999999998,
+      0.0264
+     ]
+    }
+   ]
+  },
+  {
+   "name": "retail_south",
+   "id": "sha256:625fa6e0a01f6cb4078f3f62d5bd77ca553cafe64f87a869123d59c766d96db3",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.015
+     },
+     {
+      "name": "ltv",
+      "type": "series",
+      "series": "ltv",
+      "estimate": 0.021
+     }
+    ],
+    "uncertainty": {
+     "covariance": {
+      "type": "nonrobust",
+      "matrix": [
+       [
+        1e-06,
+        -2e-07
+       ],
+       [
+        -2e-07,
+        4e-07
+       ]
+      ]
+     },
+     "residual_sd": 0.004,
+     "df": 120,
+     "dist": "t"
+    }
+   },
+   "fit": {
+    "estimator": "statsmodels.OLS",
+    "r2": 0.38
+   }
+  },
+  {
+   "name": "sme",
+   "id": "sha256:d8b3b0e11e3c2db1bfa7e189fe9f648043bd3227aef32801b0ffad194989c00a",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "link": "logit",
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": -3.1
+     },
+     {
+      "name": "ltv",
+      "type": "series",
+      "series": "ltv",
+      "estimate": 0.9
+     }
+    ]
+   },
+   "fit": {
+    "estimator": "sklearn.LogisticRegression"
+   }
+  },
+  {
+   "name": "pooled",
+   "id": "sha256:2d23fe76ce60b28e6ccb3a244dbfcd6b7a1e9549f73100a2538f0535a09db40a",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "pd"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.02
+     },
+     {
+      "name": "ltv",
+      "type": "series",
+      "series": "ltv",
+      "estimate": 0.015
+     }
+    ]
+   },
+   "fit": {
+    "estimator": "sklearn.LinearRegression"
+   }
+  }
+ ],
+ "set": {
+  "kind": "segmented",
+  "by": [
+   "region",
+   "band"
+  ],
+  "routes": [
+   {
+    "key": {
+     "region": "north",
+     "band": 1
+    },
+    "id": "sha256:625fa6e0a01f6cb4078f3f62d5bd77ca553cafe64f87a869123d59c766d96db3"
+   },
+   {
+    "key": {
+     "region": "south",
+     "band": 1
+    },
+    "id": "sha256:4ac4e3db4eaee15bb71b52d815746091ff2bde2a2dcf34cd52624bb35bc61977"
+   },
+   {
+    "key": {
+     "region": "north",
+     "band": 2
+    },
+    "id": "sha256:d8b3b0e11e3c2db1bfa7e189fe9f648043bd3227aef32801b0ffad194989c00a",
+    "x_label": "small business"
+   },
+   {
+    "key": {
+     "region": "south",
+     "band": 2
+    },
+    "id": "sha256:d8b3b0e11e3c2db1bfa7e189fe9f648043bd3227aef32801b0ffad194989c00a"
+   }
+  ],
+  "fallback": "sha256:2d23fe76ce60b28e6ccb3a244dbfcd6b7a1e9549f73100a2538f0535a09db40a",
+  "selected": null,
+  "x_set_note": "unknown keys of a set are kept"
+ }
+}

@@ -65,5 +65,7 @@ CHECK = 1e-10
 # chain and the fitted values may differ from the library's by at most this times
 # max(1, |library's value|), absolute below 1 and relative above. The rebuilt columns go
 # through the same NumPy operations the library's caller used, so they differ by rounding at
-# most; a wrong series, chain, lag or row is far beyond it.
+# most; a wrong series, chain, lag or row is far beyond it. A fitted value is a sum whose
+# rounding is on the scale of its terms, not of its total, so it is held to this times the
+# larger of that and Σ|x||b| (times the slope of g⁻¹ there, design §10.1, #102).
 PARITY = 1e-10

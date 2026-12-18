@@ -92,6 +92,7 @@ def oracle(routes: dict, data: dict, by: list[str], *, fallback=None, **kwargs) 
     segment = [key if len(by) > 1 else key[0] for key in keys]
     segment = [s if s in routes else "<fallback>" for s in segment]
     mean = np.full(n, np.nan)
+    names: list[str | None] = [None] * n
     lower = upper = None
     for name in dict.fromkeys(segment):
         m = fallback if name == "<fallback>" else routes[name]
@@ -101,6 +102,8 @@ def oracle(routes: dict, data: dict, by: list[str], *, fallback=None, **kwargs) 
         sub = {c: np.asarray(v)[mask] for c, v in data.items()}
         got = m.predict(sub, **kwargs)
         mean[mask] = got.mean
+        for i in np.flatnonzero(mask).tolist():
+            names[i] = m.name
         if got.lower is not None:
             if lower is None:
                 lower = np.full((len(got.levels), n), np.nan)
@@ -110,12 +113,13 @@ def oracle(routes: dict, data: dict, by: list[str], *, fallback=None, **kwargs) 
         first = next(iter(routes.values()))
         got = first.predict({c: np.asarray(v)[:0] for c, v in data.items()}, **kwargs)
         lower, upper = got.lower, got.upper
-    return {"mean": mean, "lower": lower, "upper": upper}
+    return {"mean": mean, "lower": lower, "upper": upper, "model": tuple(names)}
 
 
 def assert_same(prediction: dm.Prediction, expected: dict) -> None:
-    """Bit for bit: equal arrays, no tolerance."""
+    """Bit for bit: equal arrays, no tolerance; and each row's model by name (#87)."""
     np.testing.assert_array_equal(prediction.mean, expected["mean"])
+    assert prediction.model == expected["model"]
     for key in ("lower", "upper"):
         got = getattr(prediction, key)
         if expected[key] is None:
@@ -265,7 +269,8 @@ def test_pandas_missing_values_and_nullable_columns_route_as_their_values():
     assert p.mean.tolist() == [one.predict({"ltv": 0.4}).mean[0], other.predict({"ltv": 0.5}).mean[0],
                                two.predict({"ltv": 0.6}).mean[0], one.predict({"ltv": 0.7}).mean[0]]  # fmt: skip
     for same in (floats, objects):
-        assert_same(seg.predict(same), {"mean": p.mean, "lower": p.lower, "upper": p.upper})
+        assert_same(seg.predict(same), {"mean": p.mean, "lower": p.lower, "upper": p.upper,
+                                       "model": p.model})  # fmt: skip
     assert p.notes[-1].endswith("band missing (1 row, at position 1)")
     assert (
         seg.predict(nullable.assign(band=[pd.NA] * 4))
@@ -325,7 +330,8 @@ def test_a_mappings_pandas_arrays_route_as_the_frame_does_issue_51(form, fallbac
     expected = seg.predict(df)
     got = seg.predict(data)
 
-    assert_same(got, {"mean": expected.mean, "lower": expected.lower, "upper": expected.upper})
+    assert_same(got, {"mean": expected.mean, "lower": expected.lower, "upper": expected.upper,
+                      "model": expected.model})  # fmt: skip
     assert got.notes == expected.notes
 
 
@@ -501,6 +507,53 @@ def test_a_model_that_gets_no_row_is_not_called_and_reads_no_column():
     only = dm.segmented({"retail": RETAIL, "other": model("other", [1.0, 2.0], series=("z",))},
                         by="segment")  # fmt: skip
     assert only.predict({"segment": ["retail"], "ltv": [0.1], "band": [2]}).mean.shape == (1,)
+
+
+# --- the model of each row (#87) -------------------------------------------------------------
+
+
+@pytest.mark.core
+def test_each_row_names_the_model_that_scored_it_the_fallbacks_included_issue_87():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    data = {"segment": ["sme", "corporate", "retail", None, "sme"], "ltv": [0.5] * 5,
+            "band": [1, 2, 1, 2, 1]}  # fmt: skip
+
+    p = seg.predict(data)
+
+    # Written out from design §8.7: a route's rows are its model's, the others the fallback's.
+    assert p.model == ("sme", "pooled", "retail", "pooled", "sme")
+    assert all(type(name) is str for name in p.model)
+    assert p.to_dict()["model"] == list(p.model)
+    assert seg.predict({"segment": [], "ltv": [], "band": []}).model == ()
+
+
+@pytest.mark.core
+def test_a_prediction_outside_a_segmented_set_names_no_model_issue_87():
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    data = {"segment": ["sme"], "ltv": [0.5], "band": [1]}
+
+    assert seg["sme"].predict(data).model is None  # one member, as `--model` scores it
+    assert SME.predict(data).model is None
+    assert ModelSet([RETAIL]).predict(data).model is None  # a set of another kind
+    assert dm.load(FILES / "segmented.json").predict(
+        {"region": ["north"], "band": [1], "ltv": [0.4]}).model == ("retail_north",)  # fmt: skip
+
+
+@pytest.mark.oracle("pandas")
+def test_a_segmented_frame_names_each_rows_model_before_the_mean_issue_87():
+    import pandas as pd
+
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment", fallback=POOLED)
+    df = pd.DataFrame({"segment": ["sme", "corp", "retail"], "ltv": [0.5, 0.6, 0.7],
+                       "band": [1, 2, 1]}, index=["c", "a", "b"])  # fmt: skip
+
+    out = seg.predict(df).frame()
+
+    assert list(out.columns) == ["model", "mean", "lower_0.8", "upper_0.8", "lower_0.95",
+                                 "upper_0.95"]  # fmt: skip
+    assert out["model"].tolist() == ["sme", "pooled", "retail"]
+    assert list(out.index) == ["c", "a", "b"]
+    assert "model" not in SME.predict(df).frame().columns  # one model's frame is unchanged
 
 
 # --- the levels of a set --------------------------------------------------------------------
@@ -1309,7 +1362,8 @@ def test_a_segmented_set_saves_loads_pickles_and_copies_to_an_equal_set():
     data = {"region": ["south", "north", "west"], "band": [2, 1, 1], "ltv": [0.1, 0.2, 0.3]}
     assert_same(again.predict(data), {"mean": seg.predict(data).mean,
                                       "lower": seg.predict(data).lower,
-                                      "upper": seg.predict(data).upper})  # fmt: skip
+                                      "upper": seg.predict(data).upper,
+                                      "model": ("sme", "retail", "pooled")})  # fmt: skip
     assert not math.isnan(again.predict(data).mean.sum())
 
 
@@ -1424,6 +1478,8 @@ if hypothesis is not None:
             m = _LTV_ONLY if route == "fallback" else routes[route]
             want[mask] = m.predict({"ltv": ltv[mask]}).mean
         np.testing.assert_array_equal(got.mean, want)
+        names = tuple((_LTV_ONLY if t == "fallback" else routes[t]).name for t in taken)
+        assert got.model == names  # each row's model, by the oracle's routing (#87)
 
     @pytest.mark.core
     def test_any_key_values_route_as_json_equality_says_issue_55_item_11():

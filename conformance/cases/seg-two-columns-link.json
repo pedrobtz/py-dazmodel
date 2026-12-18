@@ -49,6 +49,7 @@
     "sha256:6ccea93afd3d84f087a63cf8520b7179d855078abf4ced30f112d694bce83c56"
    ]
   ],
+  "set_id": "sha256:3c88aec30900af364e7d327f3feb4cd60ac806abb9c1226329b0a04e05bec2ff",
   "prediction": {
    "mean": [
     -2.6999999999999997,
@@ -103,7 +104,16 @@
      -1.6884676551480942
     ]
    ]
-  }
+  },
+  "model": [
+   "north_1",
+   "south_1",
+   "band_2",
+   "band_2",
+   "north_1",
+   "band_2",
+   "band_2"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

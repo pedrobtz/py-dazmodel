@@ -27,6 +27,7 @@ from _documents import FILES, example
 
 import dazmodel as dm
 from dazmodel._cli import main
+from dazmodel._estimates import COLUMNS
 
 DESIGN = str(FILES / "design-example.json")
 SCENARIOS = """scenario,period,unemployment,hpi
@@ -330,8 +331,41 @@ def test_predict_on_a_segmented_file_writes_the_librarys_numbers_bit_for_bit(cap
     code, out, _ = _run(capsys, "predict", SEGMENTED, path)
 
     header, *lines = _rows(out)
-    assert (code, header) == (0, ["mean"])
-    assert [float(line[0]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+    # A segmented file's output names each row's model first (#87), as `frame()` does.
+    assert (code, header) == (0, ["model", "mean"])
+    assert [line[0] for line in lines] == list(p.model)
+    assert [float(line[1]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+
+
+@pytest.mark.oracle("pandas")
+def test_a_segmented_files_model_column_is_written_as_pandas_writes_it_issue_87(capsys, tmp_path):
+    # Names that need quoting (a comma, a quote, a line break) or are not ASCII, against
+    # `frame()` written by pandas' to_csv, character for character.
+    file = tmp_path / "names.json"
+    dm.segmented({"a": _flat("one, two", 1.0), "b": _flat('say "hi"', 2.0),
+                  "c": _flat("línea\nnueva", 3.0)}, by="segment",
+                 fallback=_flat("rest", 4.0)).save(file)  # fmt: skip
+    path = _csv(tmp_path, "segment,ltv\nc,0.1\na,0.2\nz,0.3\nb,0.4\na,0.5\n")
+    expected = dm.load(file).predict(_read_csv(path, ("ltv",)).astype({"segment": object}))
+
+    code, out, _ = _run(capsys, "predict", file, path)
+
+    assert expected.model == ("línea\nnueva", "one, two", "rest", 'say "hi"', "one, two")
+    assert (code, out) == (0, _frame_csv(expected))
+
+
+@pytest.mark.core
+def test_a_segmented_files_output_needs_no_pandas_issue_87(capsys, tmp_path):
+    path = _csv(tmp_path, ROWS)
+    code = (
+        "import sys; sys.modules['pandas'] = None; from dazmodel._cli import main; "
+        f"sys.exit(main(['predict', {SEGMENTED!r}, {path!r}]))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+
+    assert run.returncode == 0
+    assert run.stdout == _run(capsys, "predict", SEGMENTED, path)[1]
+    assert run.stdout.startswith("model,mean\n")
 
 
 def _fallback_file(tmp_path) -> Path:
@@ -348,7 +382,7 @@ def test_predict_writes_the_fallbacks_note_to_stderr_and_exits_0_issue_53(capsys
 
     code, out, err = _run(capsys, "predict", file, path)
 
-    assert (code, out) == (0, "mean\n1.0\n9.0\n9.0\n")
+    assert (code, out) == (0, "model,mean\nretail,1.0\npooled,9.0\npooled,9.0\n")
     assert err == (
         "dazmodel: note: 2 rows have no route and are scored by the fallback model 'pooled': "
         "segment = 'SME' (1 row, at position 1), segment = 'corporate' (1 row, at position 2)\n"
@@ -362,7 +396,7 @@ def test_predict_writes_nothing_to_stderr_when_every_key_is_routed_issue_53(caps
     file = _fallback_file(tmp_path)
     path = _csv(tmp_path, "segment,x\nretail,0\nsme,0\n")
 
-    assert _run(capsys, "predict", file, path) == (0, "mean\n1.0\n2.0\n", "")
+    assert _run(capsys, "predict", file, path) == (0, "model,mean\nretail,1.0\nsme,2.0\n", "")
 
 
 @pytest.mark.core
@@ -408,7 +442,7 @@ def test_key_cells_are_read_as_the_routes_values_are_written(capsys, tmp_path):
     )
     _refused(capsys, message, "predict", file, path)
     ok = _csv(tmp_path, "segment,band,ltv\na, 1 ,0.5\nb,2.0,\na,1e0,1\n", "ok.csv")
-    assert _run(capsys, "predict", file, ok) == (0, "mean\n1.25\n2.0\n1.5\n", "")
+    assert _run(capsys, "predict", file, ok) == (0, "model,mean\none,1.25\ntwo,2.0\none,1.5\n", "")
 
 
 @pytest.mark.core
@@ -528,6 +562,130 @@ def test_show_prints_the_table_and_each_models_equation(capsys):
     )
     for row in ms.table():
         assert row["id"][:19] in out and row["estimator"] in out
+
+
+@pytest.mark.core
+def test_show_prints_a_models_card_under_its_equation_issue_93(capsys, tmp_path):
+    cross = str(FILES / "cross-section.json")
+    ms = dm.load(cross)
+
+    code, out, err = _run(capsys, "show", cross)
+
+    assert (code, err) == (0, "")
+    price = f"price  {ms['price'].id}\n  {ms['price'].equation()}\n"
+    assert (
+        price
+        + (
+            "\n"
+            "  purpose      Price a flat from its area\n"
+            "  owner        pricing\n"
+            "  limitations  Flats of 20 to 300 square metres\n"
+            "               Not for new builds\n"
+            "  approval     A. Reviewer, 2026-12-01\n"
+            "  review_date  2027-06-30\n"
+            "\n"
+            "churn  "
+        )
+        in out
+    )
+    assert "x_tier" not in out and "MRM-12" not in out  # keys the card does not name
+
+    # A card with none of its fields, or an empty list of limitations, prints nothing.
+    for card in ({"x_tier": 2}, {"limitations": []}):
+        file = tmp_path / "m.json"
+        dm.Model("m", ms["price"].spec, card=card).save(file)
+        bare = tmp_path / "bare.json"
+        dm.Model("m", ms["price"].spec).save(bare)
+        shown = _run(capsys, "show", file)[1]
+        assert shown == _run(capsys, "show", bare)[1].replace(str(bare), str(file))
+
+    # One field alone, and the card before the estimates.
+    file = tmp_path / "owner.json"
+    dm.Model("m", ms["price"].spec, card={"owner": "pricing"}).save(file)
+    text = _run(capsys, "show", file, "--estimates")[1]
+    assert f"  {ms['price'].equation()}\n\n  owner  pricing\n\n  term " in text
+
+
+def _estimates_tables(text: str) -> tuple[str, list[list[dict[str, str]]]]:
+    """`show --estimates`' output without its tables, and each table's cells by column name.
+
+    Each table follows a blank line after an equation: a header line indented by two spaces,
+    then a row per term; a cell is read from where its column's name starts in the header.
+    """
+    lines = text.split("\n")
+    rest, tables, k = [], [], 0
+    while k < len(lines):
+        if lines[k] == "" and lines[k + 1 : k + 2] and lines[k + 1].startswith("  term "):
+            header = lines[k + 1]
+            starts = [header.index(name) for name in COLUMNS]
+            k += 2
+            table = []
+            while k < len(lines) and lines[k].startswith("  ") and not lines[k].startswith("   "):
+                line = lines[k]
+                bounds = zip(starts, [*starts[1:], len(line) + 1], strict=True)
+                table.append(
+                    {c: line[a:b].strip() for c, (a, b) in zip(COLUMNS, bounds, strict=True)}
+                )
+                k += 1
+            tables.append(table)
+        else:
+            rest.append(lines[k])
+            k += 1
+    return "\n".join(rest), tables
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("name", ["design-example", "cross-section", "search"])
+def test_show_estimates_prints_each_models_table_under_its_equation_issue_84(capsys, name):
+    file = str(FILES / f"{name}.json")
+    ms = dm.load(file)
+    _, plain, _ = _run(capsys, "show", file)
+
+    code, out, err = _run(capsys, "show", file, "--estimates")
+
+    assert (code, err) == (0, "")
+    rest, tables = _estimates_tables(out)
+    assert rest == plain
+    assert len(tables) == len(ms)
+    for m, table in zip(ms, tables, strict=True):
+        expected = [
+            {
+                c: "" if row[c] is None else row[c] if c == "term" else f"{row[c]:.6g}"
+                for c in COLUMNS
+            }
+            for row in m.estimates(0.95)
+        ]
+        assert table == expected
+
+
+@pytest.mark.core
+def test_show_estimates_writes_the_design_examples_table_issue_84(capsys):
+    code, out, _ = _run(capsys, "show", DESIGN, "--estimates")
+
+    assert code == 0
+    assert (
+        "  diff(logit(default_rate), lag=1)[t] = 0.0021 + 0.231*diff(unemployment, lag=1)[t] "
+        "- 1.874*growth(hpi, lag=4)[t-2]\n"
+        "\n"
+        "  term       estimate  std_error  statistic  p_value      conf_low     conf_high\n"
+        "  const      0.0021    0.004      0.525      0.599583     -0.00573986  0.00993986\n"
+        "  d_unemp    0.231     0.0409878  5.63582    1.74224e-08  0.150665     0.311335\n"
+        "  hpi_g4_l2  -1.874    0.511859   -3.66116   0.000251074  -2.87723     -0.870774\n"
+        "\n"
+    ) in out
+    assert out.endswith(
+        "  term    estimate  std_error  statistic  p_value  conf_low  conf_high\n"
+        "  const   -1.12\n"
+        "  tenure  -0.034\n"
+    )
+
+
+@pytest.mark.core
+def test_the_help_offers_show_estimates_issue_84(capsys):
+    with pytest.raises(SystemExit):
+        main(["show", "--help"])
+
+    assert "--estimates" in capsys.readouterr().out
 
 
 @pytest.mark.core

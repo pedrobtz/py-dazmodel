@@ -13,6 +13,7 @@ module.
 """
 
 import copy
+import datetime
 import json
 import warnings
 from collections.abc import Iterator
@@ -117,6 +118,8 @@ else:
     )
     # Unknown keys: never one the schema names (the "x_" prefix is not used by the format).
     unknown_keys = st.text(alphabet="abc", min_size=1, max_size=3).map(lambda s: "x_" + s)
+    # Days of the calendar with four-digit years, as the card writes them (§5.5).
+    dates = st.dates(min_value=datetime.date(1000, 1, 1)).map(datetime.date.isoformat)
 
     @st.composite
     def periods(draw, frequency: str) -> str:
@@ -343,6 +346,24 @@ else:
                     },
                 )
             )
+        if draw(st.booleans()):  # #93: the card's fields, and keys it does not read
+            card = draw(
+                st.fixed_dictionaries(
+                    {},
+                    optional={
+                        "purpose": st.text(max_size=8),
+                        "owner": st.text(max_size=8),
+                        "limitations": st.lists(st.text(max_size=5), max_size=2),
+                        "approval": st.fixed_dictionaries(
+                            {"reviewer": st.text(max_size=5), "date": dates}
+                        ),
+                        "review_date": dates,
+                    },
+                )
+            )
+            for key in draw(st.lists(unknown_keys, max_size=1)):
+                card[key] = draw(json_values)
+            entry["card"] = card
         if draw(st.sampled_from([True, True, True, False])):  # mostly, as AR errors above
             check = draw(checks(entry, frequency))
             if check is not None:
