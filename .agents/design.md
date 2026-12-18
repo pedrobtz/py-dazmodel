@@ -316,6 +316,48 @@ pandas prints it from 3.1. Earlier pandas prints `998Q1`, so a pandas
 `Period` in a frame's index is read with its year padded to four digits,
 and the labels of a prediction are the same on every pandas.
 
+Settled 2026-12-18 (#94, D25): **re-anchoring.** `m.reanchor(history, *,
+origin=None)` returns the model with a new `state` and the same `spec`,
+so the same id (§5.2, D11). The state is the one an export takes from
+the fit's data (§10.1), here from `history`, by the same code
+(`_state.py`): `anchor` holds, per series, the levels up to the origin
+its chains and lags read (a driver's largest `consumed + lag`, the
+target chain's `consumed`), copied from the history; `gap` is the
+observed target at the origin through its chain (or on its link's scale)
+minus η there, with η rebuilt from `spec` at the origin as `predict`
+builds a period's terms, trend included. An export's η is the library's
+design times the coefficients instead, so a model re-anchored at its
+export's origin has the export's anchor bit for bit and its gap to the
+parity of §10.1.
+
+- **History.** The target and every series the terms read, in levels,
+  oldest first, each with the levels its chains and lags read before the
+  origin and its level there: a frame indexed by consecutive periods, or
+  a mapping of arrays, each ending at the origin, as `predict`'s
+  `history` (§8.1) reads them, with its refusals. Other columns are not
+  read. Too few levels is an `InputError` naming the series and the
+  first period needed; a value that is not finite or outside a chain's
+  domain where it is read, or a gap that is not finite (a target of 0 or
+  1 under a `logit` link), one naming the series and period.
+- **The origin.** With a frame, `origin=None` is the last period at which
+  every series the model reads has a value (a target not yet observed at
+  the frame's last period moves the origin back); a given origin must be
+  one of the frame's periods. A mapping's arrays carry no periods, so
+  with one the origin is required. A string or a pandas `Period` of the
+  model's frequency; anything else is an `InputError`.
+- **Annotations.** `checks` are dropped (§8.6): they were computed from
+  the old state, and rewriting them with this package's own `predict`
+  would certify itself. Every other annotation is kept as it was, unknown
+  ones included: `fit.sample` and `inputs.<series>.range` still describe
+  the fit. A model taken from a set with a `set` block still cites that
+  set when saved (§5.6), since the set id does not hash `state`.
+- **Refusals.** A model without `spec.time` is an `InputError`, as
+  `history` given to one is (§9); one with AR errors an
+  `UnsupportedError`, as `predict` refuses it, until the AR state (§4) is
+  designed; `history` that is neither a frame nor a mapping a `TypeError`.
+  The model is never changed: a new `Model` comes back, validated as
+  `Model.from_dict` validates (loading is validating).
+
 ### 5.5 Annotations
 
 | Field | Content |
@@ -1107,7 +1149,7 @@ Settled 2026-12-17 (Stage 6):
   check's `origin` is therefore required (by the schema) and must be
   `state.origin` (by the reader, at `.../checks/<k>/origin`): a check of
   another origin was computed from a state the file no longer holds, so
-  re-anchoring (§13) rewrites or drops the checks. Without a time layer
+  re-anchoring (§5.4, D25) drops the checks. Without a time layer
   rows assume no state, and the schema refuses an `origin`.
 - **Rescoring.** Every way in (`load`, `from_dict`, the constructors)
   rescores each check of a model that has no other problem, after the
@@ -1238,7 +1280,8 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
 - `Model` (frozen): `id`, `name`, `spec`, `state`, `inputs`,
   `coefficients` (name to estimate), `estimates(level=0.95)` (the
   coefficient table, settled below), `predict(data, *, levels=None,
-  history=None, what="mean")`, `equation()` (text and LaTeX), `save`,
+  history=None, what="mean")`, `reanchor(history, *, origin=None)` (a new
+  `state`, the same id, §5.4, D25), `equation()` (text and LaTeX), `save`,
   `to_dict`, `from_dict`.
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
   `origin`, `notes`, `model` (a segmented set's, §8.7), `frame()`,
@@ -2251,6 +2294,15 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   the scale on `data`; so a saturating logit or an overflowing exp hides
   nothing, and a fold the file cannot hold to 1e-10 is refused with or
   without `data` (§10.1).
+- **D25, re-anchoring** (2026-12-18, #94): `m.reanchor(history, *,
+  origin=None)` computes the new `state` from the caller's levels by the
+  code an export takes it from the fit's data with (the anchor windows,
+  and the target through its chain or link minus η rebuilt from `spec` at
+  the origin), keeps the id and every annotation but `checks`, which it
+  drops rather than rewrite with its own `predict`, and keeps a set
+  member's citation of its set, whose id does not hash `state`; a
+  mapping's arrays have no periods, so with one the origin is named
+  (§5.4, §8.6, §9).
 
 ## 16. Roadmap
 

@@ -246,6 +246,11 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   calls): one `_predict.predict` call per route on its rows alone, with
   `rows=` the rows' positions in the data, so errors and notes name
   them.
+- `src/dazmodel/_state.py`: a time-series model's `state` (§5.4, D25),
+  shared by an export and `Model.reanchor`: `windows` and `anchor` (the
+  levels up to the origin each series' chains and lags read), `gap` and
+  `link_scale`, and `reanchor`, the new state from a caller's history,
+  with η at the origin rebuilt by `_predict._time_design`.
 - `src/dazmodel/_transforms.py`: the operations of §6 (`Operation`, one
   private subclass each), `Chain` (forward with a term lag, inverse with an
   anchor, `consumed`) and `parse_chain`; errors name the series and period

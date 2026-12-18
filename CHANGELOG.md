@@ -27,6 +27,14 @@
   `Prediction.model`, one name per row (the fallback's for a row no
   route takes), None for any other prediction. `to_dict()` has a `model`
   key, and `Prediction(model=...)` checks one name per row (#87).
+- `Model.reanchor(history, *, origin=None)` moves a time-series model
+  to a new origin: a new `state` (origin, gap and anchor) computed from
+  the levels in `history`, a frame indexed by period or a mapping of
+  arrays ending at the origin, exactly as an export computes it from the
+  fit's data. The spec, and so the id, are unchanged; the stored `checks`
+  are dropped, since they assume the old state, and every other
+  annotation is kept. With a frame the origin defaults to the last period
+  at which the target and every driver have a value (#94).
 
 ### Changes
 
@@ -59,6 +67,10 @@
   pipeline's predictions to 1e-10 (5e-5 off at 1.7e9, 1.0 off at 1e15),
   is now refused with or without `data`, saying to centre the column
   before the pipeline; 0.1 exported it without `data` (#85).
+- `from_statsmodels` on a time-series GLM whose observed target at the
+  origin is exactly 1 under a `logit` link raises the `ValidationError` at
+  `/state/gap` that a target of 0 raises, not a `ZeroDivisionError`
+  (#94).
 
 ### Conformance
 
