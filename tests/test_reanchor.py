@@ -5,8 +5,8 @@ the origin, the anchor (each series' last levels its chains and lags read,
 copied from the history) and the gap (the target through its chain, or its
 link, minus η at the origin, each term computed apart from the package),
 and a model built from that state by hand, whose predictions the
-re-anchored model's must equal bit for bit. The stored ids are design §11's
-(`tests/test_identity.py`). `tests/adapters/test_statsmodels.py` compares a
+re-anchored model's must equal to a relative 1e-13 (the gap is computed
+apart). The stored ids are design §11's (`tests/test_identity.py`). `tests/adapters/test_statsmodels.py` compares a
 re-anchored export with an export at the new origin and with `dazflow`'s
 projection from it.
 """
@@ -98,14 +98,14 @@ def test_a_reanchored_model_projects_as_a_model_built_with_that_state():
     model = _default_rate()
     expected = _expected_default_rate_state()
     moved = model.reanchor(HISTORY, origin="2026Q2")
-    by_hand = Model(model.name, model.spec, {**expected, "gap": moved.state["gap"]})
+    by_hand = Model(model.name, model.spec, expected)  # the gap computed apart (#108)
 
     ours, theirs = moved.predict(SCENARIO), by_hand.predict(SCENARIO)
 
     assert ours.origin == "2026Q2" and ours.period == ("2026Q3", "2026Q4", "2027Q1")
-    np.testing.assert_array_equal(ours.mean, theirs.mean)
-    np.testing.assert_array_equal(ours.lower, theirs.lower)
-    np.testing.assert_array_equal(ours.upper, theirs.upper)
+    np.testing.assert_allclose(ours.mean, theirs.mean, rtol=1e-13, atol=0)
+    np.testing.assert_allclose(ours.lower, theirs.lower, rtol=1e-13, atol=0)
+    np.testing.assert_allclose(ours.upper, theirs.upper, rtol=1e-13, atol=0)
 
 
 def test_a_trend_counts_to_the_new_origin_and_every_chain_reads_its_window():
@@ -243,6 +243,12 @@ def test_a_model_built_alone_saves_as_it_is():
 # --- history as a frame (pandas) ----------------------------------------------------------------
 
 
+def _periods(start, n):
+    import pandas as pd
+
+    return pd.period_range(start, periods=n, freq="Q")
+
+
 def _frame(index=None, **columns):
     import pandas as pd
 
@@ -296,6 +302,27 @@ def test_an_origin_outside_the_frame_is_refused_naming_it(origin):
         _default_rate().reanchor(_frame(), origin=origin)
 
     assert info.value.period == origin
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_reanchors_at_its_first_period_where_the_history_suffices_issue_108():
+    # share reads no level before a period, so its first period is a whole history.
+    frame = _frame(index=_periods("2026Q3", 2), share=[0.43, 0.5], x=[0.4, 0.45])
+
+    moved = _share().reanchor(frame, origin="2026Q3")
+
+    gap = (0.43**0.5 - 1) / 0.5 - (-0.3 + 0.12 * _logit(0.4))
+    _same_state(moved.to_dict()["state"], {"origin": "2026Q3", "gap": gap, "anchor": {}})
+    assert moved == _share().reanchor({"share": [0.43], "x": [0.4]}, origin="2026Q3")
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_whose_first_period_is_too_short_a_history_is_refused_naming_it_issue_108():
+    # At 2024Q3, the frame's first period, unemployment's difference reads 2024Q2.
+    with pytest.raises(InputError, match="series 'unemployment' needs 2 levels up to the origin 2024Q3, from 2024Q2") as info:  # fmt: skip
+        _default_rate().reanchor(_frame(), origin="2024Q3")
+
+    assert (info.value.series, info.value.period) == ("unemployment", "2024Q2")
 
 
 @pytest.mark.oracle("pandas")
@@ -406,6 +433,15 @@ def test_a_gap_with_no_value_on_the_links_scale_is_refused(p):
         _logit_link().reanchor({"p": [p], "x": [1.0]}, origin="2026")
 
     assert (info.value.series, info.value.period) == ("p", "2026")
+
+
+def test_a_mapping_of_one_level_each_is_too_short_where_a_lag_reads_before_it_issue_108():
+    history = {k: v[-1:] for k, v in HISTORY.items()}
+
+    with pytest.raises(InputError, match="series 'unemployment' needs 2 levels up to the origin 2026Q2, from 2026Q1") as info:  # fmt: skip
+        _default_rate().reanchor(history, origin="2026Q2")
+
+    assert (info.value.series, info.value.period) == ("unemployment", "2026Q1")
 
 
 @pytest.mark.parametrize("history", [None, [1.0, 2.0], "2026Q2"])
