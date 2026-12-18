@@ -33,6 +33,7 @@ from dazmodel import (
     _predict,
     _schema,
     _segmented,
+    _state,
 )
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
@@ -941,6 +942,78 @@ class Model:
         array([0.1783, 0.1261])
         """
         return _predict.predict(self, data, levels=levels, history=history, what=what)
+
+    def reanchor(self, history: Any, *, origin: Any = None) -> "Model":
+        """The same model with a new `state`, at a later (or another) origin (design §5.4, D25).
+
+        The new ``state`` is what an adapter's export takes from the fit's
+        data (§10.1), here from `history`: ``origin``; ``gap``, the observed
+        target at the origin on the model's scale (through its chain, or the
+        link) minus the linear predictor η there, which the anchoring adds
+        to the forecast (§8.3); and ``anchor``, each series' levels up to the
+        origin that its chains and lags read. ``spec`` is unchanged, so the
+        id is too (§5.2, D11). The stored ``checks`` are dropped: they were
+        computed from the old state (§8.6), and rewriting them with this
+        package's own `predict` would certify itself. Every other
+        annotation is kept as it is, and a model taken from a `ModelSet`
+        with a ``set`` block still cites that set when saved, as the set id
+        does not hash ``state`` (§5.6). The model itself is not changed: a
+        new `Model` is returned, validated as `Model.from_dict` validates.
+
+        Parameters
+        ----------
+        history
+            The levels, oldest first, of the target and of every series the
+            terms read: a pandas DataFrame indexed by consecutive periods (a
+            ``PeriodIndex`` or periods as text), or a mapping of series names
+            to arrays of levels, each ending at `origin`. Each series needs
+            the levels its chains and lags read before the origin, and its
+            level there. Other columns are not read.
+        origin
+            The new origin, a period of ``spec.time.frequency`` (``"2026Q2"``,
+            or a pandas ``Period``). With a frame, None takes the last period
+            at which every series has a value, and a period given must be one
+            of the frame's; with a mapping it is required.
+
+        Returns
+        -------
+        Model
+
+        Raises
+        ------
+        InputError
+            A model without ``spec.time``; `history` without a series the
+            model reads, too short for its chains and lags, not ending at
+            `origin` (or not containing it), whose periods are not
+            consecutive, holding a value that is not a finite number or lies
+            outside a chain's domain where it is read; an `origin` that is not
+            a period, or missing with a mapping; a gap that is not finite (a
+            0 or 1 target under a ``logit`` link), naming the series and
+            period (`InputError.series`, `InputError.period`).
+        UnsupportedError
+            A model with AR errors (``spec.errors``).
+        TypeError
+            When `history` is neither a DataFrame nor a mapping.
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> m = dm.Model("y", {"kind": "linear", "target": {"series": "y"},
+        ...                    "terms": [{"name": "const", "type": "const", "estimate": 1.0},
+        ...                              {"name": "x", "type": "series", "series": "x",
+        ...                               "estimate": 0.5}],
+        ...                    "uncertainty": None,
+        ...                    "time": {"frequency": "Q", "anchoring": {"rule": "carry"},
+        ...                             "correction": "none"}},
+        ...              {"origin": "2025Q4", "gap": 0.0, "anchor": {}})
+        >>> later = m.reanchor({"x": [2.0, 4.0], "y": [2.1, 3.25]}, origin="2026Q2")
+        >>> later.state["origin"], later.state["gap"], later.id == m.id
+        ('2026Q2', 0.25, True)
+        """
+        entry = self.to_dict()
+        entry["state"] = _state.reanchor(self, history, origin)
+        entry.pop("checks", None)
+        return type(self).from_dict(entry)._in_set(self._set_id)
 
     def to_dict(self) -> dict[str, Any]:
         """The model's entry as plain JSON values, in the order `save` writes it.

@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from dazmodel import _corrections, _inputs, _periods
+from dazmodel import _corrections, _inputs, _periods, _state
 from dazmodel._container import Model
 from dazmodel._errors import InputError, ValidationError
 from dazmodel._limits import PARITY
@@ -671,15 +671,6 @@ def _check_target(goal: Target, fitted: Fitted, data: _Data, pos: np.ndarray) ->
     return y
 
 
-def _link_scale(link: str, y: float) -> float:
-    with np.errstate(all="ignore"):
-        if link == "logit":
-            return float(np.log(y / (1.0 - y)))
-        if link == "log":
-            return float(np.log(y))
-    return float(y)
-
-
 def _refuse_history(cols: list[Column], goal: Target, data: Any) -> None:
     """Without a time layer nothing reads an earlier row (design §5.3): refuse what would."""
     how = (
@@ -832,7 +823,7 @@ def export(
         )
     at = int(np.argmax(pos))
     eta = (fitted.exog if fitted.exog is not None else x) @ fitted.estimates
-    gap = _link_scale(fitted.link, float(observed[at])) - float(eta[at])
+    gap = _state.gap(fitted.link, float(observed[at]), float(eta[at]))
     if not math.isfinite(gap):
         raise ValidationError(
             [
@@ -860,18 +851,15 @@ def export(
         )
     if correction == "simulation":
         time_layer["draws"], time_layer["seed"] = DRAWS, SEED
-    anchor = {s: raw.columns[s][last - n + 1 : last + 1].tolist() for s, n in need.items() if n}
-    if goal.chain.consumed:
-        if goal.series not in raw.columns:
-            raise InputError(
-                f"the data has no column {goal.series!r}, the target, whose last "
-                f"{goal.chain.consumed} levels up to the origin {origin} its chain "
-                f"{str(goal.chain)!r} reads",
-                series=goal.series,
-            )
-        anchor[goal.series] = raw.columns[goal.series][
-            last - goal.chain.consumed + 1 : last + 1
-        ].tolist()
+    if goal.chain.consumed and goal.series not in raw.columns:
+        raise InputError(
+            f"the data has no column {goal.series!r}, the target, whose last "
+            f"{goal.chain.consumed} levels up to the origin {origin} its chain "
+            f"{str(goal.chain)!r} reads",
+            series=goal.series,
+        )
+    window = _state.windows(need, goal.series, goal.chain.consumed)
+    anchor = _state.anchor({s: raw.columns[s][: last + 1] for s in window}, window)
     state = {"origin": origin, "gap": gap, "anchor": anchor}
     fit["sample"] = {"start": raw.labels[first], "end": origin, "n": nobs}
     spec = spec_of(cols, time_layer)
