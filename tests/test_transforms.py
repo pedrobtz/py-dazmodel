@@ -347,10 +347,36 @@ def test_periods_must_label_every_value():
 
 
 @pytest.mark.core
-@pytest.mark.parametrize("x", [["a", "b"], [1.0, None], 3.0, [[1.0], [2.0, 3.0]], [1 + 2j]])
-def test_input_that_is_not_a_numeric_series_is_an_input_error(x):
-    with pytest.raises(InputError):
+@pytest.mark.parametrize(
+    ("x", "why"),
+    [(["a", "b"], "is not an array of numbers (found dtype <U1)"),
+     ([1.0, None], "is not an array of numbers (found dtype object)"),
+     (3.0, "is a single number, not a series"),
+     ([[1.0], [2.0, 3.0]], "is not an array of numbers: its rows differ in length"),
+     ([1 + 2j], "is not an array of numbers (found dtype complex128)")],
+)  # fmt: skip
+def test_input_that_is_not_a_numeric_series_is_an_input_error_naming_it_issue_80(x, why):
+    with pytest.raises(InputError) as caught:
         chain({"op": "log"}).forward(x, series="x")
+
+    assert str(caught.value) == f"series 'x' {why}"
+    assert (caught.value.series, caught.value.period) == ("x", None)
+
+
+@pytest.mark.core
+def test_every_refusal_of_an_inverse_before_its_values_names_the_series_issue_80():
+    d = chain({"op": "diff", "lag": 1})
+    for call in (
+        lambda: d.inverse(["a"], [1.0], series="x"),
+        lambda: d.inverse([1.0], ["a"], series="x"),
+        lambda: d.inverse([1.0], [[1.0], [2.0]], series="x"),
+        lambda: d.inverse([1.0], [1.0], series="x", periods=QUARTERS[:1]),
+        lambda: d.forward([1.0, 2.0], series="x", periods=QUARTERS[:3]),
+        lambda: d.forward([1.0, 2.0], lag=-1, series="x"),
+    ):
+        with pytest.raises(InputError) as caught:
+            call()
+        assert (caught.value.series, caught.value.period) == ("x", None)
 
 
 @pytest.mark.core
@@ -379,13 +405,15 @@ def test_an_operation_is_a_read_only_mapping_equal_to_its_object_in_the_file():
     assert list(o) == ["op", "lag"]
     assert op(op="log") == {"op": "log"}
     assert op(op="boxcox", lmbda=0.5)["lmbda"] == 0.5
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="object does not support item assignment"):
         o["lag"] = 3
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match=r"^'period'$"):
         o["period"]
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^an operation is immutable; 'lag' cannot be set$"):
         o.lag = 3
-    with pytest.raises(AttributeError):
+    with pytest.raises(
+        AttributeError, match=r"^an operation is immutable; 'op' cannot be deleted$"
+    ):
         del o.op
 
 
@@ -542,8 +570,10 @@ def test_an_invalid_operation_is_refused_at_its_pointer(obj, pointer):
 @pytest.mark.core
 @pytest.mark.parametrize("value", [None, "log", 3, [("op", "log")]])
 def test_an_operation_is_a_mapping(value):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as caught:
         Chain([value])
+
+    assert caught.value.problems == (("/0", "an operation is an object with an 'op'"),)
 
 
 @pytest.mark.core
@@ -1050,7 +1080,13 @@ if hypothesis is not None:
             return
         assume(np.isfinite(theirs).all())  # an overflow: test_an_inverse_dazflow_lets_overflow_...
 
-        ours = c.inverse(y, anchor)
+        try:
+            ours = c.inverse(y, anchor, series="s", periods=periods)
+        except InputError as err:
+            # On purpose (design §6, #69): an anchor level outside the domain of the operation
+            # that continues from it is refused, where dazflow inverts it.
+            assert err.period in periods[: len(anchor)] and " is not defined for " in str(err)
+            return
         np.testing.assert_allclose(ours, theirs, rtol=1e-12, atol=1e-12)
 
     @pytest.mark.core
@@ -1266,3 +1302,104 @@ def test_an_anchor_outside_a_later_operations_domain_names_the_period_of_its_lev
         c.inverse([0.1], [5.0, 9.0, 2.0, 1.5], series="y", periods=QUARTERS[:5])
 
     assert caught.value.period == QUARTERS[3]
+
+
+# --- each operation's anchor in its domain, the last one's included (#69) ---------------------
+
+# Chains design §6 and §8.4 give as the same computation, each pair written both ways.
+EQUIVALENT = [
+    ("logdiff(lag=1)", "log, diff(lag=1)"),
+    ("logdiff(lag=2)", "log, diff(lag=2)"),
+    ("logdiff(lag=1), diff(lag=1)", "log, diff(lag=1), diff(lag=1)"),
+    ("diff(lag=1), logdiff(lag=1)", "diff(lag=1), log, diff(lag=1)"),
+    ("seasonal_diff(period=4)", "diff(lag=4)"),
+    ("boxcox(lmbda=0.0), diff(lag=1)", "log, diff(lag=1)"),
+]
+# Anchor levels on both sides of each domain edge: log's 0, and a diff's none.
+EDGES = [-2.0, -5e-324, 0.0, 5e-324, 1e-300, 0.5, 2.0]
+
+
+def _outcome(text: str, y, anchor):
+    try:
+        return parse_chain(text).inverse(
+            y, anchor, series="y", periods=QUARTERS[: len(anchor) + len(y)]
+        )
+    except InputError as err:
+        return (err.series, err.period)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("one", "other"), EQUIVALENT, ids=[a for a, _ in EQUIVALENT])
+def test_equivalent_chains_invert_alike_on_every_side_of_a_domain_edge_issue_69(one, other):
+    need = parse_chain(one).consumed
+    assert parse_chain(other).consumed == need
+    y = [0.1, -0.05, 0.2]
+    for position in range(need):
+        for edge in EDGES:
+            anchor = [1.5] * need
+            anchor[position] = edge
+            a, b = _outcome(one, y, anchor), _outcome(other, y, anchor)
+            if isinstance(a, tuple) or isinstance(b, tuple):
+                assert a == b, (anchor, a, b)
+            else:
+                # exp(log b + v) against b exp(v): log b near -700 carries 1e-13 of rounding
+                np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-320, err_msg=str(anchor))
+
+
+@pytest.mark.core
+def test_logdiff_refuses_an_anchor_outside_its_domain_as_log_diff_does_issue_69():
+    with pytest.raises(InputError) as caught:
+        parse_chain("logdiff").inverse([0.1], [-2.0], series="y", periods=["2025", "2026"])
+
+    assert (caught.value.series, caught.value.period) == ("y", "2025")
+    assert str(caught.value) == (
+        "logdiff is not defined for -2.0 in series 'y' at 2025: values must be greater than 0"
+    )
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("text", "anchor", "period"),
+    [
+        ("growth(lag=1)", [0.0], "2024"),
+        ("growth(lag=2)", [1.0, 0.0], "2024"),
+        ("growth(lag=2)", [0.0, 1.0], "2023"),
+        ("growth(lag=1), diff(lag=1)", [1.0, 0.0], "2024"),  # growth's base, past diff's
+        ("growth(lag=1), diff(lag=1)", [0.0, 1.0], "2023"),
+    ],
+)
+def test_growth_refuses_a_zero_anchor_wherever_it_is_in_the_chain_issue_69(text, anchor, period):
+    periods = [str(2025 - len(anchor) + i) for i in range(len(anchor) + 2)]
+
+    with pytest.raises(InputError) as caught:
+        parse_chain(text).inverse([0.1, 0.2], anchor, series="y", periods=periods)
+
+    assert (caught.value.series, caught.value.period) == ("y", period)
+    assert "the earlier value must not be 0" in str(caught.value)
+
+
+@pytest.mark.core
+def test_a_growth_target_anchored_at_zero_is_refused_by_predict_issue_69():
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y", "chain": [{"op": "growth", "lag": 1}]},
+        "terms": [{"name": "const", "type": "const", "estimate": 0.1}],
+        "uncertainty": {
+            "covariance": {"type": "nonrobust", "matrix": [[0.0]]},
+            "dist": "normal",
+            "residual_sd": 0.1,
+        },
+        "time": {
+            "frequency": "Y",
+            "anchoring": {"rule": "none"},
+            "correction": "simulation",
+            "draws": 100,
+            "seed": 1,
+        },
+    }
+    model = dm.Model("g", spec, {"origin": "2025", "gap": 0.0, "anchor": {"y": [0.0]}})
+
+    with pytest.raises(InputError) as caught:
+        model.predict({"s": {"x": [0.0, 0.0, 0.0]}}, levels=())
+
+    assert (caught.value.series, caught.value.period) == ("y", "2025")

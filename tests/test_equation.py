@@ -50,7 +50,7 @@ def test_coefficients_are_read_only_floats_even_for_an_integer_estimate():
                        "terms": [{"name": "const", "type": "const", "estimate": 2}]})  # fmt: skip
 
     assert m.coefficients == {"const": 2.0} and type(m.coefficients["const"]) is float
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="does not support item assignment"):
         m.coefficients["const"] = 3.0  # type: ignore[index]
 
 

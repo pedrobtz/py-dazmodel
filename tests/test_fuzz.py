@@ -92,11 +92,32 @@ def _same(a, b) -> bool:
     return a == b
 
 
+def _resolves(value, pointer: str) -> bool:
+    """Whether `pointer` names a value in `value` (RFC 6901)."""
+    for token in pointer.split("/")[1:]:
+        token = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, dict) and token in value:
+            value = value[token]
+        elif isinstance(value, list) and token.isdigit() and int(token) < len(value):
+            value = value[int(token)]
+        else:
+            return False
+    return True
+
+
 def _agrees(text: str) -> None:
     expected = _pythons_reading(text)
     if expected is _Refused:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError) as caught:
             parse(text.encode("utf-8"))
+        # Text that is not JSON is refused at the root; a value the rules refuse, where it is.
+        try:
+            read = json.loads(text, parse_int=lambda _: 0)  # its digit limit is not JSON's
+        except (ValueError, RecursionError):
+            assert [p for p, _ in caught.value.problems] == [""]
+        else:
+            for pointer, _ in caught.value.problems:
+                assert _resolves(read, pointer), pointer
     else:
         assert _same(parse(text.encode("utf-8")), expected)
 

@@ -744,3 +744,69 @@ def test_output_goes_to_the_given_stream(capsys):
         sys.stdout = saved
 
     assert code == 0 and buffer.getvalue().startswith(DESIGN)
+
+
+# --- UTF-8 bytes whatever the locale (design §9, #64) ------------------------------------------
+
+
+def _accented(tmp_path: Path) -> tuple[str, str]:
+    """A file whose model is named café, and a CSV with a scenario named basé."""
+    spec = example("design-example")["models"][0]
+    model = dm.Model(
+        "café", spec["spec"], spec["state"], inputs={"unemployment": {"range": [3, 10]}}
+    )
+    file = tmp_path / "accented.json"
+    model.save(file)
+    path = _csv(tmp_path, SCENARIOS.replace("adverse", "basé"), "accented.csv")
+    return str(file), path
+
+
+def _in_a_process(encoding: str, *argv) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in __import__("os").environ.items() if k not in ("PYTHONUTF8",)}
+    env.update(PYTHONIOENCODING=encoding, PYTHONUTF8="0", LC_ALL="C", LANG="C")
+    code = f"import sys; from dazmodel._cli import main; sys.exit(main({list(argv)!r}))"
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252", "latin-1", "utf-8"])
+@pytest.mark.parametrize("command", ["show", "validate", "predict"])
+def test_the_output_is_utf_8_whatever_the_streams_encoding_issue_64(
+    capsys, tmp_path, command, encoding
+):
+    file, path = _accented(tmp_path)
+    argv = [command, file, path] if command == "predict" else [command, file]
+    code, expected, _ = _run(capsys, *argv)
+    assert code == 0 and ("café" in expected or "basé" in expected)
+
+    run = _in_a_process(encoding, *argv)
+
+    assert (run.returncode, run.stderr) == (0, b"")
+    assert run.stdout == expected.encode("utf-8")
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252"])
+def test_an_error_and_a_note_are_utf_8_on_stderr_issue_64(tmp_path, encoding):
+    file, _ = _accented(tmp_path)
+    missing = str(tmp_path / "manqué.json")
+    expected = f"dazmodel: error: [Errno 2] No such file or directory: {missing!r}\n"
+
+    run = _in_a_process(encoding, "validate", missing)
+
+    assert (run.returncode, run.stdout) == (1, b"")
+    assert run.stderr == expected.encode("utf-8")
+
+    outside = _csv(tmp_path, SCENARIOS.replace("adverse", "basé").replace("6.3", "16.3"), "o.csv")
+    noted = _in_a_process(encoding, "predict", file, outside)
+    assert noted.returncode == 0
+    assert noted.stderr.decode("utf-8").startswith("dazmodel: note: scenario 'basé': ")
+
+
+@pytest.mark.core
+def test_a_path_that_cannot_be_encoded_is_an_error_not_a_traceback_issue_64(capsys):
+    code, out, err = _run(capsys, "validate", "\ud800.json")
+
+    assert (code, out) == (1, "")
+    assert err.startswith("dazmodel: error: ") and err.endswith("\n")
+    assert "Traceback" not in err

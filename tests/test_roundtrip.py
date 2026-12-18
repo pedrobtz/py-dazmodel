@@ -328,3 +328,173 @@ def test_a_file_past_the_size_limit_is_refused_and_not_written_issue_46(way, tmp
              "reader's limit: load would refuse it (§7.3)"),
     )  # fmt: skip
     assert not path.exists() and buffer.getvalue() in (b"", "")
+
+
+# --- text files: UTF-8 bytes, LF, whatever the stream's encoding (design §7.3, §9, #62) -------
+
+CAFE = {
+    "kind": "linear",
+    "target": {"series": "y"},
+    "terms": [{"name": "const", "type": "const", "estimate": 1.0}],
+}
+
+
+def _cafe() -> ModelSet:
+    """A set whose bytes are not ASCII and hold many newlines: a name in cp1252, one beyond."""
+    return ModelSet(
+        [Model("café", CAFE), Model("名", dict(CAFE, terms=[dict(CAFE["terms"][0], estimate=2.0)]))]
+    )
+
+
+_TEXT_FILES = {
+    "utf-8": {"encoding": "utf-8"},
+    "cp1252": {"encoding": "cp1252"},  # Windows' default for a bare open(p, "w")
+    "latin-1": {"encoding": "latin-1"},
+    "ascii": {"encoding": "ascii"},
+    "utf-8-crlf": {"encoding": "utf-8", "newline": "\r\n"},
+    "cp1252-crlf": {"encoding": "cp1252", "newline": "\r\n"},
+    "utf-8-cr": {"encoding": "utf-8", "newline": "\r"},
+    "utf-8-sig": {"encoding": "utf-8-sig"},
+    "utf-16": {"encoding": "utf-16"},
+}
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("options", list(_TEXT_FILES.values()), ids=list(_TEXT_FILES))
+@pytest.mark.parametrize("what", ["set", "model", "model-of-a-set"])
+def test_a_text_file_gets_the_bytes_a_binary_file_gets_issue_62(what, options, tmp_path):
+    ms = _cafe()
+    target = {
+        "set": ms,
+        "model": ms[0],
+        "model-of-a-set": ModelSet(ms, set={"kind": "collection"})[0],
+    }[what]
+    path = tmp_path / "text.json"
+    expected = io.BytesIO()
+    target.save(expected)
+
+    with open(path, "w", **options) as f:
+        target.save(f)
+
+    assert path.read_bytes() == expected.getvalue()
+    back = dm.load(path)
+    assert [m.name for m in back] == [m.name for m in (target if what == "set" else [target])]
+
+
+@pytest.mark.core
+def test_text_written_before_and_after_keeps_its_place_issue_62(tmp_path):
+    path = tmp_path / "around.txt"
+    with open(path, "w", encoding="cp1252", newline="\r\n") as f:
+        f.write("before\n")
+        _cafe().save(f)
+        f.write("after\n")
+
+    assert path.read_bytes() == b"before\r\n" + _saved(_cafe()) + b"after\r\n"
+
+
+@pytest.mark.core
+def test_a_string_buffer_that_does_not_translate_newlines_gets_the_text_issue_62():
+    for newline in (None, "", "\n"):
+        buffer = io.StringIO(newline=newline)
+        _cafe().save(buffer)
+        assert buffer.getvalue().encode("utf-8") == _saved(_cafe())
+        assert dm.load(io.StringIO(buffer.getvalue())) == _cafe()
+
+
+class _Latin1Sink(io.TextIOBase):
+    """A text stream with no binary buffer under it, in latin-1."""
+
+    def __init__(self):
+        self.parts = []
+
+    @property
+    def encoding(self):
+        return "latin-1"
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        self.parts.append(s)
+        return len(s)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("make", "why"),
+    [
+        (lambda: io.StringIO(newline="\r\n"), "translates newlines to '\\r\\n'"),
+        (lambda: io.StringIO(newline="\r"), "translates newlines to '\\r'"),
+        (_Latin1Sink, "is in 'latin-1'"),
+    ],
+    ids=["crlf", "cr", "latin-1"],
+)
+@pytest.mark.parametrize("what", ["set", "model"])
+def test_a_text_stream_without_a_buffer_that_would_change_the_bytes_is_refused_issue_62(
+    what, make, why
+):
+    stream = make()
+    target = _cafe() if what == "set" else _cafe()[0]
+
+    with pytest.raises(dm.UnsupportedError) as caught:
+        target.save(stream)
+
+    assert str(caught.value) == (
+        f"save writes UTF-8 with LF line endings, and this text stream, which has no binary "
+        f"buffer, {why}: open the file in binary mode ('wb'), or as text with "
+        "encoding='utf-8' and newline='\\n' (§9)"
+    )
+    written = stream.getvalue() if isinstance(stream, io.StringIO) else "".join(stream.parts)
+    assert written == ""
+
+
+class _Characters:
+    """A text sink that is not an `io` class: it refuses bytes, as a text file does."""
+
+    def __init__(self, encoding=None):
+        self.encoding = encoding
+        self.parts = []
+
+    def write(self, s):
+        if not isinstance(s, str):
+            raise TypeError("write() argument must be str")
+        self.parts.append(s)
+
+
+class _Bytes:
+    """A binary sink that is not an `io` class."""
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, b):
+        self.parts.append(bytes(b))
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("encoding", [None, "utf-8", "UTF8"])
+def test_a_text_sink_in_utf_8_or_of_characters_gets_the_text_issue_62(encoding):
+    sink = _Characters(encoding)
+
+    _cafe().save(sink)
+
+    assert "".join(sink.parts).encode("utf-8") == _saved(_cafe())
+
+
+@pytest.mark.core
+def test_a_text_sink_in_another_encoding_is_refused_before_writing_issue_62():
+    sink = _Characters("cp1252")
+
+    with pytest.raises(dm.UnsupportedError, match="this text stream, which has no binary buffer, "
+                                                  "is in 'cp1252'"):  # fmt: skip
+        _cafe().save(sink)
+    assert sink.parts == []
+
+
+@pytest.mark.core
+def test_a_binary_sink_that_is_not_an_io_class_gets_the_bytes_issue_62():
+    sink = _Bytes()
+
+    _cafe().save(sink)
+
+    assert b"".join(sink.parts) == _saved(_cafe())

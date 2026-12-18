@@ -527,9 +527,14 @@ def test_default_levels_are_the_sets_none_when_a_model_has_no_uncertainty():
 @pytest.mark.parametrize("levels", [1.5, (0.9, 0.9), "0.9", True])
 def test_levels_are_checked_as_for_one_model(levels):
     seg = dm.segmented({"retail": RETAIL}, by="segment")
+    with pytest.raises(InputError) as alone:
+        RETAIL.predict({"ltv": [], "band": []}, levels=levels)
 
-    with pytest.raises(InputError):
+    with pytest.raises(InputError) as caught:
         seg.predict({"segment": [], "ltv": [], "band": []}, levels=levels)
+
+    assert str(caught.value) == str(alone.value)
+    assert (caught.value.series, caught.value.period) == (None, None)
 
 
 # --- rows without a route -------------------------------------------------------------------
@@ -883,8 +888,9 @@ def test_a_segmented_file_of_time_series_models_needs_a_newer_dazmodel():
     with pytest.raises(UnsupportedError, match="'default_rate' have a time layer"):
         dm.load(io.StringIO(json.dumps(doc)))
     doc["set"]["routes"][0]["id"] = "sha256:" + "0" * 64  # another problem comes first
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as caught:
         ModelSet.from_dict(doc)
+    assert pointers(caught.value) == ["/set/routes/0/id"]
 
 
 @pytest.mark.core
@@ -1106,3 +1112,50 @@ if hypothesis is not None:
         got = seg.predict(data)
 
         assert_same(got, oracle(routes, data, ["segment", "band"], fallback=fallback))
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("column", "rows"),
+    [("ltv", [0.5, 0.6]), ("ltv", []), ("band", [1, 1]), ("band", [])],
+    ids=["read-longer", "read-shorter", "other-longer", "other-shorter"],
+)
+def test_a_column_longer_or_shorter_than_the_keys_is_refused_issue_77(column, rows):
+    seg = dm.segmented({"sme": SME}, by="segment")
+    data = {"segment": ["sme"], "ltv": [0.5], "band": [1]}
+    data[column] = rows
+
+    with pytest.raises(InputError) as caught:
+        seg.predict(data)
+
+    assert str(caught.value) == (
+        f"the columns have different numbers of rows: 'segment' has 1, {column!r} has {len(rows)}"
+    )
+    assert (caught.value.series, caught.value.period) == (column, None)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("routes", "why"),
+    [(["r", "r"], "is not a column of numbers"),  # both rows: still ragged
+     (["r", "s"], "is not one column: its shape is (1, 1)")],  # r's one row is a list
+    ids=["one-route", "two-routes"],
+)  # fmt: skip
+def test_a_ragged_column_is_counted_by_its_items_and_refused_by_its_model_issue_79(routes, why):
+    """`_scalar`, `_length` and `_take` read a ragged column's rows as its items (#51, #79)."""
+    spec = {"kind": "linear", "target": {"series": "y"},
+            "terms": [{"name": "x", "type": "series", "series": "x", "estimate": 1.0}]}  # fmt: skip
+    one, other = (
+        dm.Model("r", spec),
+        dm.Model("s", dict(spec, terms=[dict(spec["terms"][0], estimate=2.0)])),
+    )
+    seg = dm.segmented({"r": one, "s": other}, by="k")
+
+    with pytest.raises(InputError) as caught:
+        seg.predict({"k": routes, "x": [[0.5], [0.6, 0.7]]})
+    assert str(caught.value) == f"model 'r' (k = 'r'): column 'x' {why}"
+    assert caught.value.series == "x"
+
+    with pytest.raises(InputError) as caught:  # three items for two keys: counted, not read
+        seg.predict({"k": routes, "x": [[0.5], [0.6, 0.7], [1.0]]})
+    assert str(caught.value) == ("the columns have different numbers of rows: 'k' has 2, 'x' has 3")

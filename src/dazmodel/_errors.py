@@ -2,6 +2,8 @@
 
 from collections.abc import Iterable
 
+from dazmodel._limits import MAX_PROBLEMS
+
 __all__ = [
     "AmbiguousModelError",
     "DazmodelError",
@@ -32,28 +34,50 @@ class ValidationError(DazmodelError, ValueError):
     Attributes
     ----------
     problems : tuple of (str, str)
-        The ``(pointer, message)`` pairs, in the order they were found.
+        The ``(pointer, message)`` pairs, in the order they were found: the
+        first 100 (design §7.3), then, when there were more, one
+        ``("", "and <k> more problems")``.
     """
 
     def __init__(self, problems: Iterable[tuple[str, str]]) -> None:
-        self.problems: tuple[tuple[str, str], ...] = tuple(
-            (str(pointer), str(message)) for pointer, message in problems
-        )
-        if not self.problems:
+        kept: list[tuple[str, str]] = []
+        more = 0
+        for pointer, message in problems:
+            if len(kept) < MAX_PROBLEMS:
+                kept.append((str(pointer), str(message)))
+            else:
+                more += 1
+        if not kept:
             raise ValueError("a ValidationError needs at least one problem")
-        lines = [f"{pointer or '(root)'}: {message}" for pointer, message in self.problems]
+        if more:  # the rest are counted, not kept: a file can hold millions (design §7.3)
+            kept.append(("", f"and {more} more {'problem' if more == 1 else 'problems'}"))
+        self._restore(tuple(kept))
+
+    def _restore(self, problems: tuple[tuple[str, str], ...]) -> None:
+        self.problems: tuple[tuple[str, str], ...] = problems
+        lines = [f"{pointer or '(root)'}: {message}" for pointer, message in problems]
         if len(lines) == 1:
             text = lines[0]
         else:
             text = "\n".join([f"{len(lines)} problems:", *(f"  {line}" for line in lines)])
         super().__init__(text)
 
+    def __reduce__(self):
+        return (_validation_error, (self.problems,))
+
+
+def _validation_error(problems: tuple[tuple[str, str], ...]) -> ValidationError:
+    """A `ValidationError` of exactly `problems`, as pickled: already capped, not counted again."""
+    err = ValidationError.__new__(ValidationError)
+    err._restore(tuple((str(p), str(m)) for p, m in problems))
+    return err
+
 
 class UnsupportedError(DazmodelError):
     """Something `dazmodel` does not support.
 
-    An adapter given a class it cannot export, or a file that uses a
-    feature of a newer `dazmodel`.
+    An adapter given a class it cannot export, a file that uses a feature
+    of a newer `dazmodel`, or a text stream `save` cannot write UTF-8 to.
     """
 
 

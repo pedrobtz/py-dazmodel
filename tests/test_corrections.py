@@ -24,8 +24,9 @@ from statistics import NormalDist
 import numpy as np
 import pytest
 
+import dazmodel as dm
 from dazmodel import Chain, InputError, parse_chain
-from dazmodel._corrections import NODES, WEIGHTS, back_transform, linear_part, split
+from dazmodel._corrections import NODES, WEIGHTS, back_transform, linear_part, split, spread
 
 try:  # absent from the NumPy-only job
     import hypothesis
@@ -120,6 +121,40 @@ def test_the_linear_part_of_differences_is_their_impulse_response():
     )
     np.testing.assert_array_equal(
         linear_part(parse_chain("diff(lag=1), diff(lag=1)"), 3), [[1, 0, 0], [2, 1, 0], [3, 2, 1]]
+    )
+
+
+ONE_DIFFERENCE = [
+    "diff(lag=1)",
+    "diff(lag=2)",
+    "seasonal_diff(period=4)",
+    "seasonal_diff(period=12)",
+]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("text", ONE_DIFFERENCE)
+def test_the_spread_through_one_difference_is_the_linear_parts_issue_65(text):
+    """S_h by cumulative sums equals sqrt(L² σ²) to 1e-15, and the exactly rounded sum."""
+    tail = parse_chain(text)
+    k = tail.consumed
+    rng = np.random.default_rng(65)
+    for h in [*range(1, 30), 64, 200]:
+        sigma = rng.uniform(0.01, 3.0, h)
+        got = spread(tail, sigma)
+        matrix = np.sqrt(linear_part(tail, h) ** 2 @ sigma**2)
+        exact = np.sqrt([math.fsum(sigma[t::-k] ** 2) for t in range(h)])
+        np.testing.assert_allclose(got, matrix, rtol=1e-15, atol=0)
+        np.testing.assert_allclose(got, exact, rtol=1e-15, atol=0)
+
+
+@pytest.mark.core
+def test_the_spread_through_two_differences_is_the_linear_parts():
+    tail = parse_chain("diff(lag=1), seasonal_diff(period=4)")
+    sigma = np.linspace(0.1, 1.0, 9)
+
+    np.testing.assert_array_equal(
+        spread(tail, sigma), np.sqrt(linear_part(tail, 9) ** 2 @ sigma**2)
     )
 
 
@@ -374,6 +409,82 @@ def test_a_boxcox_quadrature_past_its_domain_equals_the_integral_over_the_domain
     expected = _quad_mean(_scipy_inverse("boxcox(lmbda=0.3)"), 0.2, 0.32)
     assert mean[0] == pytest.approx(expected, rel=1e-12)
     assert len(notes) == 1
+
+
+def _truncated_quad(lmbda, c, s):
+    """E g(U) over the Box-Cox domain alone, U ~ N(c, s²): 0 past the edge (design §8.4)."""
+    from scipy import integrate, special, stats
+
+    edge = -1 / lmbda
+    value, _ = integrate.quad(
+        lambda u: special.inv_boxcox(u, lmbda) * stats.norm.pdf(u, c, s),
+        edge,
+        max(c, edge) + 40 * s,
+        points=[max(c, edge)],
+        epsabs=0.0,
+        epsrel=1e-13,
+        limit=500,
+    )
+    return value
+
+
+# Centres on both sides of the edge -1/0.5 = -2 at a spread of 1 and 0.5. The rule is not exact
+# for an integrand with a kink: within 1 spread of the edge it is within 0.6% of the integral,
+# 2 spreads inside within 3e-5 (design §8.4).
+EDGE_CENTRES = [(-3.0, 1.0, 1e-3), (-3.0, 0.5, 6e-3), (-2.5, 1.0, 1e-3), (-2.1, 0.5, 2e-3),
+                (-1.9, 1.0, 2e-3), (-1.5, 1.0, 1e-4), (0.0, 0.5, 1e-7)]  # fmt: skip
+
+
+@pytest.mark.oracle("scipy")
+@pytest.mark.parametrize(("centre", "spread", "rel"), EDGE_CENTRES)
+def test_a_boxcox_quadrature_whose_centre_is_past_the_edge_counts_zero_there_issue_70(
+    centre, spread, rel
+):
+    # boxcox(0.5) of the anchor 1 is 0, so the centre is the model-scale mean z.
+    mean, _, _, notes = _ours(
+        "boxcox(lmbda=0.5), diff(lag=1)", [centre], [spread], [1.0], "quadrature"
+    )
+
+    assert mean[0] == pytest.approx(_truncated_quad(0.5, centre, spread), rel=rel)
+    assert notes == [
+        "y at horizon 1: the quadrature reaches below the domain of boxcox(lmbda=0.5), where "
+        "the level is counted as 0"
+    ]
+
+
+@pytest.mark.core
+def test_a_boxcox_model_whose_mean_is_past_the_edge_scores_issue_70():
+    spec = {
+        "kind": "linear",
+        "target": {
+            "series": "y",
+            "chain": [{"op": "boxcox", "lmbda": 0.5}, {"op": "diff", "lag": 1}],
+        },
+        "terms": [{"name": "const", "type": "const", "estimate": -3.0}],
+        "uncertainty": {
+            "covariance": {"type": "nonrobust", "matrix": [[0.0]]},
+            "dist": "normal",
+            "residual_sd": 1.0,
+        },
+        "time": {"frequency": "Y", "anchoring": {"rule": "none"}, "correction": "quadrature"},
+    }
+    model = dm.Model("m", spec, {"origin": "2025", "gap": 0.0, "anchor": {"y": [1.0]}})
+
+    got = model.predict({"s": {"z": [0.0]}}, levels=())
+
+    assert got.mean[0] == pytest.approx(0.018847569666039753, rel=1e-14)
+    assert got.notes == (
+        "scenario 's': y at 2026: the quadrature reaches below the domain of "
+        "boxcox(lmbda=0.5), where the level is counted as 0",
+    )
+    # A producer can store it as a check, which then rescores at load.
+    checked = dm.Model(
+        "m",
+        spec,
+        model.state,
+        checks=[{"origin": "2025", "input": {"z": [0.0]}, "mean": got.mean.tolist()}],
+    )
+    assert checked.checks[0]["mean"] == (got.mean[0],)
 
 
 # --- against dazflow --------------------------------------------------------------------------

@@ -43,6 +43,7 @@ __all__ = [
     "linear_part",
     "smearing_kind",
     "split",
+    "spread",
 ]
 
 _STATELESS = frozenset({"log", "logit", "boxcox"})
@@ -188,6 +189,25 @@ def linear_part(tail: Chain, h: int) -> np.ndarray:
     return tail.inverse(np.eye(h), np.zeros(tail.consumed)).T
 
 
+def spread(tail: Chain, sigma: np.ndarray) -> np.ndarray:
+    """S_h = sqrt(Σ_j L_hj² sigma_j²), the spread of the level at each horizon (design §8.4).
+
+    One difference of lag k (``diff``, ``seasonal_diff``, a split ``logdiff``) has
+    L_hj = 1 where h - j is a multiple of k and 0 elsewhere, so S_h² = sigma_h² + S_{h-k}²:
+    a cumulative sum over each class of horizons, O(H) and exact to the rounding of
+    the sums (#65). Two or more differences go through the H by H linear part,
+    which the reader bounds at load (`_limits.MAX_RESCORED`).
+    """
+    h = sigma.shape[0]
+    if len(tail) != 1:
+        return np.sqrt(linear_part(tail, h) ** 2 @ sigma**2)
+    k = tail[0].consumed
+    m = -(-h // k)  # the rows of k horizons, the last one padded
+    squares = np.zeros(m * k)
+    squares[:h] = sigma**2
+    return np.sqrt(np.cumsum(squares.reshape(m, k), axis=0).reshape(-1)[:h])
+
+
 def back_transform(
     z: np.ndarray,
     sigma: np.ndarray | None,
@@ -248,9 +268,9 @@ def back_transform(
     if tail:
         base = head.forward(anchor, series=series, periods=labels[:need] if labels else None)
         centre = tail.inverse(z, base, series=series, periods=labels)
-        spread = None if sigma is None else np.sqrt(linear_part(tail, h) ** 2 @ sigma**2)
+        spread_ = None if sigma is None else spread(tail, sigma)
     else:
-        centre, spread = z, sigma
+        centre, spread_ = z, sigma
 
     def inverse(values: np.ndarray) -> np.ndarray:
         return head.inverse(values, series=series, periods=ahead) if head else values
@@ -265,16 +285,16 @@ def back_transform(
             e = np.asarray(stored["residuals"], dtype=np.float64)
             mean = inverse(centre[None, :] + e[:, None]).mean(axis=0)
     elif correction == "closed_form":  # a log head: the lognormal mean
-        mean = np.exp(centre + spread**2 / 2)
+        mean = np.exp(centre + spread_**2 / 2)
     else:  # "quadrature"
-        mean = _quadrature(head, centre, spread, series, ahead, notes)
+        mean = _quadrature(head, centre, spread_, series, ahead, notes)
 
     lower = upper = None
     if levels:
         lower, upper = np.empty((len(levels), h)), np.empty((len(levels), h))
         for i, q in enumerate(quantiles):
-            lower[i] = inverse(centre - q * spread)
-            upper[i] = inverse(centre + q * spread)
+            lower[i] = inverse(centre - q * spread_)
+            upper[i] = inverse(centre + q * spread_)
     return mean, lower, upper, notes
 
 
@@ -307,7 +327,9 @@ def _quadrature(
                     series=series,
                     period=periods[t] if periods is not None else None,
                 )
-            g = head.inverse(np.where(outside, centre[None, :], u), series=series, periods=periods)
+            # 0 is inside the domain whatever lmbda and the centre (which may be past the edge,
+            # #70): the placeholder is evaluated, then counted as 0.
+            g = head.inverse(np.where(outside, 0.0, u), series=series, periods=periods)
             g[outside] = 0.0
             notes.append(
                 f"{series} at {at}: the quadrature reaches below the domain of {o}, "

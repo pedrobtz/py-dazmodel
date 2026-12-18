@@ -2,7 +2,7 @@ name: CI
 
 # Profiles (see .agents/roadmap.md, "CI policy"):
 #   quick: ruff check, ruff format --check, and pytest in random order with
-#          coverage (a floor of 99%, as in the full test jobs) on Ubuntu /
+#          branch coverage (a floor of 100%, as in the full test jobs) on Ubuntu /
 #          Python 3.13, latest dependencies, every oracle installed. Pull
 #          requests. Hypothesis runs its `quick` profile here
 #          and `full` (ten times the examples) in the full profile's test jobs
@@ -153,11 +153,11 @@ jobs:
       # pytest-randomly shuffles the tests and prints the seed in the header;
       # rerun a failure in the same order with `--randomly-seed=<seed>`. The tests
       # run in parallel (pytest-xdist); the seed reaches every worker.
-      # The coverage floor (roadmap Stage 12): the level every leg reached, 99% of the
-      # statements (one line, pandas < 3.1's period padding, is the lowest job's).
+      # The coverage floor: statements and branches (#79), at the level every leg reached,
+      # 100% (roadmap Stage 12 set 99% of the statements; the third review measured branches).
       - run: >-
-          uv run --frozen --all-extras pytest -n auto --cov=dazmodel --cov-report=term-missing
-          --cov-fail-under=99
+          uv run --frozen --all-extras pytest -n auto --cov=dazmodel --cov-branch
+          --cov-report=term-missing --cov-fail-under=100
         env:
           HYPOTHESIS_PROFILE: quick
 
@@ -181,8 +181,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: >-
-          uv run --frozen --all-extras pytest --cov=dazmodel --cov-report=term-missing
-          --cov-fail-under=99
+          uv run --frozen --all-extras pytest --cov=dazmodel --cov-branch
+          --cov-report=term-missing --cov-fail-under=100
         env:
           HYPOTHESIS_PROFILE: full
 

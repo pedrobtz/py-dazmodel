@@ -87,7 +87,7 @@ def test_an_unknown_name_or_id_is_a_key_error_naming_it():
         ms["gdp"]
     with pytest.raises(KeyError, match="no model's id starts with 'sha256:ff'"):
         ms["sha256:ff"]
-    with pytest.raises(IndexError):
+    with pytest.raises(IndexError, match="index out of range"):
         ms[2]
 
 
@@ -271,9 +271,9 @@ def test_select_without_a_set_starts_a_collection():
 def test_select_refuses_what_indexing_refuses():
     ms = ModelSet.from_dict(example("design-example"))
 
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="no model is named 'gdp'"):
         ms.select("gdp")
-    with pytest.raises(AmbiguousModelError):
+    with pytest.raises(AmbiguousModelError, match=r"^the id prefix 'sha256:' matches 2 models"):
         ms.select("sha256:")
     with pytest.raises(ValidationError) as caught:
         ms.select("churn", reviewer=7)
@@ -712,5 +712,6 @@ def test_the_model_constructor_rescores_its_checks():
     assert pointer == "/checks/0/mean"
     assert "'zero'" in message
     assert _const("zero", 0.0, checks=[{"input": {}, "mean": 0.0}]).checks[0]["mean"] == 0.0
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as caught:
         Model.from_dict(dict(_const("zero", 0.0).to_dict(), checks=[{"input": {}, "mean": 1}]))
+    assert [p for p, _ in caught.value.problems] == ["/checks/0/mean"]

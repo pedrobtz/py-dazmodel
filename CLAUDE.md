@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-17 (Stage 15): version 0.1.0, not yet published.
+As of 2026-12-18 (Stage 15, the third review's fixes): version 0.1.0, not yet published.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
@@ -98,7 +98,7 @@ uv run pytest -n auto         # the same in parallel, as the quick job runs them
 uv run pytest -p no:randomly  # tests in file order
 uv run pytest --randomly-seed=<seed>   # replay a CI order
 uv run pytest -m core         # only the tests that need neither pandas nor an oracle
-uv run pytest -n auto --cov=dazmodel   # as the quick job runs them
+uv run pytest -n auto --cov=dazmodel --cov-branch   # as the quick job runs them
 uv run ruff check .           # lint
 uv run ruff format .          # format (CI runs `ruff format --check .`)
 uv build                      # sdist and wheel into dist/
@@ -151,8 +151,9 @@ regenerate the corpus; regenerate it only when the generator gains cases
 (its test fails until the committed corpus matches).
 
 CI (`.github/workflows/ci.yml`): pull requests run `quick` (lint, then
-pytest with every extra and coverage on Ubuntu / 3.13, failing below 99%,
-as the full test jobs do); pushes to `main`,
+pytest with every extra and branch coverage (`--cov-branch`) on Ubuntu /
+3.13, failing below 100% of statements and branches, as the full test jobs
+do; the floor measured at the third review, #79); pushes to `main`,
 manual runs and pull requests labelled `full-ci` run `full` (the matrix,
 lowest direct dependencies, NumPy only, package; the package job also
 runs the installed wheel's `dazmodel` on `examples/` and its conformance
@@ -216,18 +217,24 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   (the same rules for Python objects) and `dumps`.
   `src/dazmodel/_limits.py`: the limits of §7.3 (size, which `save`
   keeps to too, depth, models, draws, `set.by` columns, the values a
-  simulated check draws) and the tolerances (§5.3, §8.6, §10.1).
+  values a check's rescoring allocates, `MAX_RESCORED`, and the problems a
+  `ValidationError` keeps, `MAX_PROBLEMS`) and the tolerances (§5.3,
+  §8.6, §10.1).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`,
   `_id_problems`, `_symmetry_problems`, `_correction_problems`), then
   `_check_problems`, which rescores a model's `checks` with `predict`
+  (after `_rescored` has bounded what that allocates, §7.3)
   once the model has no other problem (§8.6). A `Model` taken from a
   `ModelSet` with a `set` block is a copy that knows the set id
   (`_in_set`), which `Model.save` writes to `provenance.set`; it is not
   one of the model's values. `ModelSet._unchecked` builds a set from
   models already checked. `_ids.set_identity` is the set id (§5.6).
   `segmented()`, at its end, builds a segmented set through the
-  `ModelSet` constructor.
+  `ModelSet` constructor. `_schema.Found` indexes problems by pointer
+  prefix, so "has this part a problem?" is constant time (#67).
+  `save` writes a text file's bytes to its buffer (`_is_text`,
+  `_refuse_changing`, #62).
 - `src/dazmodel/_segmented.py`: segmented sets (§5.6, §8.7, D17): key
   tokens (`token`, JSON equality, None for a missing value), the reader's
   checks (`problems`, `refuse_time`), the `set` block `segmented` writes
@@ -274,7 +281,8 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
 - `src/dazmodel/_cli.py`: the `dazmodel` command (`main`, the console
   script; `src/dazmodel/__main__.py` for `python -m dazmodel`). It reads
   the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`,
-  and `_routed_columns` for a segmented file) and writes `Prediction.frame()`'s CSV by hand (`_write`), so it needs
+  and `_routed_columns` for a segmented file) and writes `Prediction.frame()`'s CSV by hand (`_write`), then
+  every output as UTF-8 bytes to the stream's buffer (`_emit`, #64), so it needs
   no pandas; `_inputs.frame_periods` checks a `period` column.
 - `src/dazmodel/conformance.py`: the conformance runner, public (`run`,
   `run_case`, `Result`, `main`; `python -m dazmodel.conformance`).

@@ -566,7 +566,12 @@ on what every operation computes; the numbers follow its `_builtin.py`
   Python's `float()` does); `logit` and its inverse are NumPy's
   `log(x / (1 − x))` and `1 / (1 + exp(−y))`, not scipy's (equal to
   1e-12 in the tests). An empty chain inverts to its input, where
-  `dazflow`'s `inverse` raises.
+  `dazflow`'s `inverse` raises. Settled 2026-12-18 (third review, #69):
+  the anchor levels each operation's inverse continues from are checked
+  against its domain, the last operation's included (`logdiff` refuses
+  the anchors `log, diff` refuses; `growth` refuses a 0 it would divide
+  by), where `dazflow` inverts them; and every refusal of `forward` and
+  `inverse` carries the series it was given (#80).
 
 ## 7. Ids, versions and numbers
 
@@ -666,17 +671,18 @@ older reader would ignore and score past.
 readers could score different terms under one id), `NaN` and
 `Infinity`, and caps nesting depth, file size, `draws` and the number
 of models. Validation reports every problem at once, each by JSON
-pointer.
+pointer (the first hundred, and how many more: the limits below).
 
 Settled 2026-12-16 (Stage 2). The limits (`dazmodel/_limits.py`), each
 tested at limit − 1, limit and limit + 1:
 
 | Limit | Value | Reason |
 | --- | --- | --- |
-| File size | 64 MiB (67,108,864 bytes) | A search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. Settled 2026-12-17 (Stage 15, review, #46): `save` refuses, before writing anything, a file larger than the limit, naming its size, so the package never writes a file its reader refuses; by every way out (a path, a binary or text file, `Model.save`, a model extracted from a set). As `save` lays a file out, one number a line 16 spaces in, a 1,000-term covariance matrix of full-precision doubles is about 38 MiB (39.8 MB), not the 25 MB first estimated, and the ceiling is near 1,290 terms. Writing a matrix row a line would shrink it by some 40%, a change of `save`'s layout (§9) left for later. |
-| Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. |
+| File size | 64 MiB (67,108,864 bytes) | A search's full list belongs in Parquet or JSON Lines (§5.1), not here. Only limit + 1 bytes are ever read. Settled 2026-12-17 (Stage 15, review, #46): `save` refuses, before writing anything, a file larger than the limit, naming its size, so the package never writes a file its reader refuses; by every way out (a path, a binary or text file, `Model.save`, a model extracted from a set). As `save` lays a file out, one number a line 16 spaces in, a 1,000-term covariance matrix of full-precision doubles is about 38 MiB (39.8 MB), not the 25 MB first estimated, and the ceiling is near 1,290 terms. Writing a matrix row a line would shrink it by some 40%, a change of `save`'s layout (§9) left for later. Settled 2026-12-18 (third review, #62): a text file gets the same bytes, written to its binary buffer, whatever its encoding and newlines (§9). |
+| Nesting depth | 64 arrays and objects, the root counting as 1 | A valid model reaches about 10; open annotations (`search`, `fit.params`) get room. Deeper input is refused before anything recurses into it, so it is a `ValidationError`, never a `RecursionError`; `canonical()` and `identity()` apply the same cap to their argument. Settled 2026-12-18 (third review, #63): the constructors count from where their value sits in the file, a model entry (`Model(...)`, `Model.from_dict`) at 3 and the set block (`ModelSet(set=...)`) at 2, so they refuse what `save` would write into a file `load` refuses. |
 | `draws` | 1,000,000 | Ten times the 100,000 draws that §12 compares quadrature with; memory grows with draws × horizons × scenarios. In the schema as `maximum`. |
-| Values a simulated check draws, `draws` × the check's periods | 4,000,000 | Settled 2026-12-17 (Stage 15, review, #42). Rescoring a `simulation` model's check (§8.6) draws `standard_normal((draws, H))` and takes the paths through the chain's inverse, about 36 bytes a value at the peak: 140 MiB here, where a 4 KB check of 1,000 periods at the most draws needed some 30 GiB. The adapters' check is 4 periods at 2,000 draws, and 4 periods at the most draws reach the limit. H is the check's periods as `predict` counts them: the series the terms read, or every column when they read none. A check past it is refused at `.../checks/<k>/input` before anything is drawn, by every way in, naming the draws, the periods and the limit. Simulating in chunks would bound the memory but not the time. |
+| Values a check's rescoring allocates at once | 4,000,000 | Settled 2026-12-17 (Stage 15, review, #42) for simulation, and 2026-12-18 (third review, #65, #66) for every product, `_limits.MAX_RESCORED`. Rescoring a check (§8.6) builds arrays whose two sides both come from the file, which bounds only their sum: the term matrix, rows (or periods) × terms; a `simulation`'s draws × periods, `standard_normal((draws, H))` taken through the chain's inverse at about 36 bytes a value at the peak, 140 MiB here, where a 4 KB check of 1,000 periods at the most draws needed some 30 GiB; a Box-Cox smearing's residuals × periods; the quadrature's 40 nodes × periods; and periods × periods for a `closed_form` or `quadrature` target with two or more differences, whose spread goes through the H × H linear part (one difference is a cumulative sum, §8.4). The largest is compared with the limit. The adapters' check is 4 periods at 2,000 draws, and 4 periods at the most draws reach the limit. H is the check's periods as `predict` counts them: the series the terms read, or every column when they read none. A check past it is refused at `.../checks/<k>/input` before anything is built, by every way in, naming the product and the limit. A 104 KB smearing check of 8,000 residuals and periods took 7.4 s and 2.1 GiB, and 10,000 const terms by 10,000 rows 812 MiB. |
+| Problems a `ValidationError` keeps | 100, then one closing problem | Settled 2026-12-18 (third review, #67), `_limits.MAX_PROBLEMS`. An invalid file can hold millions of problems (1,000,000 bad items made a 71-million-character message, 744 MiB, 29 s); the error keeps the first 100 in the order found, then `("", "and <k> more problems")`, whichever way in. The reader still visits every value, so the time is linear in the file; the bookkeeping that asks "has this part a problem?" indexes the problems by every prefix of their pointers once (`_schema.Found`), where it scanned them once per model and route (400 models took 126 s). |
 | Models in a file | 1,000 | Finalists and segments (D7) are tens to hundreds. In the schema as `maxItems`; `ModelSet` applies it too. |
 | Key columns of a segmented set, `set.by` | 64 | Settled 2026-12-17 (Stage 15, review, #52). A segment is named by a few columns (a region, a band), and every route's key holds all of them, so a longer `by` is not a routing but a file built to be slow. In the schema as `maxItems`, so every way in refuses it at `/set/by`. `uniqueItems` groups the items by their JSON value and the key checks look columns up in a set, so both are linear in the columns; they were quadratic (16,000 columns took 32 s). |
 
@@ -864,7 +870,13 @@ Settled 2026-12-17 (Stage 5). Where the table left a number open,
   levels taken through the head; the spread is
   S_h = sqrt(Σ_j L_hj² σ_j²), L the tail's linear part (its inverse
   applied to unit impulses with a zero history): errors are independent
-  across horizons, as in `dazflow`'s linear rule. The bounds are
+  across horizons, as in `dazflow`'s linear rule. Settled 2026-12-18
+  (third review, #65): through one difference of lag k, L_hj is 1 where
+  h − j is a multiple of k, so S_h² = σ_h² + S_{h−k}², a cumulative sum
+  over each class of horizons, O(H); it equals the matrix form to a
+  relative 1e-15 up to 200 periods and every conformance number. Two or
+  more differences have no such exact recursion without cancellation, so
+  they keep the H × H form, and §7.3 bounds H² for a check. The bounds are
   head⁻¹(c ∓ q·S), q the quantile of `uncertainty.dist` (§8.5); a bound
   outside the head's domain is an `InputError`, as in `dazflow`. The
   means below integrate over a normal variable, and `simulation` draws
@@ -893,7 +905,10 @@ Settled 2026-12-17 (Stage 5). Where the table left a number open,
   and loses digits nearer (1.2e-9 at 8 S for lmbda −0.3). The outermost
   nodes lie 11.45 S from the centre. Nodes past the edge: for
   lmbda > 0 the level tends to 0 there, so they count as 0 and the
-  prediction carries a note naming the series and period; for
+  prediction carries a note naming the series and period (settled
+  2026-12-18, third review, #70: whatever the centre, which may itself be
+  past the edge; the rule is then within 0.6% of the integral over the
+  domain at a spread of 1 S from the edge, and 3e-5 at 2 S inside); for
   lmbda < 0 the level has a pole at the edge and the mean does not
   exist, an `InputError` naming the series and the first such period.
 - **The draw order of `simulation`**, `dazflow`'s `_simulate`: for each
@@ -1123,6 +1138,11 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   Settled 2026-12-16 (Stage 3), so a caller can tell which value failed
   without reading the message: `InputError(message, *, series=None,
   period=None)` keeps both as attributes, through pickling too.
+  Settled 2026-12-18 (third review, #67, #68): `ValidationError` keeps
+  at most 100 problems and counts the rest in one closing
+  `("", "and <k> more problems")` (§7.3), and every error survives
+  pickling with its message and attributes, so a refusal crosses a
+  process pool as itself.
 - Settled 2026-12-16 (Stage 3): `parse_chain(text)` returns a `Chain`, a
   tuple of `Operation`s (§6), rather than a `list`, so a chain is as
   immutable as the `spec` it goes into; it is still a sequence of mappings
@@ -1224,6 +1244,16 @@ field (`"lag": 1.0`) is written as an integer. The file is UTF-8 (not
 Settled 2026-12-17 (Stage 15, review, #46): `save` refuses a file larger
 than `load` reads (§7.3) with a `ValidationError` at the root, naming its
 size, before anything is written, so a saved file always loads.
+Settled 2026-12-18 (third review, #62): a text file gets the same bytes.
+When the stream has a binary buffer (any file `open(p, "w")` returns),
+`save` flushes the text layer and writes the UTF-8 bytes to the buffer,
+whatever the stream's encoding (cp1252, Windows' default) and newline
+translation. A text stream without one (a `StringIO`, a custom writer) is
+given the text only when it writes those bytes: one whose `encoding`
+names another codec, or a `StringIO` opened with `newline="\r\n"` or
+`"\r"`, is refused with an `UnsupportedError` before anything is
+written; one that says neither is given the text (2026-12-18: nothing
+else can be known about it without writing).
 
 The command line covers the same: `dazmodel show models.json` (the
 table), `dazmodel validate models.json` and
@@ -1280,8 +1310,13 @@ CSV is long, with a `scenario` column for time-series models.
     where stdout would write `\r\n` (and pandas' default
     `lineterminator`, `os.linesep`, too): the output is the same bytes
     wherever it is made, so two runs diff clean across platforms.
-    `show` and `validate` are text for a person and keep the
-    platform's line endings.
+    Settled 2026-12-18 (third review, #64): every command writes UTF-8
+    bytes, with `\n`, to the buffers of stdout and stderr, whatever the
+    locale (`PYTHONIOENCODING=ascii`, a cp1252 pipe); `show` and
+    `validate` too, which kept the platform's line endings before. The
+    whole output is encoded before its first byte, so it cannot stop
+    half-way, and a failure to encode or write is `dazmodel: error:`
+    with exit 1, never a traceback.
   - **The CSV** is UTF-8, a byte order mark allowed, with a header row.
     A time-series model needs a `scenario` column. Its rows are each
     scenario's periods after the origin, in order, and scenarios come in
