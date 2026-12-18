@@ -19,8 +19,7 @@ import numpy as np
 
 from dazmodel._container import Model
 from dazmodel._errors import UnsupportedError, ValidationError
-from dazmodel._predict import _inverse_link
-from dazmodel.adapters._export import Fitted, _first_differing, _parity_scale, export
+from dazmodel.adapters._export import Fitted, _first_differing, export
 
 __all__ = ["SCALERS", "SUPPORTED", "from_sklearn"]
 
@@ -249,17 +248,67 @@ def _names(est: Any, features: Any, p: int) -> tuple[list[str], Any]:
     return given, None
 
 
-def _library(est: Any, logistic: bool):
-    """scikit-learn's predictions on the mean scale from a design of the estimator's columns."""
+def _library(est: Any, link: str, *, linear: bool = False):
+    """scikit-learn's predictions from a design of the estimator's columns.
+
+    On the mean scale, or with `linear` on the link scale (#85): a
+    LogisticRegression's ``decision_function``, the log of a
+    PoissonRegressor's ``predict`` (scikit-learn gives its linear predictor
+    no public name), an identity link's ``predict``.
+    """
 
     def predict(X: np.ndarray) -> np.ndarray:
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), np.errstate(over="ignore", divide="ignore"):
             warnings.filterwarnings("ignore", message=_NO_NAMES, category=UserWarning)
-            if logistic:
+            if link == "logit":
+                if linear:
+                    return np.asarray(est.decision_function(X), dtype=np.float64).reshape(-1)
                 return np.asarray(est.predict_proba(X), dtype=np.float64)[:, 1]
-            return np.asarray(est.predict(X), dtype=np.float64).reshape(-1)  # (n, 1) for a 2-D y
+            out = np.asarray(est.predict(X), dtype=np.float64).reshape(-1)  # (n, 1) for a 2-D y
+            return np.log(out) if linear and link == "log" else out
 
     return predict
+
+
+#: What a ``theirs`` of `_library(linear=True)` is called in a message, by link.
+_LINEAR_NAMES = {
+    "identity": "scikit-learn's predict",
+    "logit": "scikit-learn's decision_function",
+    "log": "the log of scikit-learn's predict",
+}
+
+# The largest |linear predictor| the probe of a log link reads through predict: e^700 is
+# finite and e^-700 normal in binary64, and log takes them back to 1e-16 (#85).
+_EXP_RANGE = 700.0
+
+
+def _sum_size(steps: list[tuple[np.ndarray, np.ndarray, bool]], coef: np.ndarray,
+              intercept: float):  # fmt: skip
+    """The size of the sum scikit-learn computes at each row of the caller's columns (#85).
+
+    On the link scale, ``intercept_`` plus ``coef_`` times the scaled
+    columns: |``intercept_``| + Σⱼ|``coef_``ⱼ|·(|tⱼ| + eⱼ), with tⱼ the column
+    after the scalers and eⱼ what their arithmetic can round it by, in
+    units of ε, each operation rounding on its result: 0 for the caller's
+    column; a step t = (x - c)·a (StandardScaler, RobustScaler, MaxAbsScaler,
+    which subtract first) gives |a|·e + |t|, and a step t = x·a + m
+    (MinMaxScaler) |a|·e + |a·x| + |t|. Without scalers it is #102's
+    Σⱼ|xⱼ||bⱼ|. The folded coefficients sum terms that may be far larger
+    (a StandardScaler's centre far from 0 for its spread): their rounding
+    is not the pipeline's, and must stay within 1e-10 of this.
+    """
+
+    def size(X: np.ndarray) -> np.ndarray:
+        with np.errstate(invalid="ignore", over="ignore"):
+            t = np.asarray(X, dtype=np.float64)
+            e = np.zeros_like(t)
+            for a, m, scales_first in steps:
+                out = t * a + m
+                e = np.abs(a) * e + np.abs(out) + (np.abs(t * a) if scales_first else 0.0)
+                t = out
+            return abs(intercept) + (np.abs(t) + e) @ np.abs(coef)
+
+    return size
 
 
 def from_sklearn(
@@ -278,12 +327,18 @@ def from_sklearn(
     ``const``, first, unless ``fit_intercept`` is false and nothing shifts
     the columns. scikit-learn has no covariance, so the model has
     ``uncertainty: null`` and no intervals. The folded coefficients must
-    reproduce the estimator's ``predict`` (``predict_proba`` for
-    LogisticRegression) to 1e-10 · max(1, |value|, the size of the sum)
-    at the origin and at each unit column, else the export is refused:
-    a prediction sums terms (the intercept, each coefficient times its
-    scaled column), and two sums of large terms that cancel differ by
-    rounding on the scale of those terms, not of their total (#102).
+    reproduce the estimator's linear predictor (``predict``;
+    ``decision_function`` for LogisticRegression, the log of ``predict``
+    for PoissonRegressor) to 1e-10 · max(1, |value|, the size of the sum
+    the pipeline computes) at p + 1 rows, else the export is refused:
+    where the estimator sees its columns at 0 (the scalers' centre, the
+    origin without scalers) and at 1 each in turn (#85). A prediction sums
+    terms (the intercept, each coefficient times its scaled column), and
+    two sums of large terms that cancel differ by rounding on the scale of
+    those terms, not of their total (#102). So a fold whose coefficients,
+    on the columns' own scale, cannot hold the pipeline's predictions to
+    1e-10 (a column far from 0 for its spread, standardised) is refused,
+    with or without `data`: centre the column before the pipeline.
 
     Parameters
     ----------
@@ -311,8 +366,8 @@ def from_sklearn(
         (with a time layer, its periods from the first one every chain and
         lag can read). With it, the design is rebuilt through `features`,
         the export is refused unless the coefficients reproduce
-        ``predict`` there to 1e-10 · max(1, |value|, the size of the
-        sum), and
+        ``predict`` (``predict_proba[:, 1]``) there to 1e-10 · max(1,
+        |value|, the size of the pipeline's sum on the mean's scale), and
         ``inputs.range``, ``fit.sample`` and one check are filled. A frame
         indexed by period makes a time-series model, as in
         `from_statsmodels`, its gap and smearing taken from the target's
@@ -332,7 +387,8 @@ def from_sklearn(
         classes; an estimator of several targets; an unfitted estimator; a
         fit in float32 (or any dtype but float64).
     ValidationError
-        Coefficients that do not reproduce the estimator's predictions;
+        Coefficients that do not reproduce the estimator's predictions, or
+        that cannot hold them on the columns' scale;
         no target; features that do not name the columns; a feature named
         ``const`` next to the intercept; a term or target that is not one;
         a chain or trend that needs a time layer without one; a model the
@@ -374,13 +430,14 @@ def from_sklearn(
         )
     p = coef.size
     a, m = np.ones(p), np.zeros(p)
-    shifts = np.zeros(p)  # how large the scalers' shifts may get, step by step (#102)
+    steps = []  # each scaler as x ↦ a·x + m, and whether it multiplies first (MinMaxScaler)
     for step_name, scaler in scalers:
         sa, sm = _affine(step_name, scaler, p)
         a, m = sa * a, sa * m + sm
-        shifts = np.abs(sa) * shifts + np.abs(sm)
+        steps.append((sa, sm, type(scaler).__name__ == "MinMaxScaler"))
     slopes = coef * a
-    b0 = float(intercept.reshape(-1)[0]) + float(coef @ m)
+    fitted_intercept = float(intercept.reshape(-1)[0])
+    b0 = fitted_intercept + float(coef @ m)
     constant = bool(getattr(final, "fit_intercept", True)) or b0 != 0.0
 
     names, terms = _names(est, features, p)
@@ -395,13 +452,11 @@ def from_sklearn(
             ]
         )
     link = SUPPORTED[kind]
-    library = _library(est, logistic)
+    library = _library(est, link)
     estimates = np.concatenate([[b0], slopes]) if constant else slopes
-    # The pipeline adds intercept_ and coef_ times each scaled column, a·x + m: the size of
-    # the constant's part is that of the intercept and the shifts, which b0 may cancel.
-    b0_size = abs(float(intercept.reshape(-1)[0])) + float(np.abs(coef) @ shifts)
-    sizes = np.concatenate([[b0_size], np.abs(slopes)]) if constant else np.abs(slopes)
-    _probe(library, link, estimates, constant, names, sizes)
+    size = _sum_size(steps, coef, fitted_intercept)
+    X = _probe_rows(link, coef, fitted_intercept, a, m)
+    _probe(_library(est, link, linear=True), link, X, estimates, constant, names, size)
 
     if target is None:
         if name is None:
@@ -441,32 +496,68 @@ def from_sklearn(
         params=_params(final),
         predict=(lambda x: library(x[:, 1:])) if constant else library,
         constant=CONSTANT if constant else None,
-        sizes=sizes,
+        size=(lambda x: size(x[:, 1:])) if constant else size,
     )
     return export(fitted, name=name, target=target, terms=terms, data=data)
 
 
-def _probe(library: Any, link: str, estimates: np.ndarray, constant: bool, names: list[str],
-           sizes: np.ndarray):  # fmt: skip
-    """Refuse coefficients that do not predict as scikit-learn at 0 and at each unit column.
+def _probe_rows(link: str, coef: np.ndarray, intercept: float, a: np.ndarray,
+                m: np.ndarray) -> np.ndarray:  # fmt: skip
+    """The p + 1 rows of the caller's columns the probe reads (#85).
 
-    To `PARITY` of the size of the sums compared (`sizes`, #102).
+    Where the estimator sees its columns at 0, and at 1 each in turn: the
+    scalers' centre and a unit of each scaled column from it, so the probe
+    is at the data's scale (the raw origin without scalers). For a log link
+    whose linear predictor there is past ±`_EXP_RANGE`, where ``predict``
+    overflows to inf or underflows to 0, the centre moves along ``coef_`` to
+    where it is 0, and each step to 1 / max(1, |``coef_``ⱼ|).
+    """
+    p = coef.size
+    t0, steps = np.zeros(p), np.ones(p)
+    reach = np.abs(intercept + np.concatenate([[0.0], coef]))
+    if link == "log" and reach.max() > _EXP_RANGE and coef.any():
+        t0 = -intercept * coef / float(coef @ coef)
+        steps = 1.0 / np.maximum(1.0, np.abs(coef))
+    T = t0 + np.vstack([np.zeros(p), np.diag(steps)])
+    return (T - m) / a
+
+
+def _probe(library: Any, link: str, X: np.ndarray, estimates: np.ndarray, constant: bool,
+           names: list[str], size: Any):  # fmt: skip
+    """Refuse coefficients that do not give scikit-learn's linear predictor at the rows `X`.
+
+    On the link scale (#85), to `PARITY` of the size of the sum scikit-learn
+    computes there (`size`, #102); g⁻¹ is not taken, so neither a
+    saturating logit nor an overflowing exp hides a difference.
     """
     p = len(names)
-    X = np.vstack([np.zeros(p), np.eye(p)])
     design = np.column_stack([np.ones(p + 1), X]) if constant else X
-    ours = _inverse_link(link, design @ estimates)
+    with np.errstate(invalid="ignore", over="ignore"):
+        ours = design @ estimates
+        own = np.abs(design) @ np.abs(estimates)
     theirs = library(X)
-    i = _first_differing(ours, theirs, _parity_scale(link, design, sizes, ours))
+    scale = size(X)
+    i = _first_differing(ours, theirs, scale)
     if i is not None:
-        at = "every column 0" if i == 0 else f"column {names[i - 1]!r} 1 and the rest 0"
+        if np.array_equal(X, np.vstack([np.zeros(p), np.eye(p)])):
+            at = "every column 0" if i == 0 else f"column {names[i - 1]!r} 1 and the rest 0"
+        else:
+            at = ", ".join(f"{n}={float(v)!r}" for n, v in zip(names, X[i], strict=True))
+        what = "" if link == "identity" else "the linear predictor "
+        why = "the estimator does not predict as its coef_ and intercept_ (and its scalers) say"
+        if _first_differing(ours[i : i + 1], theirs[i : i + 1], own[i : i + 1]) is None:
+            why = (
+                f"on the scale of the columns given, the folded coefficients sum terms of "
+                f"{float(own[i]):.3g} there, where the pipeline sums {float(scale[i]):.3g}, "
+                "and their rounding alone reaches past 1e-10 of it: centre the columns before "
+                "the pipeline (subtract from each a value near its mean)"
+            )
         raise ValidationError(
             [
                 (
                     "/spec/terms",
-                    f"the exported coefficients predict {float(ours[i])!r} with {at}, where "
-                    f"scikit-learn predicts {float(theirs[i])!r}: the estimator does not "
-                    "predict as its coef_ and intercept_ (and its scalers) say",
+                    f"the exported coefficients give {what}{float(ours[i])!r} with {at}, where "
+                    f"{_LINEAR_NAMES[link]} gives {float(theirs[i])!r}: {why}",
                 )
             ]
         )

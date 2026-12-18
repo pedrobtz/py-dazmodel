@@ -112,12 +112,12 @@ class Fitted:
     constant
         The column that is the library's intercept, which is the constant
         whatever its values (scikit-learn's ``intercept_``), or None.
-    sizes
-        For each coefficient, the size of what the library adds to a fitted
-        value per unit of its column, or None for |estimates|: the parity
-        is measured on the size of the sum compared (`_parity_scale`, #102).
-        scikit-learn's folded intercept is |``intercept_``| + |``coef_``|·|m|,
-        the terms its scalers' shifts give, which can cancel.
+    size
+        The size of the sum the library computes at each row of a design
+        (one column per term, in `columns` order), on the link scale, or
+        None for Σⱼ|xⱼ||bⱼ|: the parity is measured on it (`_parity_scale`,
+        #102). scikit-learn's pipeline sums its own coefficients times the
+        scaled columns, not the folded ones times the caller's (#85).
     """
 
     library: str
@@ -137,7 +137,7 @@ class Fitted:
     params: dict = field(default_factory=dict)
     predict: Callable[[np.ndarray], np.ndarray] | None = None
     constant: str | None = None
-    sizes: np.ndarray | None = None
+    size: Callable[[np.ndarray], np.ndarray] | None = None
 
 
 # --- terms and target -------------------------------------------------------------------------
@@ -528,29 +528,30 @@ def _first_differing(
     """The first position where `ours` and `theirs` differ by more than `PARITY`, or None.
 
     `PARITY` times max(1, |theirs|), or times `scale` where that is larger:
-    the size of the sum a fitted value is (`_parity_scale`, #102).
+    the size of the sum a fitted value is (`_parity_scale`, #102). A `theirs`
+    that is not finite differs from everything: its bound would be inf (#85).
     """
     with np.errstate(invalid="ignore"):
         bound = np.maximum(1.0, np.abs(theirs))
         if scale is not None:
             bound = np.maximum(bound, scale)
-        close = np.abs(ours - theirs) <= PARITY * bound
+        close = (np.abs(ours - theirs) <= PARITY * bound) & np.isfinite(theirs)
     bad = np.flatnonzero(~close)
     return int(bad[0]) if bad.size else None
 
 
-def _parity_scale(link: str, design: np.ndarray, sizes: np.ndarray, mean: np.ndarray) -> np.ndarray:
+def _parity_scale(link: str, size: np.ndarray, mean: np.ndarray) -> np.ndarray:
     """The size of the sum each fitted value g⁻¹(xβ) is, on the mean's scale (#102).
 
-    The linear predictor is a sum whose rounding reaches about ε·Σ|xⱼ|·sizeⱼ,
-    whatever its value: two libraries that add the same terms in another
-    order differ by that much when large terms cancel. g⁻¹ takes it to the
-    mean's scale times its slope there: 1, μ for a log link, μ(1 - μ) for
-    a logit. A wrong column, lag, row or order moves a fitted value by
-    far more than 1e-10 of it.
+    The linear predictor is a sum whose rounding reaches about ε·`size`, the
+    size of its terms (Σⱼ|xⱼ||bⱼ|, or what `Fitted.size` gives), whatever its
+    value: two libraries that add the same terms in another order differ by
+    that much when large terms cancel. g⁻¹ takes it to the mean's scale
+    times its slope there: 1, μ for a log link, μ(1 - μ) for a logit. A
+    wrong column, lag, row or order moves a fitted value by far more than
+    1e-10 of it.
     """
     with np.errstate(invalid="ignore", over="ignore"):
-        size = np.abs(design) @ sizes
         if link == "log":
             return size * np.abs(mean)
         if link == "logit":
@@ -789,8 +790,8 @@ def export(
     theirs = fitted.fitted
     if theirs is None:
         theirs = np.asarray(fitted.predict(x), dtype=np.float64)
-    sizes = np.abs(fitted.estimates) if fitted.sizes is None else fitted.sizes
-    k = _first_differing(mean, theirs, _parity_scale(fitted.link, x, sizes, mean))
+    size = np.abs(x) @ np.abs(fitted.estimates) if fitted.size is None else fitted.size(x)
+    k = _first_differing(mean, theirs, _parity_scale(fitted.link, size, mean))
     if k is not None:
         raise ValidationError(
             [

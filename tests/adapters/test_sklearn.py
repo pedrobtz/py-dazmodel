@@ -1059,6 +1059,7 @@ def _fake_glm(name, coef, intercept, shift):
     attributes = {"predict": mean, "coef_": coef}
     if name == "LogisticRegression":
         attributes = {"classes_": np.array([0, 1]), "coef_": coef.reshape(1, -1),
+                      "decision_function": lambda X: np.asarray(X, dtype=float) @ coef + intercept,
                       "predict_proba": lambda X: np.column_stack([1.0 - mean(X), mean(X)])}  # fmt: skip
     return _fake(module, name, intercept_=np.array([float(intercept)]),
                  fit_intercept=True, get_params=lambda deep=False: {"alpha": 1.0}, **attributes)  # fmt: skip
@@ -1069,9 +1070,6 @@ def _fake_glm(name, coef, intercept, shift):
 _SUMS = {
     # intercept 1000 and coef (-1000, 1): 1000 - 1000 = 0 at the probe's row (1, 0)
     "probe": (1.0, 0.0, 2000.0),
-    # a StandardScaler (mean 1000, scale 1) before coef (1, -1): the folded intercept is
-    # 0 + (1 · -1000 + -1 · -1000) = 0, but the pipeline sums terms of 1000 at the origin
-    "probe, folded": (0.0, 0.0, 2000.0),
     # coef (1, -1) and no intercept: 0 at data's row (1000, 1000)
     "data": (1000.0, 1000.0, 2000.0),
     # a log link, intercept 2: e² at (1000, 1000), its rounding e² times that of 2 + 2000
@@ -1091,12 +1089,6 @@ def test_parity_with_predict_is_measured_on_the_scale_of_the_sum_issue_102(path,
     data = {"a": [1000.0, 2.0, 3.0], "b": [1000.0, 0.5, 0.25]}
     if path == "probe":
         est = _fake_ridge([-1000.0, 1.0], 1000.0, shift=shift)
-    elif path == "probe, folded":
-        ridge = _fake_ridge([1.0, -1.0], 0.0)
-        scaler = _fake("sklearn.preprocessing._data", "StandardScaler", mean_=np.full(2, 1000.0),
-                       scale_=np.ones(2), with_mean=True, with_std=True)  # fmt: skip
-        est = _fake("sklearn.pipeline", "Pipeline", steps=[("s", scaler), ("r", ridge)],
-                    predict=lambda X: ridge.predict(np.asarray(X) - 1000.0) + shift(X))  # fmt: skip
     elif path == "data":
         est = _fake_ridge([1.0, -1.0], 0.0, shift=shift)
     else:
@@ -1114,10 +1106,282 @@ def test_parity_with_predict_is_measured_on_the_scale_of_the_sum_issue_102(path,
         assert pointer == "/spec/terms"
         if path == "probe":
             assert "with column 'a' 1 and the rest 0" in message
-        elif path == "probe, folded":
-            assert "with every column 0" in message
         else:
             assert "the fitted values rebuilt from data" in message and "row 0" in message
+
+
+# --- the probe on the link scale, where the estimator sees its columns at 0 and 1 (#85) --------
+
+
+def _quiet(f):
+    """`f` without scikit-learn's warning for an array given to a model fitted on a frame."""
+
+    def call(X):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="X does not have valid feature names")
+            return f(X)
+
+    return call
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize("with_data", [False, True], ids=["alone", "with-data"])
+def test_a_poisson_fit_whose_intercept_overflows_exp_at_the_origin_is_exported_issue_85(with_data):
+    import pandas as pd
+    from sklearn.linear_model import PoissonRegressor
+
+    rng = np.random.default_rng(85)
+    train, new = (pd.DataFrame({"x": rng.uniform(990, 1010, n)}) for n in (300, 25))
+    y = rng.poisson(np.exp(800 - 0.8 * train["x"])).astype(float)
+    est = PoissonRegressor(alpha=0, solver="newton-cholesky").fit(train, y)
+    assert est.intercept_ > 709  # exp overflows at x = 0: predict there is inf
+
+    model = dm.from_sklearn(est, target="y", data=train if with_data else None)
+
+    _close(model.predict(new).mean, est.predict(new))
+    _close(model.predict(train).mean, est.predict(train))
+
+
+def _year_logit():
+    """A StandardScaler and a LogisticRegression on years: predict_proba is 0 at year 0."""
+    import pandas as pd
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    rng = np.random.default_rng(1985)
+    train, new = (pd.DataFrame({"year": rng.uniform(1975, 1995, n)}) for n in (400, 25))
+    y = rng.binomial(1, _expit((train["year"] - 1985) / 2))
+    pipe = make_pipeline(StandardScaler(), LogisticRegression()).fit(train, y)
+    zero = pd.DataFrame({"year": [0.0, 1.0]})
+    assert (pipe.predict_proba(zero)[:, 1] == 0.0).all()  # saturated where 0.1's probe looked
+    return pipe, new
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+def test_a_saturated_logistic_pipeline_is_probed_on_the_link_scale_issue_85():
+    pipe, new = _year_logit()
+
+    model = dm.from_sklearn(pipe, target="y")
+
+    _close(model.predict(new).mean, pipe.predict_proba(new)[:, 1])
+    _close(model.predict(new, what="link").mean, pipe.decision_function(new))
+    # A pipeline whose decision differs from its coefficients by 1e-6 at every row: 0.1's
+    # probe compared probabilities of 0 and exported it; on the link scale it is refused.
+    decision = pipe.decision_function
+    moved = _quiet(lambda X: decision(X) + 1e-6)
+    pipe.decision_function = moved
+    pipe.predict_proba = lambda X: np.column_stack([1 - _expit(moved(X)), _expit(moved(X))])
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(pipe, target="y")
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms" and "decision_function" in message
+
+
+def _offset_fit(offset):
+    import pandas as pd
+    from sklearn.linear_model import LinearRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    rng = np.random.default_rng(int(np.log10(offset)))
+    train = pd.DataFrame({"x": offset + rng.normal(0.0, 1.0, 200)})
+    y = 3 + 2 * (train["x"] - offset) + rng.normal(0.0, 0.1, 200)
+    return make_pipeline(StandardScaler(), LinearRegression()).fit(train, y), train
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize("with_data", [False, True], ids=["alone", "with-data"])
+@pytest.mark.parametrize("offset", [1.7e9, 1e15])
+def test_a_fold_that_cannot_hold_the_pipelines_predictions_is_refused_issue_85(offset, with_data):
+    # On the column's scale the coefficients sum terms of about 4 · offset to give about 3:
+    # 0.1 exported this fold, 5e-5 off pipe.predict at 1.7e9 and 1.0 off at 1e15.
+    pipe, train = _offset_fit(offset)
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(pipe, target="y", data=train if with_data else None)
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms"
+    assert "centre the columns before the pipeline" in message
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
+@pytest.mark.parametrize("with_data", [False, True], ids=["alone", "with-data"])
+def test_a_fold_on_a_column_near_its_centre_is_exported_as_the_pipeline_predicts_issue_85(
+    with_data,
+):
+    pipe, train = _offset_fit(1e3)
+
+    model = dm.from_sklearn(pipe, target="y", data=train if with_data else None)
+
+    _close(model.predict(train).mean, pipe.predict(train))
+
+
+def _fake_scaled(kind, centre, scale, coef, intercept, shift=None):
+    """A fake Pipeline of one scaler (`kind`) and a Ridge, its predict moved by `shift(X)`.
+
+    StandardScaler subtracts `centre` and divides by `scale`, as scikit-learn does; a
+    MinMaxScaler multiplies by `scale` and adds `centre`.
+    """
+    centre, scale = np.asarray(centre, dtype=float), np.asarray(scale, dtype=float)
+    ridge = _fake_ridge(coef, intercept)
+    if kind == "StandardScaler":
+        scaler = _fake("sklearn.preprocessing._data", kind, mean_=centre, scale_=scale,
+                       with_mean=True, with_std=True)  # fmt: skip
+        transform = lambda X: (np.asarray(X, dtype=float) - centre) / scale  # noqa: E731
+    else:
+        scaler = _fake("sklearn.preprocessing._data", kind, min_=centre, scale_=scale, clip=False)
+        transform = lambda X: np.asarray(X, dtype=float) * scale + centre  # noqa: E731
+
+    def predict(X):
+        out = ridge.predict(transform(X))
+        return out if shift is None else out + shift(np.asarray(X))
+
+    return _fake("sklearn.pipeline", "Pipeline", steps=[("s", scaler), ("r", ridge)],
+                 predict=predict)  # fmt: skip
+
+
+def _at(row):
+    return lambda X: np.equal(X, row).all(axis=1)
+
+
+# The cases of the test below: the row where predict is moved, and 1e-10 of the size of the sum
+# the pipeline computes there (its scalers' arithmetic included), on the link scale.
+_PROBES = {
+    # StandardScaler (mean 1000, scale 1) and coef (1, -1): the probe's first row is the mean,
+    # where the scaled columns are 0 and the pipeline sums nothing; 0.1 probed (0, 0)
+    "centre, standard": ((1000.0, 1000.0), 1.0),
+    # its row (1001, 1000), where the first scaled column is 1: 0 + 1 · (1 + 1) + 0
+    "unit, standard": ((1001.0, 1000.0), 2.0),
+    # MinMaxScaler (scale 1, min -1000): x · 1 - 1000 at the centre rounds on 1000 per column
+    "centre, min-max": ((1000.0, 1000.0), 2000.0),
+    # a row of data, (1001, 999), through the StandardScaler: (1, -1), each rounding on 1,
+    # and coef (1, -1): 1 · (1 + 1) + 1 · (1 + 1); 0.1 sized it on the shifts too (4000)
+    "data, standard": ((1001.0, 999.0), 4.0),
+}
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+@pytest.mark.parametrize("path", list(_PROBES))
+def test_the_probe_is_at_the_scalers_centre_on_the_scale_of_the_pipelines_sum_issue_85(
+    path, factor, loads
+):
+    row, size = _PROBES[path]
+    delta = factor * 1e-10 * size
+    shift = lambda X: np.where(_at(row)(X), delta, 0.0)  # noqa: E731
+    kind = "MinMaxScaler" if "min-max" in path else "StandardScaler"
+    centre = np.full(2, -1000.0 if kind == "MinMaxScaler" else 1000.0)
+    pipe = _fake_scaled(kind, centre, np.ones(2), [1.0, -1.0], 0.0, shift)
+    data = {"a": [1001.0, 1002.0, 999.5], "b": [999.0, 1000.5, 1000.25]}
+
+    call = lambda: dm.from_sklearn(pipe, target="y", features=["a", "b"], data=data)  # noqa: E731
+
+    if loads:
+        assert [t["estimate"] for t in call().spec["terms"]] == [0.0, 1.0, -1.0]
+    else:
+        with pytest.raises(ValidationError) as caught:
+            call()
+        ((pointer, message),) = caught.value.problems
+        assert pointer == "/spec/terms"
+        if path.startswith("data"):
+            assert "the fitted values rebuilt from data" in message and "row 0" in message
+        elif path.startswith("centre"):
+            assert "with a=1000.0, b=1000.0" in message
+        else:
+            assert "with a=1001.0, b=1000.0" in message
+
+
+def _fake_glm_link(name, coef, intercept, shift):
+    """A fitted PoissonRegressor or binary LogisticRegression, its linear predictor moved."""
+    coef = np.asarray(coef, dtype=float)
+
+    def eta(X):
+        X = np.asarray(X, dtype=float)
+        return X @ coef + intercept + shift(X)
+
+    if name == "PoissonRegressor":
+        attributes = {"predict": lambda X: np.exp(eta(X)), "coef_": coef}
+        module = "sklearn.linear_model._glm.glm"
+    else:
+        p = lambda X: 1.0 / (1.0 + np.exp(-eta(X)))  # noqa: E731
+        attributes = {"decision_function": eta, "coef_": coef.reshape(1, -1),
+                      "classes_": np.array([0, 1]),
+                      "predict_proba": lambda X: np.column_stack([1.0 - p(X), p(X)])}  # fmt: skip
+        module = "sklearn.linear_model._logistic"
+    return _fake(module, name, intercept_=np.array([float(intercept)]), fit_intercept=True,
+                 get_params=lambda deep=False: {"alpha": 1.0}, **attributes)  # fmt: skip
+
+
+# The cases of the test below: the estimator, its coefficients and intercept, the probe row
+# where its linear predictor is moved and 1e-10 of the size of the sum there (link scale).
+_LINKS = {
+    # decision_function at the origin, where predict_proba is 0: e^-1000 underflows
+    "logit, origin": ("LogisticRegression", [1.0, -1.0], -1000.0, (0.0, 0.0), 1000.0),
+    "logit, unit": ("LogisticRegression", [1.0, -1.0], -1000.0, (0.0, 1.0), 1001.0),
+    # log(predict) at the origin, an intercept of 2 and coef (1, -1)
+    "log, origin": ("PoissonRegressor", [1.0, -1.0], 2.0, (0.0, 0.0), 2.0),
+    # an intercept of 800 (e^800 overflows at the origin) and coef (-0.5, -0.5): the probe moves
+    # along the coefficients to where the linear predictor is 0, (800, 800), and steps 1 / 1
+    "log, moved": ("PoissonRegressor", [-0.5, -0.5], 800.0, (800.0, 800.0), 1600.0),
+    "log, moved unit": ("PoissonRegressor", [-0.5, -0.5], 800.0, (801.0, 800.0), 1600.5),
+}
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+@pytest.mark.parametrize("path", list(_LINKS))
+def test_the_probe_compares_the_linear_predictor_issue_85(path, factor, loads):
+    name, coef, intercept, row, size = _LINKS[path]
+    delta = factor * 1e-10 * size
+    est = _fake_glm_link(name, coef, intercept, lambda X: np.where(_at(row)(X), delta, 0.0))
+
+    call = lambda: dm.from_sklearn(est, target="y", features=["a", "b"])  # noqa: E731
+
+    if loads:
+        assert [t["estimate"] for t in call().spec["terms"]] == [intercept, *coef]
+    else:
+        with pytest.raises(ValidationError) as caught:
+            call()
+        ((pointer, message),) = caught.value.problems
+        what = "decision_function" if name == "LogisticRegression" else "the log of scikit"
+        assert pointer == "/spec/terms" and what in message
+
+
+@pytest.mark.core
+def test_a_constant_poisson_fit_whose_mean_overflows_is_refused_issue_85():
+    est = _fake_glm_link("PoissonRegressor", [0.0, 0.0], 800.0, lambda X: 0.0)
+
+    with pytest.raises(ValidationError, match=r"the log of scikit-learn's predict gives inf"):
+        dm.from_sklearn(est, target="y", features=["a", "b"])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("with_data", [False, True], ids=["alone", "with-data"])
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+def test_a_wrongly_folded_coefficient_is_refused_with_and_without_data_issue_85(
+    factor, loads, with_data
+):
+    # StandardScaler (mean (1, 2), scale (4, 0.5)) before coef (2, -1) and intercept 0.5, as
+    # above: the pipeline's slope of a moves by `d`, 1e-10 of the sum at the probe's row
+    # (5, 2), where the scaled columns are (1, 0): 0.5 + 2 · (1 + 1)
+    d = factor * 1e-10 * 4.5
+    pipe = _fake_scaled("StandardScaler", [1.0, 2.0], [4.0, 0.5], [2.0 + d, -1.0], 0.5)
+    pipe.steps[1][1].coef_ = np.array([2.0, -1.0])  # what the fold reads
+    data = {"a": [1.0, 2.0, 3.0], "b": [2.0, 2.5, 1.5]} if with_data else None
+
+    call = lambda: dm.from_sklearn(pipe, target="y", features=["a", "b"], data=data)  # noqa: E731
+
+    if loads:
+        assert [t["estimate"] for t in call().spec["terms"]] == [4.0, 0.5, -2.0]
+    else:
+        with pytest.raises(ValidationError) as caught:
+            call()
+        ((pointer, message),) = caught.value.problems
+        assert pointer == "/spec/terms" and "with a=5.0, b=2.0" in message
 
 
 @pytest.mark.core
