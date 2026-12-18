@@ -310,7 +310,10 @@ def normal_sf(x: float) -> float:
     x = float(x)
     if math.isnan(x):
         raise ValueError("the normal tail of NaN is not defined")
-    return 0.5 * math.erfc(x / math.sqrt(2.0))
+    # The tail at |x|, reflected for x < 0, so that normal_sf(-x) == 1 - normal_sf(x) exactly:
+    # erfc(-a) is not 2 - erfc(a) to the last bit in every libm (glibc differs from macOS's).
+    tail = 0.5 * math.erfc(abs(x) / math.sqrt(2.0))
+    return tail if x >= 0.0 else 1.0 - tail
 
 
 def t_sf(t: float, df: float) -> float:
@@ -346,14 +349,13 @@ def t_sf(t: float, df: float) -> float:
         raise ValueError(f"the degrees of freedom must be positive, not {df!r}")
     if math.isnan(t):
         raise ValueError("the t tail of NaN is not defined")
+    if df == math.inf:
+        return normal_sf(t)  # reflected for t < 0 there, as below
     x = abs(t)
     if x == 0.0:
         return 0.5
     if x == math.inf:
         tail = 0.0
-    elif df == math.inf:
-        # The tail at |t|, reflected below: erfc(-a) is not 2 - erfc(a) in every libm.
-        tail = normal_sf(x)
     elif df >= _TAIL_EXPANSION_FROM:
         tail = _t_tail_expansion(x, df)
     else:

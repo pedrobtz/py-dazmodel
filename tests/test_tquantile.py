@@ -279,6 +279,14 @@ def test_the_normal_tail_equals_scipys_issue_84():
         assert t_sf(x, math.inf) == normal_sf(x)
 
 
+@pytest.mark.core
+def test_the_normal_tail_is_symmetric_to_the_last_bit_issue_84():
+    # glibc's erfc(-a) is not 2 - erfc(a) to the last bit (CI on Linux, #84): reflect, never evaluate at -x.
+    for x in [1e-300, 1e-9, 0.25, 0.5, 1, 1.5, 1.96, 2.5, 3, 5, 8, 20, 37.5, 40]:
+        assert normal_sf(-x) == 1.0 - normal_sf(x), x
+    assert normal_sf(0.0) == normal_sf(-0.0) == 0.5
+
+
 if hypothesis is not None:
 
     @pytest.mark.oracle("scipy")
