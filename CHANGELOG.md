@@ -60,9 +60,14 @@
   linear predictor (`decision_function` for LogisticRegression, the log
   of `predict` for PoissonRegressor), where the estimator sees its columns
   at 0 and 1: the scalers' centre, not the raw origin. A PoissonRegressor
-  whose intercept is past 709 (`predict` inf at the origin) is exported,
-  and a logit that saturates at the origin (`predict_proba` 0 there) is
-  checked. A StandardScaler fold on a column far from 0 for its spread,
+  whose linear predictor is past ±700 at one of those rows is probed along
+  `coef_`, where it is 0, so one whose intercept is past 709 (`predict`
+  inf at the origin) is exported when its `coef_` is not all 0; with
+  `coef_` all 0 the linear predictor is the intercept at every row, and
+  one the log of `predict` does not give back (an intercept of 800, −800
+  or −730) is refused saying so, not as an estimator whose `predict`
+  disagrees with its coefficients (#109). A logit that saturates at the
+  origin (`predict_proba` 0 there) is checked. A StandardScaler fold on a column far from 0 for its spread,
   whose coefficients on the column's scale cannot reproduce the
   pipeline's predictions to 1e-10 (5e-5 off at 1.7e9, 1.0 off at 1e15),
   is now refused with or without `data`, saying to centre the column

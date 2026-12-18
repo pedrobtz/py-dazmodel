@@ -1144,6 +1144,121 @@ def test_a_poisson_fit_whose_intercept_overflows_exp_at_the_origin_is_exported_i
     _close(model.predict(train).mean, est.predict(train))
 
 
+# The probe of a log link moves its rows along coef_ only when the linear predictor at one of
+# them is past ±700 (`_sklearn._EXP_RANGE`, #109): an intercept of ±699 and coef (±d, ∓1), so
+# the predictor reaches 699 + d at the unit row of the first column, and 698 at the second's.
+_REACHES = {
+    "699.9": (699.0, 0.9, False),
+    "700": (699.0, 1.0, False),
+    "700.1": (699.0, 1.1, True),
+    "-699.9": (-699.0, 0.9, False),
+    "-700": (-699.0, 1.0, False),
+    "-700.1": (-699.0, 1.1, True),
+}
+
+
+def _reach(path):
+    """The coef_ and intercept_ of `_REACHES[path]`, and whether the probe moves its rows."""
+    intercept, d, moved = _REACHES[path]
+    sign = np.sign(intercept)
+    return np.array([sign * d, -sign * 1.0]), intercept, moved
+
+
+def _spied(est):
+    """The rows `est.predict` is given from now on, each call's appended as it is made."""
+    calls, predict = [], est.predict
+    est.predict = lambda X: (calls.append(np.array(X, dtype=float)), predict(X))[1]
+    return calls
+
+
+def _assert_probed(calls, coef, intercept, moved, eta):
+    """The probe read `eta` (the log of predict) at the rows it was meant to."""
+    (rows,) = calls  # without data, the probe is the one call to predict
+    reached = eta(rows)
+    if moved:
+        # the centre moved to where the linear predictor is 0, each step 1 / max(1, |coef_j|)
+        assert np.abs(reached[0]) < 1e-9
+        steps = rows[1:] - rows[0]
+        np.testing.assert_allclose(steps, np.diag(1.0 / np.maximum(1.0, np.abs(coef))), rtol=1e-12)
+        assert np.abs(reached).max() < 2.0
+    else:
+        np.testing.assert_array_equal(rows, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        assert reached[1] == pytest.approx(intercept + coef[0], rel=1e-15)
+        assert reached[2] == pytest.approx(intercept + coef[1], rel=1e-15)
+
+
+@pytest.mark.oracle("scikit-learn")
+@pytest.mark.parametrize("path", list(_REACHES))
+def test_the_probe_moves_along_coef_only_past_the_exp_range_issue_109(path):
+    from sklearn.linear_model import PoissonRegressor
+
+    rng = np.random.default_rng(109)
+    X = rng.uniform(0.0, 1.0, (60, 2))
+    est = PoissonRegressor(alpha=0.0).fit(X, rng.poisson(np.exp(1.0 + X[:, 0])))
+    coef, intercept, moved = _reach(path)
+    est.coef_, est.intercept_ = coef, intercept
+    calls = _spied(est)
+
+    model = dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    theirs = lambda rows: np.log(est.predict(rows))  # noqa: E731
+    _assert_probed(calls, coef, intercept, moved, theirs)
+    calls.clear()
+    new = np.vstack([np.zeros(2), np.eye(2), rng.uniform(-1.0, 1.0, (20, 2))])
+    _close(model.predict({"a": new[:, 0], "b": new[:, 1]}, what="link").mean, theirs(new))
+
+
+@pytest.mark.oracle("scikit-learn")
+@pytest.mark.parametrize("intercept", [800.0, -800.0, -730.0])
+def test_a_poisson_whose_coef_is_all_zero_past_the_exp_range_is_refused_saying_so_issue_109(
+    intercept,
+):
+    # Its linear predictor is intercept_ at every row, so no row moves the probe to where the
+    # log of predict gives it back: e^800 is inf, e^-800 is 0 and e^-730 a subnormal of 9
+    # digits. 0.2.0's first cut refused it as an estimator whose predict disagrees with coef_.
+    from sklearn.linear_model import PoissonRegressor
+
+    rng = np.random.default_rng(109)
+    X = rng.uniform(0.0, 1.0, (60, 2))
+    est = PoissonRegressor(alpha=0.0).fit(X, rng.poisson(np.exp(1.0 + X[:, 0])))
+    est.coef_, est.intercept_ = np.zeros(2), intercept
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms"
+    assert f"coef_ is all 0, so the linear predictor is {intercept!r} at every row" in message
+    assert "does not predict as its coef_" not in message
+
+
+@pytest.mark.oracle("scikit-learn")
+@pytest.mark.parametrize(
+    ("intercept", "coef"),
+    [(705.0, [0.0, 0.0]), (-705.0, [0.0, 0.0]), (800.0, [1e-3, 0.0]), (-800.0, [0.0, -1e-3])],
+)
+def test_a_poisson_past_the_exp_range_that_predict_gives_back_is_exported_issue_109(
+    intercept, coef
+):
+    # Within e^±709 the log of predict gives a constant linear predictor back; with a coefficient
+    # however small, the probe moves along it to where the linear predictor is 0.
+    from sklearn.linear_model import PoissonRegressor
+
+    rng = np.random.default_rng(109)
+    X = rng.uniform(0.0, 1.0, (60, 2))
+    est = PoissonRegressor(alpha=0.0).fit(X, rng.poisson(np.exp(1.0 + X[:, 0])))
+    est.coef_, est.intercept_ = np.array(coef), intercept
+
+    model = dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    assert [t["estimate"] for t in model.spec["terms"]] == [intercept, *coef]
+    new = rng.uniform(-1.0, 1.0, (20, 2))
+    if any(coef):  # where the linear predictor is near 0, so predict is finite
+        new = new - intercept * np.array(coef) / float(np.dot(coef, coef))
+    _close(model.predict({"a": new[:, 0], "b": new[:, 1]}, what="link").mean,
+           np.log(est.predict(new)))  # fmt: skip
+
+
 def _year_logit():
     """A StandardScaler and a LogisticRegression on years: predict_proba is 0 at year 0."""
     import pandas as pd
@@ -1355,8 +1470,36 @@ def test_the_probe_compares_the_linear_predictor_issue_85(path, factor, loads):
 def test_a_constant_poisson_fit_whose_mean_overflows_is_refused_issue_85():
     est = _fake_glm_link("PoissonRegressor", [0.0, 0.0], 800.0, lambda X: 0.0)
 
-    with pytest.raises(ValidationError, match=r"the log of scikit-learn's predict gives inf"):
+    with pytest.raises(ValidationError) as caught:
         dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms" and "the log of scikit-learn's predict gives inf" in message
+    # not a disagreement: no coefficient moves the probe to where predict is finite (#109)
+    assert "coef_ is all 0, so the linear predictor is 800.0 at every row" in message
+    assert "does not predict as its coef_" not in message
+
+
+@pytest.mark.core
+def test_a_constant_poisson_fit_that_disagrees_with_predict_within_the_exp_range_is_refused():
+    # coef_ all 0 but within ±700 nothing hides a difference: the usual reason (#109)
+    est = _fake_glm_link("PoissonRegressor", [0.0, 0.0], 650.0, lambda X: 1e-6)
+
+    with pytest.raises(ValidationError, match="does not predict as its coef_ and intercept_"):
+        dm.from_sklearn(est, target="y", features=["a", "b"])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("path", list(_REACHES))
+def test_the_probe_of_a_fake_poisson_moves_along_coef_only_past_the_exp_range_issue_109(path):
+    coef, intercept, moved = _reach(path)
+    est = _fake_glm_link("PoissonRegressor", coef, intercept, lambda X: 0.0)
+    calls = _spied(est)
+
+    model = dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    _assert_probed(calls, coef, intercept, moved, lambda rows: rows @ coef + intercept)
+    assert [t["estimate"] for t in model.spec["terms"]] == [intercept, *coef]
 
 
 @pytest.mark.core

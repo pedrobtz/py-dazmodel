@@ -1829,7 +1829,9 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   (D20), else a `ValidationError` at `/spec/terms` naming the probe row.
   For a log link whose linear predictor at those rows is past ±700, where
   `predict` overflows or underflows, the rows move along `coef_` to where
-  it is 0, each step 1 / max(1, |`coef_`ⱼ|). The pipeline sums
+  it is 0, each step 1 / max(1, |`coef_`ⱼ|); a `coef_` all 0 cannot move
+  them, and one that fails the probe past ±700 is refused saying so (D24,
+  #109). The pipeline sums
   `intercept_` and `coef_` times each scaled column t, so the size of its
   sum is |`intercept_`| + Σⱼ|`coef_`ⱼ|·(|tⱼ| + eⱼ), eⱼ what its scalers'
   arithmetic can round tⱼ by, each operation rounding on its result: 0 for
@@ -2297,6 +2299,13 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   the scale on `data`; so a saturating logit or an overflowing exp hides
   nothing, and a fold the file cannot hold to 1e-10 is refused with or
   without `data` (§10.1).
+  2026-12-18 (#109): a PoissonRegressor whose `coef_` is all 0 has the
+  linear predictor `intercept_` at every row, so no row moves the probe;
+  past ±700, where the log of `predict` does not give it back (inf at 800,
+  0 at −800, a subnormal's few digits at −730), nothing checks
+  `intercept_` against `predict`, and it is refused saying so, not as an
+  estimator that disagrees with its coefficients; within e^±709 the log
+  gives it back and it is exported, as any `coef_` not all 0 is.
 - **D25, re-anchoring** (2026-12-18, #94): `m.reanchor(history, *,
   origin=None)` computes the new `state` from the caller's levels by the
   code an export takes it from the fit's data with (the anchor windows,
