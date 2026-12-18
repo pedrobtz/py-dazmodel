@@ -564,6 +564,48 @@ def test_show_prints_the_table_and_each_models_equation(capsys):
         assert row["id"][:19] in out and row["estimator"] in out
 
 
+@pytest.mark.core
+def test_show_prints_a_models_card_under_its_equation_issue_93(capsys, tmp_path):
+    cross = str(FILES / "cross-section.json")
+    ms = dm.load(cross)
+
+    code, out, err = _run(capsys, "show", cross)
+
+    assert (code, err) == (0, "")
+    price = f"price  {ms['price'].id}\n  {ms['price'].equation()}\n"
+    assert (
+        price
+        + (
+            "\n"
+            "  purpose      Price a flat from its area\n"
+            "  owner        pricing\n"
+            "  limitations  Flats of 20 to 300 square metres\n"
+            "               Not for new builds\n"
+            "  approval     A. Reviewer, 2026-12-01\n"
+            "  review_date  2027-06-30\n"
+            "\n"
+            "churn  "
+        )
+        in out
+    )
+    assert "x_tier" not in out and "MRM-12" not in out  # keys the card does not name
+
+    # A card with none of its fields, or an empty list of limitations, prints nothing.
+    for card in ({"x_tier": 2}, {"limitations": []}):
+        file = tmp_path / "m.json"
+        dm.Model("m", ms["price"].spec, card=card).save(file)
+        bare = tmp_path / "bare.json"
+        dm.Model("m", ms["price"].spec).save(bare)
+        shown = _run(capsys, "show", file)[1]
+        assert shown == _run(capsys, "show", bare)[1].replace(str(bare), str(file))
+
+    # One field alone, and the card before the estimates.
+    file = tmp_path / "owner.json"
+    dm.Model("m", ms["price"].spec, card={"owner": "pricing"}).save(file)
+    text = _run(capsys, "show", file, "--estimates")[1]
+    assert f"  {ms['price'].equation()}\n\n  owner  pricing\n\n  term " in text
+
+
 def _estimates_tables(text: str) -> tuple[str, list[list[dict[str, str]]]]:
     """`show --estimates`' output without its tables, and each table's cells by column name.
 

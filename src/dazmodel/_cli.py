@@ -1,7 +1,8 @@
 """The command line (design §9): ``dazmodel show``, ``validate`` and ``predict``.
 
+``show`` prints a model's card, when it has one, under its equation (#93);
 ``show --estimates`` adds each model's coefficient table (`Model.estimates`,
-at the level 0.95) under its equation, aligned as the models' table is.
+at the level 0.95) after it, aligned as the models' table is.
 
 NumPy only: the scenarios are read with the standard library's `csv` into
 the mapping form `Model.predict` takes (design §8.1), and the prediction is
@@ -144,10 +145,37 @@ def _show(path: str, estimates: bool = False) -> str:
     if segmented:
         lines += ["", *_routes(ms)]
     for m in ms:
-        lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}"]
+        lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}", *_card(m.card)]
         if estimates:  # #84: the coefficient table, at the level 0.95
             lines += ["", *_aligned(list(_estimates.COLUMNS), m.estimates(), "  ")]
     return "\n".join(lines) + "\n"
+
+
+# The card's fields `show` prints, in this order; other keys of a card are not read (§5.5).
+_CARD = ("purpose", "owner", "limitations", "approval", "review_date")
+
+
+def _card(card: Any) -> list[str]:
+    """A blank line, then the card's fields as ``key  value`` lines; nothing without a card.
+
+    Each limitation is a line of its own, under the first; the approval is
+    ``reviewer, date``.
+    """
+    rows: list[tuple[str, str]] = []
+    for key in _CARD:
+        if card is None or key not in card:
+            continue
+        value = card[key]
+        if key == "limitations":
+            rows += [(key if i == 0 else "", text) for i, text in enumerate(value)]
+        elif key == "approval":
+            rows.append((key, f"{value['reviewer']}, {value['date']}"))
+        else:
+            rows.append((key, value))
+    if not rows:
+        return []
+    width = max(len(key) for key, _ in rows)
+    return ["", *(f"  {key.ljust(width)}  {value}".rstrip() for key, value in rows)]
 
 
 def _routes(ms: ModelSet) -> list[str]:
