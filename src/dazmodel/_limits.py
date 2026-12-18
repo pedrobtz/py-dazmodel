@@ -1,4 +1,4 @@
-"""The reader's limits (design §7.3) and tolerances (§5.3, §8.6, §10.1); each value and its reason is there."""
+"""The reader's limits (design §7.3) and tolerances (§5.3, §8.5, §8.6, §10.1); each value and its reason is there."""
 
 __all__ = [
     "CHECK",
@@ -11,6 +11,7 @@ __all__ = [
     "MAX_RESCORED",
     "PARITY",
     "SYMMETRY",
+    "VARIANCE",
 ]
 
 # A file's size in bytes: 64 MiB, which `save` keeps to as `load` does. As `save` lays it out,
@@ -47,6 +48,12 @@ MAX_BY = 64
 # this times sqrt(|S[i][i]| |S[j][j]|) (design §5.3). Rounding in a fitted covariance is
 # about 1e-15 there; a transposed or misordered matrix is far beyond it.
 SYMMETRY = 1e-10
+
+# A row's x'Σx below 0 by rounding (design §8.5): a negative x'Σx no further below 0 than this
+# times |x|'|Σ||x| is 0. Summing p products in binary64 errs by at most about p · 2^-53 times
+# that sum, some 1.4e-13 at the 1,290 terms a file can hold; a covariance that is indefinite in
+# the row's direction is far beyond it (#49).
+VARIANCE = 1e-12
 
 # A check's stored mean against the rescored one (design §8.6): |rescored - stored| may be at
 # most this times max(1, |stored|), absolute below 1 and relative above. The stored number is

@@ -15,7 +15,7 @@ the target's path in levels, with intervals. Pure Python, NumPy the only
 required dependency, pandas optional for frame input and output, no
 compiled code, MIT. It never fits anything, and covers only models whose
 prediction is a linear predictor with an optional link and AR errors
-(design §4).
+(design §4; AR errors are scored from 0.2).
 
 Like `py-dazflow` and `py-dazdiff`, this is a Python package, so the
 r-skills shared rules (R package, CRAN, testthat) do not apply and are not
@@ -111,7 +111,7 @@ git checkout uv.lock          # the run above rewrites uv.lock in lowest-direct 
 HYPOTHESIS_PROFILE=full uv run pytest   # ten times the hypothesis examples, as the full profile
 uv run --all-extras mutmut run   # mutation testing ([tool.mutmut]; about 5 min on 6 cores), then
 uv run mutmut results            # the survivors; `mutmut show <name>` prints one's diff
-uv run dazmodel show examples/models.json      # also validate FILE, predict FILE CSV [--model NAME]
+uv run dazmodel show examples/models.json      # also validate FILE, predict FILE CSV [--model MODEL]
 uv run dazmodel predict examples/models.json examples/scenarios.csv --model default_rate
 uv run python -m dazmodel.conformance          # run conformance/ (or a DIRECTORY)
 uv run python tools/make_conformance.py        # rewrite conformance/files and cases from the oracles
@@ -138,8 +138,11 @@ prints, rerun it and paste again, or `tests/test_guide.py` fails.
 Test markers (`tests/conftest.py`, `--strict-markers` is on): `core` marks
 a test that needs neither pandas nor an oracle (the NumPy-only job runs
 `pytest -m core`); `oracle("<distribution>", ...)` skips a test unless
-those distributions are installed. Put `pytestmark = pytest.mark.core` on a
-module that qualifies. `conftest.py` imports hypothesis only if present,
+those distributions are installed, and fails it instead when
+`DAZMODEL_REQUIRE_ORACLES=1`, which `ci.yml` sets on every job that
+installs the oracles (`quick`, `test`, `lowest`, `fuzz-reach`), so an
+oracle missing from the lock fails the job. Put
+`pytestmark = pytest.mark.core` on a module that qualifies. `conftest.py` imports hypothesis only if present,
 because the NumPy-only job installs pytest and pytest-randomly alone.
 
 A new dependency's lower bound is the oldest release that installs on
@@ -324,8 +327,9 @@ All are fixed by the design; each breaks a promise the package makes.
   targets simulate (§8.4). The standard error is stored, never read back
   from an interval as `dazflow` does today.
 - **Coefficients are on the caller's input scale.** Adapters fold
-  scalers in and refuse to export unless the document reproduces the
-  library's fitted values to 1e-10.
+  scalers in and, given the fit's `data`, refuse to export unless the
+  document reproduces the library's fitted values to 1e-10 (without it,
+  `from_sklearn` probes `predict`, and `from_statsmodels` checks nothing).
 - **Loading is validating.** A file that `load` returns has passed the
   schema, strict parsing (no duplicate keys, no NaN), its ids and its
   `checks`. Never add a path that builds a `ModelSet` from a file
@@ -386,8 +390,10 @@ blocked and finds the committed corpus again (numbers to a relative
 1e-13), and validates every file that loads with `jsonschema`.
 `tests/test_segmented.py` (`core`, with pandas and hypothesis tests
 guarded) compares a segmented set's prediction with each route's rows
-scored by its own `Model.predict`, bit for bit, and holds the matching
-rules, the refusals by pointer, the set id against `hashlib` and the
+scored by its own `Model.predict`, bit for bit (its property tests
+draw missing values, integral floats, booleans, `str` subclasses and
+frames, against a JSON-equality oracle written apart), and holds the
+matching rules, the refusals by pointer, the set id against `hashlib` and the
 constructor; `tests/files/segmented.json` is its example file.
 `tests/test_cli.py` compares `dazmodel predict`'s output with
 `Prediction.frame()` written by pandas, character for character, holds
@@ -408,7 +414,9 @@ way, and runs the README's Python block without pandas (`core`).
 valid into `parse` against Python's `json` with design §7.3's rules
 applied apart from the package, and mutated generated files through
 `ModelSet.from_dict` and `load` against `jsonschema`'s verdict (a file it
-refuses must not load); it also checks the hypothesis profiles the
+refuses must not load), checks that `ModelSet.from_dict` and every way
+of `load` give one verdict, and that most generated models carry a
+check for `load` to rescore; it also checks the hypothesis profiles the
 workflows rely on. Tests that mutation testing showed missing say so in
 a comment (`Mutation testing (Stage 11)`).
 `tests/test_docs.py` checks that every name in the public `__all__`s is

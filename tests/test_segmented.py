@@ -675,6 +675,23 @@ def test_a_frame_with_two_key_columns_of_one_name_is_refused():
         seg.predict(df)
 
 
+@pytest.mark.oracle("pandas")
+def test_a_frame_with_multiindex_columns_is_refused_as_such_issue_75_item_3():
+    import pandas as pd
+
+    seg = dm.segmented({"sme": SME}, by="segment")
+    df = pd.DataFrame([["sme", 0.5, 1]],
+                      columns=pd.MultiIndex.from_tuples([("segment", ""), ("ltv", ""),
+                                                         ("band", "")]))  # fmt: skip
+
+    with pytest.raises(InputError) as caught:
+        seg.predict(df)
+    assert str(caught.value) == (
+        "the frame's columns have 2 levels (a MultiIndex), and a series is named by one "
+        "string: flatten them, such as frame.columns = ['_'.join(c) for c in frame.columns]"
+    )
+
+
 @pytest.mark.core
 def test_notes_name_the_model_its_key_and_the_position_in_the_data():
     ranged = model("ranged", [0.01, 0.02, 0.0], inputs={"ltv": {"range": [0.0, 1.0]}})
@@ -784,12 +801,179 @@ def test_segmented_refuses_by_pointer_what_load_refuses():
 def test_segmented_with_a_time_series_model_needs_a_newer_dazmodel():
     ts = next(m for m in dm.load(FILES / "design-example.json") if m.state is not None)
 
-    with pytest.raises(UnsupportedError, match="'default_rate' have a time layer"):
+    with pytest.raises(UnsupportedError, match="its model 'default_rate' has a time layer"):
         dm.segmented({"a": RETAIL, "b": ts}, by="segment")
     with pytest.raises(UnsupportedError, match="needs a newer dazmodel"):
         ModelSet([RETAIL, ts], set=dm.segmented({"a": RETAIL}, by="s").to_dict()["set"] | {
             "routes": [{"key": {"s": "a"}, "id": RETAIL.id}, {"key": {"s": "b"}, "id": ts.id}]
         })  # fmt: skip
+
+
+@pytest.mark.core
+def test_the_time_layer_refusal_agrees_in_number_with_its_models_issue_55_style():
+    ts = next(m for m in dm.load(FILES / "design-example.json") if m.state is not None)
+    spec = ts.to_dict()["spec"]
+    spec["terms"][0]["estimate"] = 0.5
+    other = dm.Model("other_rate", spec, ts.state)
+
+    with pytest.raises(UnsupportedError) as one:
+        dm.segmented({"a": RETAIL, "b": ts}, by="segment")
+    with pytest.raises(UnsupportedError) as two:
+        dm.segmented({"a": other, "b": ts}, by="segment")
+
+    assert str(one.value) == (
+        "a segmented set routes the rows of one frame, and its model 'default_rate' has a time "
+        "layer (spec.time): routing scenarios to time-series models needs a newer dazmodel"
+    )
+    assert str(two.value) == (
+        "a segmented set routes the rows of one frame, and its models 'other_rate', "
+        "'default_rate' have a time layer (spec.time): routing scenarios to time-series models "
+        "needs a newer dazmodel"
+    )
+
+
+@pytest.mark.core
+def test_a_repeated_key_column_is_refused_at_its_repeat_not_as_a_key_length_issue_75_item_8():
+    # The schema's uniqueItems names the repeat (design §5.6); the keys' length against two
+    # columns of one name is not what is wrong, and is not reported.
+    for by in (["s", "s"], ["s", "t", "s"]):
+        with pytest.raises(ValidationError) as caught:
+            dm.segmented({"a": RETAIL, ("b",): SME}, by=by)
+        assert [p for p, _ in caught.value.problems] == [f"/set/by/{len(by) - 1}"]
+    with pytest.raises(ValidationError) as caught:  # distinct columns: the key's length
+        dm.segmented({"a": RETAIL}, by=["s", "t"])
+    assert [p for p, _ in caught.value.problems] == ["/set/routes/0/key"]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("rows", [0, 1, 3])
+def test_a_column_a_model_reads_is_checked_against_the_keys_whatever_rows_route_issue_55_item_5(
+    rows,
+):
+    # Model.predict refuses columns of different lengths; a segmented set refuses them too,
+    # with no row, and when no row routes to the model that reads the column.
+    seg = dm.segmented({"retail": RETAIL, "sme": SME}, by="segment")
+    data = {"segment": ["retail"] * rows, "ltv": [0.5] * rows, "band": [1] * (rows + 2)}
+
+    with pytest.raises(InputError) as caught:
+        seg.predict(data)
+
+    assert str(caught.value) == (
+        f"the columns have different numbers of rows: 'segment' has {rows}, 'band' has {rows + 2}"
+    )
+    assert caught.value.series == "band"
+    with pytest.raises(InputError, match="different numbers of rows"):
+        RETAIL.predict(data)
+    data["note"] = ["a column no model reads"] * 7  # not looked at, as by Model.predict
+    data["band"] = [1] * rows
+    assert seg.predict(data).mean.shape == (rows,)
+    xs = dm.segmented({"retail": RETAIL, "x": model("xs", [0.1, 0.2], series=("x",))},
+                      by="segment")  # fmt: skip
+    with pytest.raises(InputError) as caught:  # no row routes to the model that reads x
+        xs.predict({**data, "x": [1.0] * (rows + 1)})
+    assert str(caught.value) == (
+        f"the columns have different numbers of rows: 'segment' has {rows}, 'x' has {rows + 1}"
+    )
+
+
+@pytest.mark.core
+def test_notes_follow_the_routes_then_the_fallbacks_issue_55_item_9():
+    # Design §8.7: the notes follow the routes' order, then the fallback's, then the note of
+    # the rows the fallback scored, whatever the rows' order (mutation: `groups.sort` dropped).
+    ranged = {"ltv": {"range": [0.0, 1.0]}}
+    seg = dm.segmented(
+        {"retail": model("r", [0.01, 0.02, 0.0], inputs=ranged),
+         "sme": model("s", [0.02, 0.02, 0.0], inputs=ranged)},
+        by="segment", fallback=model("f", [0.03, 0.02, 0.0], inputs=ranged),
+    )  # fmt: skip
+    data = {"segment": ["x", "sme", "retail", "x"], "ltv": [3.0, 2.0, 1.5, 0.5], "band": [1] * 4}
+
+    p = seg.predict(data)
+
+    assert p.notes == (
+        "model 'r' (segment = 'retail'): ltv is outside its fitted range [0.0, 1.0] at 1 row, "
+        "first at position 2 (1.5)",
+        "model 's' (segment = 'sme'): ltv is outside its fitted range [0.0, 1.0] at 1 row, "
+        "first at position 1 (2.0)",
+        "model 'f' (fallback): ltv is outside its fitted range [0.0, 1.0] at 1 row, first at "
+        "position 0 (3.0)",
+        "2 rows have no route and are scored by the fallback model 'f': segment = 'x' (2 rows, "
+        "first at position 0)",
+    )
+
+
+@pytest.mark.core
+def test_a_routes_first_row_is_its_first_in_the_data_past_16_rows_issue_55_item_9():
+    # Mutation: argsort's kind "stable" for "quicksort", which past 16 rows reorders a route's
+    # positions (route 'b' here would start at row 56), so its notes and errors would name a
+    # later row as the first.
+    ranged = {"ltv": {"range": [0.0, 1.0]}}
+    seg = dm.segmented({"a": model("a", [0.03, 0.02, 0.0]),
+                        "b": model("b", [0.01, 0.02, 0.0], inputs=ranged),
+                        "c": model("c", [0.02, 0.02, 0.0])}, by="segment")  # fmt: skip
+    segment = [["a", "b", "c"][k] for k in np.random.default_rng(0).integers(0, 3, size=200)]
+    b = [i for i, v in enumerate(segment) if v == "b"]
+    ltv = [2.0 if v == "b" else 0.5 for v in segment]
+    data = {"segment": segment, "ltv": ltv, "band": [1] * 200}
+
+    p = seg.predict(data)
+
+    assert b[0] == 1
+    assert p.notes == (
+        f"model 'b' (segment = 'b'): ltv is outside its fitted range [0.0, 1.0] at {len(b)} "
+        "rows, first at position 1 (2.0)",
+    )
+    data["ltv"] = [math.nan if i in b[1:] else v for i, v in enumerate(ltv)]
+    with pytest.raises(InputError, match=f"at position {b[1]}$"):
+        seg.predict(data)
+
+
+@pytest.mark.core
+def test_a_string_key_and_an_integer_key_written_as_a_float_are_refused_as_mixed_issue_55_item_9():
+    # Mutation: `_kind_of` without float. The reader's checks run before an integral float
+    # becomes an integer, so 2.0 is an integer here, and mixing it with a string is refused.
+    doc = segmented_doc()
+    doc["set"]["routes"][0]["key"]["band"] = "one"
+    doc["set"]["routes"][1]["key"]["band"] = 2.0
+
+    with pytest.raises(ValidationError) as caught:
+        ModelSet.from_dict(doc)
+
+    assert ("/set/routes/1/key/band", "is an integer, but /set/routes/0/key/band is a string: "
+            "one key column's values are all strings or all integers") in caught.value.problems  # fmt: skip
+    assert load_refusal(doc) == pointers(caught.value)
+
+
+@pytest.mark.core
+def test_repeated_keys_the_schema_refuses_are_not_also_reported_as_repeats_issue_55_item_9():
+    # Mutation: the guard `f"{here}/key" not in refused` dropped. Two routes with the same key,
+    # each refused by the schema (a boolean band), are reported once each, at the value.
+    doc = segmented_doc()
+    for k in (0, 1):
+        doc["set"]["routes"][k]["key"] = {"region": "north", "band": True}
+
+    assert load_refusal(doc) == ["/set/routes/0/key/band", "/set/routes/1/key/band"]
+
+
+@pytest.mark.core
+def test_a_negative_variance_names_the_rows_position_in_the_data_issue_55_item_9():
+    # Mutation: no `rows` passed to `_variance`. An indefinite covariance's refusal names the
+    # row's position in the caller's data, not within its route.
+    bad = model("bad", [0.1, 0.2], series=("ltv",))
+    spec = bad.to_dict()["spec"]
+    spec["uncertainty"]["covariance"]["matrix"] = [[1e-4, 0.0], [0.0, -1.0]]
+    seg = dm.segmented({"a": RETAIL, "b": dm.Model("bad", spec)}, by="segment")
+    data = {"segment": ["a", "a", "b", "a", "b"], "ltv": [0.5, 0.5, 0.0, 0.5, 0.7],
+            "band": [1] * 5}  # fmt: skip
+
+    with pytest.raises(InputError) as caught:
+        seg.predict(data, levels=0.9)
+
+    assert str(caught.value) == (
+        "model 'bad' (segment = 'b'): the prediction variance is negative (-0.48979999999999996) at "
+        "position 4: the stored covariance matrix is not positive semi-definite, past rounding, "
+        "in that direction"
+    )
 
 
 # --- loading: the refusals by pointer ---------------------------------------------------------
@@ -857,6 +1041,56 @@ def test_each_refusal_of_a_segmented_set_is_at_its_pointer(edit, expected):
 
 
 @pytest.mark.core
+@pytest.mark.parametrize(
+    ("value", "refused"),
+    [(2**53 - 1, False), (2**53, True), (2**53 + 2, True), (-(2**53), True), (1e300, True),
+     (1.152921504606847e18, True)],
+)  # fmt: skip
+def test_an_integer_key_of_2_53_or_more_is_refused_at_its_pointer_issue_55_item_2(value, refused):
+    # A key is exactly representable (design §5.6): an integer below 2^53, as strict parsing
+    # requires of an integer token, also when written as an integral float (9007199254740992.0).
+    doc = segmented_doc()
+    doc["set"]["routes"][0]["key"]["band"] = float(value)
+    text = json.dumps(doc)
+    assert f'"band": {float(value)!r}' in text
+
+    if refused:
+        message = (
+            f"is {float(value)!r}, an integer of magnitude 2^53 or more, which a double does not "
+            "hold exactly: a key is an integer below 2^53 (design §5.6)"
+        )
+        for call in (lambda: dm.load(io.StringIO(text)), lambda: ModelSet.from_dict(doc)):
+            with pytest.raises(ValidationError) as caught:
+                call()
+            assert caught.value.problems == (("/set/routes/0/key/band", message),)
+        with pytest.raises(ValidationError) as caught:
+            dm.segmented({("north", float(value)): RETAIL}, by=["region", "band"])
+        assert caught.value.problems == (("/set/routes/0/key/band", message),)
+    else:
+        ms = dm.load(io.StringIO(text))
+        assert ms.set["routes"][0]["key"]["band"] == value
+        assert isinstance(ms.set["routes"][0]["key"]["band"], int)
+        p = ms.predict({"region": ["north"], "band": [float(value)], "ltv": [0.5]})
+        assert p.notes == ()  # routed, not the fallback's
+
+
+@pytest.mark.core
+def test_an_integral_float_of_2_53_in_another_integer_field_stays_a_float_issue_55_item_2():
+    # Mutation testing (_schema.py, `<` for `<=`): a float of 2^53 in a field the schema types
+    # as an integer is not made an integer, which `save` would write as a token `load` refuses.
+    doc = example("design-example")
+    doc["models"][1]["fit"]["sample"] = {"start": None, "end": None, "n": float(2**53)}
+    ms = ModelSet.from_dict(doc)
+    buffer = io.BytesIO()
+    ms.save(buffer)
+
+    assert b'"n": 9007199254740992.0' in buffer.getvalue()
+    assert dm.load(io.BytesIO(buffer.getvalue())) == ms
+    doc["models"][1]["fit"]["sample"]["n"] = float(2**53 - 1)
+    assert ModelSet.from_dict(doc).to_dict()["models"][1]["fit"]["sample"]["n"] == 2**53 - 1
+
+
+@pytest.mark.core
 def test_the_refusals_say_why():
     doc = segmented_doc()
     doc["set"]["routes"][3]["key"]["region"] = "north"
@@ -885,7 +1119,7 @@ def test_a_segmented_file_of_time_series_models_needs_a_newer_dazmodel():
     doc["models"][3] = ts
     doc["set"]["fallback"] = ts["id"]
 
-    with pytest.raises(UnsupportedError, match="'default_rate' have a time layer"):
+    with pytest.raises(UnsupportedError, match="its model 'default_rate' has a time layer"):
         dm.load(io.StringIO(json.dumps(doc)))
     doc["set"]["routes"][0]["id"] = "sha256:" + "0" * 64  # another problem comes first
     with pytest.raises(ValidationError) as caught:
@@ -1112,6 +1346,90 @@ if hypothesis is not None:
         got = seg.predict(data)
 
         assert_same(got, oracle(routes, data, ["segment", "band"], fallback=fallback))
+
+    class _Shouting(str):
+        """A str subclass whose text is not its value (#54)."""
+
+        def __str__(self):
+            return self.upper()
+
+    def _json_equal(a, b) -> bool:
+        """JSON equality of two key values, written apart from the package (§5.6)."""
+        if isinstance(a, bool) or isinstance(b, bool):  # true is not 1, and only true is true
+            return isinstance(a, bool) and isinstance(b, bool) and a == b
+        if isinstance(a, str) or isinstance(b, str):
+            return isinstance(a, str) and isinstance(b, str) and str.__eq__(a, b)
+        return a == b  # numbers: 1 is 1.0, and a missing value (NaN) is equal to nothing
+
+    def _routed(table, routes, with_fallback, frame):
+        """The model each row goes to by `_json_equal`, or None when it has no route."""
+        out = []
+        for segment, band, _ in table:
+            band = float("nan") if band is None and frame else band
+            hits = [m for (s, b), m in routes.items()
+                    if band is not None and _json_equal(s, segment) and _json_equal(b, band)]  # fmt: skip
+            out.append(hits[0] if hits else (_LTV_ONLY if with_fallback else None))
+        return out
+
+    # Models that read no key column, each its own coefficients.
+    _LTV_ONLY = model("ltv_only", [0.02, 0.015], series=("ltv",))
+    _KEY_ROUTES = {
+        ("a", 1): model("a1", [0.01, 0.02], series=("ltv",)),
+        ("b", 1): model("b", [-0.5, 0.3], series=("ltv",), link="logit"),
+        ("c", 3): model("c3", [0.03, 0.01], series=("ltv",)),
+    }
+    _KEY_ROUTES[("b", 2)] = _KEY_ROUTES[("b", 1)]
+
+    _BANDS = st.sampled_from([1, 2, 3, 1.0, 2.0, 2.5, None, True, False])
+    _SEGMENTS = st.sampled_from(["a", "b", "c"]).flatmap(
+        lambda v: st.sampled_from([v, _Shouting(v)])
+    )
+
+    @given(st.lists(st.tuples(_SEGMENTS, _BANDS, st.floats(0.05, 2.0)), max_size=20),
+           st.booleans(), st.booleans())  # fmt: skip
+    def _any_keys(frame, table, with_fallback, as_floats):
+        """Rows of any key value against an oracle that matches by JSON equality (#55 item 11).
+
+        Missing values, integral floats, booleans and str subclasses, in lists, float arrays
+        and frames; the oracle matches with `_json_equal`, not with a dict's `in`, which
+        takes True for 1. The models read ltv alone, so a key column of mixed values is
+        only a key (a model reading it would refuse it as `predict` would, #51).
+        """
+        routes = _KEY_ROUTES
+        fallback = _LTV_ONLY if with_fallback else None
+        seg = dm.segmented(routes, by=["segment", "band"], fallback=fallback)
+        bands = [r[1] for r in table]
+        if as_floats:  # a float column: no boolean, and NaN for a missing value
+            table = [(s, b, x) for s, b, x in table if not isinstance(b, bool)]
+            bands = np.array([np.nan if r[1] is None else r[1] for r in table], dtype=float)
+        data = {"segment": [r[0] for r in table], "band": bands,
+                "ltv": np.array([r[2] for r in table], dtype=np.float64)}  # fmt: skip
+        if frame:
+            import pandas as pd
+
+            data = pd.DataFrame(data)
+        models = _routed(table, routes, with_fallback, frame or as_floats)
+        if None in models:
+            with pytest.raises(InputError, match="has no route"):
+                seg.predict(data)
+            return
+
+        got = seg.predict(data)
+
+        ltv = np.array([r[2] for r in table], dtype=np.float64)
+        want = np.full(len(table), np.nan)
+        for m in {id(m): m for m in models}.values():  # each model once, on its rows alone
+            mask = np.array([n is m for n in models])
+            want[mask] = m.predict({"ltv": ltv[mask]}).mean
+        np.testing.assert_array_equal(got.mean, want)
+
+    @pytest.mark.core
+    def test_any_key_values_route_as_json_equality_says_issue_55_item_11():
+        _any_keys(False)
+
+    @pytest.mark.oracle("pandas")
+    def test_any_key_values_in_a_frame_route_as_json_equality_says_issue_55_item_11():
+        _any_keys(True)
 
 
 @pytest.mark.core

@@ -9,7 +9,7 @@ four digits (`dazmodel._inputs`).
 
 import re
 
-__all__ = ["EXAMPLES", "PATTERNS", "label", "labels", "ordinal"]
+__all__ = ["EXAMPLES", "LAST", "PATTERNS", "label", "labels", "ordinal"]
 
 PATTERNS = {
     "Y": re.compile(r"([0-9]{4})"),
@@ -17,6 +17,8 @@ PATTERNS = {
     "M": re.compile(r"([0-9]{4})-(0[1-9]|1[0-2])"),
 }
 EXAMPLES = {"Y": "2025", "Q": "2025Q4", "M": "2025-03"}
+# The last period of each frequency a four-digit year names: a path past it has no label.
+LAST = {"Y": "9999", "Q": "9999Q4", "M": "9999-12"}
 _PER_YEAR = {"Y": 1, "Q": 4, "M": 12}
 
 

@@ -29,7 +29,8 @@ import numpy as np
 
 from dazmodel import _corrections, _inputs, _periods
 from dazmodel._errors import InputError, UnsupportedError
-from dazmodel._prediction import Prediction
+from dazmodel._limits import VARIANCE
+from dazmodel._prediction import Prediction, checked_levels
 from dazmodel._quantile import normal_quantile, t_quantile
 from dazmodel._transforms import Chain
 
@@ -107,7 +108,11 @@ def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str
             z = x @ estimates + _anchoring(state["gap"], h, time["anchoring"])
             _refuse_non_finite(z, "the model-scale mean", scenario.periods)
             integrates = what == "mean" and link == "identity" and time["correction"] in _INTEGRATES
-            sigma = np.sqrt(_variance(x, uncertainty, link)) if levels or integrates else None
+            sigma = (
+                np.sqrt(_variance(x, uncertainty, link, periods=scenario.periods))
+                if levels or integrates
+                else None
+            )
             if what == "link" or link != "identity":
                 # The model's scale, or a link's mean (the target has no chain under a link).
                 scale = "identity" if what == "link" else link
@@ -197,29 +202,22 @@ def _predict_rows(
 
 
 def _levels(levels: Any, uncertainty: Any) -> tuple[float, ...]:
-    """The interval levels asked for, checked: each in (0, 1), none repeated (design §8.5)."""
+    """The interval levels asked for, checked by `checked_levels` (design §8.5).
+
+    A number, or a 0-d array, is one level; otherwise a sequence of them.
+    """
     has_intervals = isinstance(uncertainty, Mapping)
     if levels is None:
         return DEFAULT_LEVELS if has_intervals else ()
-    if isinstance(levels, numbers.Real) and not isinstance(levels, bool | np.bool_):
-        items: tuple = (levels,)
+    if isinstance(levels, np.ndarray) and levels.ndim == 0:
+        items: tuple = (levels[()],)  # a 0-d array is one level, as a scalar is one row
+    elif isinstance(levels, numbers.Real) and not isinstance(levels, bool | np.bool_):
+        items = (levels,)
     elif isinstance(levels, str | bytes) or not isinstance(levels, Iterable):
         raise InputError(f"levels is a level or a sequence of levels, not {levels!r}")
     else:
-        try:
-            items = tuple(levels)
-        except TypeError:  # a 0-d array
-            raise InputError(f"levels is a level or a sequence of levels, not {levels!r}") from None
-    out = []
-    for level in items:
-        if isinstance(level, bool | np.bool_) or not isinstance(level, numbers.Real):
-            raise InputError(f"a level is a number between 0 and 1, not {level!r}")
-        value = float(level)
-        if not 0.0 < value < 1.0:
-            raise InputError(f"a level is strictly between 0 and 1, not {value!r}")
-        if value in out:
-            raise InputError(f"the level {value!r} is asked for twice")
-        out.append(value)
+        items = tuple(levels)
+    out = checked_levels(items)
     if out and not has_intervals:
         raise InputError(
             "this model has no uncertainty (spec.uncertainty is null or absent), so it has "
@@ -267,7 +265,7 @@ def _design(
 def _past(
     anchor: Mapping[str, Any], history: Any, names: Sequence[str], frequency: str, origin: int
 ) -> dict[str, np.ndarray]:
-    """Each series' levels up to the origin: ``state.anchor``, or `history` where it is longer.
+    """Each series' levels up to the origin: ``state.anchor``, then `history` before it.
 
     History and the anchor must agree where both give a level (design §8.1, D4).
     """
@@ -275,8 +273,12 @@ def _past(
     for name, levels in _inputs.history(history, names, frequency, origin).items():
         if name in out:
             _inputs.agreeing(out[name], levels, name, origin, frequency)
-            if levels.shape[0] < out[name].shape[0]:
-                continue
+            # Where both give a level they agree, and the anchor's is kept, so that a history
+            # changes no number: it gives only the levels before the anchor's first (#49).
+            earlier = levels.shape[0] - out[name].shape[0]
+            if earlier > 0:
+                out[name] = np.concatenate([levels[:earlier], out[name]])
+            continue
         out[name] = levels
     return out
 
@@ -388,27 +390,46 @@ def _inverse_link(link: str, eta: np.ndarray) -> np.ndarray:
 
 
 def _variance(
-    x: np.ndarray, uncertainty: Mapping[str, Any], link: str, rows: Sequence[int] | None = None
+    x: np.ndarray,
+    uncertainty: Mapping[str, Any],
+    link: str,
+    rows: Sequence[int] | None = None,
+    periods: Sequence[str] | None = None,
 ) -> np.ndarray:
     """Each row's x'Σx, plus ``residual_sd``² under an identity link (design §8.5).
+
+    A row whose variance is negative while its x'Σx is within rounding of 0,
+    at most `VARIANCE` times |x|'|Σ||x| below it, has x'Σx = 0: a fitted
+    covariance is semi-definite only up to rounding (§5.3, #49). Rows that
+    are not negative keep their value, bit for bit.
 
     Raises
     ------
     InputError
-        When a row's variance is negative: the stored covariance is not
-        positive semi-definite in that direction.
+        When a row's variance is negative past rounding: the stored
+        covariance is not positive semi-definite in that direction. The
+        row is named by its period, or its position (in `rows` if given).
     """
     covariance = np.array(uncertainty["covariance"]["matrix"], dtype=np.float64)
-    var = (x * np.dot(covariance, x.T).T).sum(axis=1)  # as statsmodels' get_prediction
+    quadratic = (x * np.dot(covariance, x.T).T).sum(axis=1)  # as statsmodels' get_prediction
+    residual = 0.0
     if link == "identity" and "residual_sd" in uncertainty:
-        var = var + float(uncertainty["residual_sd"]) ** 2
+        residual = float(uncertainty["residual_sd"]) ** 2
+    var = quadratic + residual
     negative = np.flatnonzero(var < 0)
     if negative.size:
+        ax = np.abs(x[negative])
+        scale = (ax * np.dot(np.abs(covariance), ax.T).T).sum(axis=1)
+        rounding = quadratic[negative] >= -VARIANCE * scale
+        var[negative[rounding]] = residual
+        negative = negative[~rounding]
+    if negative.size:
         i = int(negative[0])
+        at = periods[i] if periods is not None else f"position {_at(i, rows)}"
         raise InputError(
-            f"the prediction variance is negative ({float(var[i])!r}) at position "
-            f"{_at(i, rows)}: "
-            "the stored covariance matrix is not positive semi-definite"
+            f"the prediction variance is negative ({float(var[i])!r}) at {at}: the stored "
+            "covariance matrix is not positive semi-definite, past rounding, in that direction",
+            period=periods[i] if periods is not None else None,
         )
     return var
 

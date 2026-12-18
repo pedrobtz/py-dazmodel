@@ -528,7 +528,8 @@ def test_a_column_terms_names_that_the_fit_lacks_is_refused_with_the_columns():
     with pytest.raises(ValidationError) as caught:
         dm.from_statsmodels(res, terms={"x9": "x9", "x8": "x8"})
 
-    assert [p for p, _ in caught.value.problems] == ["", ""]
+    # At /spec/terms, as documented: the fitted design has no such column (#49 item 6).
+    assert [p for p, _ in caught.value.problems] == ["/spec/terms", "/spec/terms"]
     message = caught.value.problems[0][1]
     assert "column 'x9'" in message and "'const', 'x1', 'log_x2'" in message
 
@@ -1241,6 +1242,143 @@ def test_a_results_object_is_recognised_by_its_classes_module_and_name():
 
 
 # --- branches the suite had not reached (#79) -------------------------------------------------
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_a_hac_fit_without_an_integer_maxlags_is_unsupported_issue_49_item_5():
+    import statsmodels.api as sm
+
+    res, _train, _new = _fit("OLS")
+    model = res.model
+    for maxlags in (None,):  # statsmodels takes None, and chooses the lags itself
+        hac = sm.OLS(model.endog, model.exog).fit(cov_type="HAC", cov_kwds={"maxlags": maxlags})
+        with pytest.raises(UnsupportedError) as caught:
+            dm.from_statsmodels(hac)
+        assert str(caught.value) == (
+            f"this HAC fit's maxlags is {maxlags!r}, and the file states the number of lags its "
+            "covariance used: fit with cov_kwds={'maxlags': <an integer>}"
+        )
+    hac = sm.OLS(model.endog, model.exog).fit(cov_type="HAC", cov_kwds={"maxlags": np.int64(2)})
+    assert dm.from_statsmodels(hac).spec["uncertainty"]["covariance"]["maxlags"] == 2
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_a_regularized_fit_is_unsupported_issue_49_item_5():
+    res, _train, _new = _fit("OLS")
+    regularized = res.model.fit_regularized(alpha=0.1, L1_wt=0.0)
+
+    with pytest.raises(UnsupportedError) as caught:
+        dm.from_statsmodels(regularized)
+
+    assert str(caught.value) == (
+        f"from_statsmodels exports a fit with a covariance matrix; this "
+        f"{type(regularized).__name__} has none (cov_type), as a regularized fit "
+        "(fit_regularized()) does not: export the fit()'s results"
+    )
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(
+    ("offset", "where"),
+    [(4 * 2012 + 8, "before the year 0000"), (-31960, "after 9999Q4"), (0, None)],
+)
+def test_a_trend_that_counts_1_outside_the_years_0_to_9999_is_refused_issue_49_item_5(
+    offset, where
+):
+    # 2012Q1 is the period 8048 (4 · 2012); a count of 8057 there counts 1 in the year -1,
+    # one of -31959 in 10000Q1, neither of which a four-digit label names (design §5.4).
+    import statsmodels.api as sm
+
+    levels = _quarterly()
+    count = (np.arange(1, len(levels) + 1) + offset).astype(float)
+    X = sm.add_constant(levels[["unemployment"]].assign(trend=count))
+    res = sm.OLS(levels["rate"], X).fit()
+
+    if where is None:  # counts 1 at 2012Q1: the start is the sample's
+        model = dm.from_statsmodels(res, terms={"trend": {"type": "trend"}}, data=levels)
+        assert model.spec["terms"][2]["start"] == "2012Q1"
+        return
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, terms={"trend": {"type": "trend"}}, data=levels)
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms/2"
+    assert message == (
+        f"column 'trend' is mapped to a trend, and its fitted value at 2012Q1 is "
+        f"{float(count[0])!r}, so it counts 1 at a period {where}, which no period label "
+        "names: give the trend's start"
+    )
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_a_frame_whose_index_repeats_a_fitted_label_is_refused_naming_it_issue_49_item_6():
+    import pandas as pd
+    import statsmodels.api as sm
+
+    d = pd.DataFrame({"y": [1.0, 2.5, 2.9, 4.2], "x": [0.0, 1.0, 2.0, 3.0]},
+                     index=["a", "b", "b", "c"])  # fmt: skip
+    res = sm.OLS(d["y"], sm.add_constant(d[["x"]])).fit()
+
+    with pytest.raises(InputError) as caught:
+        dm.from_statsmodels(res, data=d)
+
+    assert str(caught.value) == (
+        "data's index has the label 'b' more than once, and the fit's rows are found by their "
+        "labels: give data a unique index, such as the frame the model was fitted on"
+    )
+    unique = d.set_axis(["a", "b", "c", "d"])
+    fit = sm.OLS(unique["y"], sm.add_constant(unique[["x"]])).fit()
+    assert dm.from_statsmodels(fit, data=unique).fit["sample"]["n"] == 4
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas")
+def test_a_missing_level_no_fitted_row_reads_does_not_refuse_the_export_issue_49_item_6():
+    # A missing unemployment at 2017Q1 makes its diff missing there and at 2017Q2, so the fit
+    # drops both rows (as missing="drop" does): no fitted row reads that level, and the export
+    # does not read it either. A missing level a fitted row reads is still refused.
+    import statsmodels.api as sm
+
+    _, levels, design = _ts_fit()
+    y, X = design.frames(levels)
+    hole = levels.index[20]
+    kept = ~X.index.isin([hole, hole + 1])
+    dropped = sm.OLS(y[kept], sm.add_constant(X)[kept]).fit()
+    clean = dm.from_statsmodels(dropped, terms=DRIVER_TERMS, data=levels)
+    holed = levels.copy()
+    holed.loc[hole, "unemployment"] = np.nan
+
+    model = dm.from_statsmodels(dropped, terms=DRIVER_TERMS, data=holed)
+
+    assert model.id == clean.id and model.state == clean.state and model.checks == clean.checks
+    seen = holed["unemployment"].iloc[START - 1 :].drop(hole)
+    assert list(model.inputs["unemployment"]["range"]) == [float(seen.min()), float(seen.max())]
+    holed.loc[hole + 2, "unemployment"] = np.nan  # read by the fitted row at hole + 2
+    with pytest.raises(InputError) as caught:
+        dm.from_statsmodels(dropped, terms=DRIVER_TERMS, data=holed)
+    assert (caught.value.series, caught.value.period) == ("unemployment", str(hole + 2))
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+def test_a_growth_driver_at_0_at_the_origin_is_refused_without_a_check_scenario_issue_49_item_6():
+    # A growth driver whose level at the origin is 0 makes every path from the origin
+    # undefined; the refusal says so, and names no scenario the caller never passed.
+    import statsmodels.api as sm
+
+    levels = _quarterly()
+    levels.iloc[-1, levels.columns.get_loc("hpi")] = 0.0
+    frame = levels.assign(g=levels["hpi"] / levels["hpi"].shift(1) - 1).iloc[1:]
+    res = sm.OLS(frame["rate"], sm.add_constant(frame[["g"]])).fit()
+
+    with pytest.raises(InputError) as caught:
+        dm.from_statsmodels(res, terms={"g": {"series": "hpi", "chain": "growth(lag=1)"}},
+                            data=levels)  # fmt: skip
+
+    assert str(caught.value) == (
+        f"this model cannot score a path from the origin {levels.index[-1]}: with each driver "
+        f"held at its level there, growth is not defined for 0.0 in series 'hpi' at "
+        f"{levels.index[-1]}: the earlier value must not be 0"
+    )
+    assert caught.value.series == "hpi"
 
 
 @pytest.mark.oracle("statsmodels", "pandas")

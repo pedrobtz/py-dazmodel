@@ -15,20 +15,23 @@ any model by name, position or id. Documentation:
   starts from, in a format a JSON Schema publishes.
 - **Levels in, levels out.** A time-series model takes scenario paths of
   its drivers in levels and returns the target's path in its own units,
-  with intervals. The mean is computed exactly, never simulated.
+  with intervals. The mean is computed in closed form or by quadrature,
+  never simulated, except for a target modelled in growth rates.
 - **Ids that mean something.** A model's id hashes its equation alone,
   so re-anchoring it keeps the id and editing a coefficient changes it.
 - **One model per segment.** A segmented set routes each row to the
   model of its segment, by the values of its key columns, and returns
   one prediction in the rows' order.
-- **Adapters that check themselves.** `from_statsmodels` and
-  `from_sklearn` refuse to export a model unless the file reproduces the
-  library's fitted values.
+- **Adapters that check themselves.** Given the fit's `data`,
+  `from_statsmodels` and `from_sklearn` refuse to export a model unless
+  the file reproduces the library's fitted values; without it,
+  `from_sklearn` still compares the folded coefficients with `predict`.
 - **NumPy only.** pandas is optional, for frames in and out; the
   `dazmodel` command needs neither.
 
 It never fits anything, and covers models whose prediction is a linear
-predictor with an optional link and AR errors.
+predictor with an optional link. The format also states AR errors, which
+0.1 reads but does not yet score.
 
 ## Installation
 

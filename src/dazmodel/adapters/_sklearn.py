@@ -219,12 +219,16 @@ def _names(est: Any, features: Any, p: int) -> tuple[list[str], Any]:
                 ]
             )
         return keys, features
-    if isinstance(features, str) or not isinstance(features, Sequence):
+    # A list, or a 1-D array of names: a NumPy array of strings, or a frame's columns (#49).
+    names_array = (isinstance(features, np.ndarray) and features.ndim == 1) or (
+        type(features).__module__.split(".")[0] == "pandas" and type(features).__name__ == "Index"
+    )
+    if isinstance(features, str) or not (isinstance(features, Sequence) or names_array):
         raise TypeError(
             "features is a list of the fitted columns' names or a mapping of them to terms, "
             f"not a {type(features).__name__}"
         )
-    given = list(features)
+    given = [str(c) if isinstance(c, str) else c for c in features]
     if not all(isinstance(c, str) and c for c in given):
         raise TypeError("features, as a list, holds the fitted columns' names (non-empty strings)")
     if len(given) != p:
@@ -291,8 +295,9 @@ def from_sklearn(
         two is needed.
     features
         The fitted columns' names, when the estimator was fitted on an
-        array (else ``feature_names_in_``): a list of names, each then a
-        series of its own name, or a mapping of every column's name, in
+        array (else ``feature_names_in_``): a sequence of names (a list, a
+        1-D NumPy array or a pandas Index), each then a series of its own
+        name, or a mapping of every column's name, in
         order, to its term. With ``feature_names_in_``, a mapping maps
         some of them to terms, as `from_statsmodels`'s ``terms`` does: a
         series name, or a mapping with ``series``, ``chain`` and ``lag``;

@@ -51,6 +51,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   a file larger than `load` reads. A text file gets the same UTF-8
   bytes, with LF, whatever its encoding or newline translation; a text
   stream with no binary buffer that would change them is refused.
+  `load` reads a text file as its bytes, so the size limit counts
+  bytes, as it does for a path.
 - The errors are `DazmodelError` and its subclasses `ValidationError`
   (with `problems`), `UnsupportedError`, `InputError` (with `series` and
   `period`) and `AmbiguousModelError`. Each survives pickling with its
@@ -95,6 +97,20 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   `history` that disagrees with the anchor or holds a level that is not
   finite are `InputError`s that name the series and the period. Values
   outside an input's fitted range are scored, with a note.
+- A boolean column is read as a 0/1 indicator, as statsmodels and
+  scikit-learn read it. `history` adds levels before the anchor and
+  never replaces the anchor's. A scenario that runs past 9999,
+  MultiIndex columns and integers past 64 bits are refused with a
+  message that says what to do.
+- A prediction variance that is negative only by rounding (at most
+  1e-12 of |x|′|Σ||x|) is taken as the residual variance. A larger
+  negative variance is refused, naming the row, or the scenario and
+  period.
+- Levels are binary64 numbers. A 0-d array is one level. A `float32`
+  level is refused, and so is a level whose quantile rounds to 1. Each
+  refusal is an `InputError`. `Prediction(...)` checks its levels and its
+  index, and is immutable. The t quantile is correct below 1 degree of
+  freedom, and infinite where it passes the largest double.
 
 ### Model sets
 
@@ -117,8 +133,10 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   `fallback`), which the set's id hashes; `load` refuses a route to a
   model not in the file, a key without exactly the `by` columns, two
   routes with one key, a key column of strings and integers, and a model
-  no route reaches. A segmented set of time-series models raises
-  `UnsupportedError`, and it has no `default`.
+  no route reaches, or an integer key of 2^53 or more, written as a
+  float. Before routing, `predict` checks every column of a mapping
+  against the key columns' length. A segmented set of time-series models
+  raises `UnsupportedError`, and it has no `default`.
 - A `set.kind` this version does not know is refused ("needs a newer
   dazmodel").
 - `Model.coefficients` maps each term's name to its estimate.
@@ -147,14 +165,25 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   indexed by period gives a time-series model; a fit with a term on the
   target's own series is refused, as `load` refuses it. Other classes,
   families, links and pipeline steps are refused with `UnsupportedError`.
+  Without `data`, `from_sklearn` compares its folded coefficients with
+  `predict` at p + 1 points, and `from_statsmodels` checks nothing.
+- A regularized statsmodels fit, a HAC fit whose `maxlags` is not an
+  integer, and a trend outside years 0000 to 9999 are refused with a
+  `DazmodelError`, not a raw exception. A repeated index label is
+  refused with a message that names the label. A missing level that no
+  chain reads is accepted. `features` may be a NumPy array or a pandas
+  Index.
 
 ### Command line
 
 - `dazmodel show FILE` prints the models, their ids and their equations.
   `dazmodel validate FILE` checks a file. `dazmodel predict FILE CSV
-  [--model NAME]` scores a long CSV with a `scenario` column (and a
+  [--model MODEL]` scores a long CSV with a `scenario` column (and a
   `period` column for a time-series model) and writes the CSV that
   `Prediction.frame()` gives, with `\n` line endings on every platform.
+  `--model` takes a name, then a position (0 for the first model), then
+  an id prefix. A blank line after the header is skipped, as pandas
+  skips it, and an error names the line in the file.
   Every command writes UTF-8 whatever the locale's encoding, and a
   failure to write is an error, not a traceback. On a segmented file, `predict` routes the CSV's rows without
   `--model`, and `show` lists the routes.
@@ -166,7 +195,7 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
 
 ### Conformance cases, examples and documentation
 
-- 142 conformance cases, in `conformance/` in the repository and the
+- 145 conformance cases, in `conformance/` in the repository and the
   sdist: files, inputs and expected outputs that another reader of the
   format must reproduce to a relative 1e-12. They cover every operation,
   lag, link, anchoring rule, correction and refusal of the format, and

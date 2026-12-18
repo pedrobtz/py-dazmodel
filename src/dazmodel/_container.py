@@ -399,12 +399,8 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
             data = {_CHECK_SCENARIO: data}
         try:
             got = model.predict(data, levels=()).mean
-        except (InputError, TypeError) as exc:
-            at = (
-                f"{where}/input"
-                if getattr(exc, "series", None) or isinstance(exc, TypeError)
-                else where
-            )
+        except InputError as exc:  # the schema makes input a mapping: no TypeError (#49)
+            at = f"{where}/input" if exc.series else where
             out.append((at, f"model {name!r}: the check cannot be rescored: {exc}"))
             continue
         stored = check["mean"]
@@ -776,7 +772,9 @@ class Model:
         (§8.3), and the path goes back to the target's levels by the
         correction §8.4 assigns to the target chain: the linear inverse,
         smearing, the lognormal mean, Gauss-Hermite quadrature, or, for a
-        ``growth`` target, simulation with the stored ``draws`` and ``seed``.
+        ``growth`` target, simulation with the stored ``draws`` and ``seed``
+        (whose draws follow the scenario's length, so a horizon's mean moves
+        by its Monte Carlo error with the number of periods asked for).
         Values outside ``inputs.<series>.range`` are scored and listed in
         ``notes``.
 
@@ -796,21 +794,26 @@ class Model:
             Without a time layer, a pandas DataFrame or a mapping of column
             names to arrays (a scalar is one row): one row per observation,
             one column per series the terms read, in levels. Other columns
-            are not read. With a time layer, a mapping of scenario names to
-            scenarios, each a DataFrame indexed by the periods after the
-            origin (a ``PeriodIndex`` or periods as text, ``2026Q1``), or a
-            mapping of series names to arrays whose values are those
-            periods in order.
+            are not read; a boolean column is a 0/1 indicator. With a time
+            layer, a mapping of scenario names to scenarios, each a
+            DataFrame indexed by the periods after the origin (a
+            ``PeriodIndex`` or periods as text, ``2026Q1``), or a mapping
+            of series names to arrays whose values are those periods in
+            order.
         levels
-            Interval levels in (0, 1): one number or a sequence. None gives
-            0.8 and 0.95 for a model with uncertainty and no intervals for
-            one without; ``()`` gives none.
+            Interval levels in (0, 1): one binary64 number (a 0-d array
+            included) or a sequence of them. None gives 0.8 and 0.95 for a
+            model with uncertainty and no intervals for one without; ``()``
+            gives none. Since a bound that is not finite is refused, the
+            default levels can refuse a row whose mean is finite (a large
+            η under a ``log`` link); ``levels=()`` scores it.
         history
-            A time-series model's levels up to the origin, used instead of
-            ``state.anchor`` where they are longer: a DataFrame indexed by
-            consecutive periods ending at the origin, or a mapping of series
-            names to arrays, oldest first, each ending at the origin. It
-            must agree with the anchor where both give a level.
+            A time-series model's levels up to the origin, adding the
+            levels before the anchor's: a DataFrame indexed by consecutive
+            periods ending at the origin, or a mapping of series names to
+            arrays, oldest first, each ending at the origin. It must agree
+            with the anchor where both give a level, and the anchor's is
+            used there.
         what
             ``"mean"`` for the mean response, ``"link"`` for η (with a time
             layer, the model-scale path with its anchoring), with intervals
@@ -831,8 +834,11 @@ class Model:
             A missing column, a value that is not a finite number or lies
             outside a chain's domain, columns of different lengths (naming
             the series and the row's position); `levels` given to a model
-            without uncertainty, or a level outside (0, 1) or repeated; a
-            result that is not finite. With a time layer also a scenario
+            without uncertainty, or a level outside (0, 1), repeated, not a
+            binary64 number (``float32``) or so close to 1 that its quantile
+            rounds to 1; a result that is not finite; a prediction variance
+            negative past rounding (a covariance that is not positive
+            semi-definite); MultiIndex columns. With a time layer also a scenario
             without periods, a frame whose periods are not the consecutive
             periods after the origin, levels before the origin too few for
             a chain and lag, and `history` that disagrees with the anchor,
@@ -1191,8 +1197,10 @@ class ModelSet(Sequence[Model]):
             When the set has several models and none is selected.
         InputError
             For a segmented set, also a missing key column, a row whose key
-            has no route and no fallback, and levels asked of a set with a
-            model without uncertainty.
+            has no route and no fallback, columns of other lengths than the
+            key columns, and levels asked of a set with a model without
+            uncertainty. When rows of two routes are refused, the error is
+            the first route's in ``set.routes`` order.
         """
         if _segmented.is_segmented(self._set):
             return _segmented.predict(self, data, levels=levels, history=history, what=what)
@@ -1514,7 +1522,9 @@ def load(path_or_file: Any) -> ModelSet:
     ----------
     path_or_file
         A path (``str`` or ``os.PathLike``), or a file object open for
-        reading, binary or text. Bytes go in ``io.BytesIO``.
+        reading, binary or text. A text file is read as its bytes, through
+        its binary buffer, whatever its encoding, so the size limit counts
+        bytes as for a path. Bytes go in ``io.BytesIO``.
 
     Returns
     -------

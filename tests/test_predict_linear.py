@@ -254,7 +254,9 @@ def test_the_design_examples_check_is_reproduced():
     fc = model.predict(check["input"])
 
     assert fc.mean.shape == (1,)
-    assert fc.mean[0] == pytest.approx(check["mean"], abs=5e-5)  # the check is printed to 4 places
+    # The file stores the exact mean (#49 item 14): equal to the check's tolerance, 1e-10.
+    assert fc.mean[0] == pytest.approx(check["mean"], rel=1e-10, abs=1e-10)
+    assert fc.mean[0] == check["mean"]
     assert fc.mean[0] == pytest.approx(_expit(-1.12 - 0.034 * 12), rel=1e-15)
 
 
@@ -379,11 +381,59 @@ def test_a_model_without_uncertainty_refuses_levels(levels):
 @pytest.mark.parametrize(
     "levels",
     [0, 1, 1.5, -0.2, math.nan, math.inf, True, "0.9", [0.9, 0.9], [0.8, None], [[0.9]],
-     np.array(0.9), object()],
+     np.array(True), object()],
 )  # fmt: skip
 def test_levels_outside_zero_and_one_or_repeated_are_refused(levels):
     with pytest.raises(InputError, match="level"):
         _uncertain().predict({"x1": [1.0]}, levels=levels)
+
+
+@pytest.mark.core
+def test_a_zero_dimensional_array_is_one_level_as_a_scalar_is_issue_75_item_7():
+    model = _uncertain()
+    data = {"x1": [0.0, 1.0]}
+
+    for level in (np.array(0.9), np.float64(0.9), np.array([0.9])):
+        fc = model.predict(data, levels=level)
+        assert fc.levels == (0.9,)
+        np.testing.assert_array_equal(fc.lower, model.predict(data, levels=0.9).lower)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("level", [np.float32(0.95), np.array(0.95, dtype=np.float32),
+                                   np.float16(0.5), np.longdouble(0.5)])  # fmt: skip
+def test_a_level_that_is_not_binary64_is_refused_naming_its_value_issue_75_item_7(level):
+    # np.float32(0.95) is 0.949999988079071 as a double, which would name the columns
+    # (lower_0.949999988079071); it is refused rather than rounded (design §8.5).
+    scalar = level[()] if isinstance(level, np.ndarray) else level
+    with pytest.raises(InputError) as caught:
+        _uncertain().predict({"x1": [1.0]}, levels=level)
+
+    assert str(caught.value) == (
+        f"a level is a binary64 number, not a {scalar.dtype}: {scalar!r} is "
+        f"{float(scalar)!r} as one, so pass the level as a float"
+    )
+    for levels in ([level], (0.8, scalar)):
+        with pytest.raises(InputError, match="binary64"):
+            _uncertain().predict({"x1": [1.0]}, levels=levels)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("level", [0.9999999999999999, 1 - 2**-53])
+def test_a_level_whose_quantile_rounds_to_1_is_an_input_error_issue_49_item_7(level):
+    # 1 - (1 - level) / 2, the two-sided quantile's probability, is 1.0 in binary64 for
+    # 1 - 2^-53 (and its spellings); the level below it, 1 - 2^-52, still scores.
+    assert 1.0 - (1.0 - level) / 2.0 == 1.0
+    for model in (_uncertain(), _uncertain("t")):
+        with pytest.raises(InputError) as caught:
+            model.predict({"x1": [1.0]}, levels=(0.8, level))
+        assert str(caught.value) == (
+            f"the level {level!r} is too close to 1: its interval's quantile, at "
+            "1 - (1 - level) / 2, rounds to 1 in binary64"
+        )
+    below = 1 - 2**-52
+    assert 1.0 - (1.0 - below) / 2.0 < 1.0
+    assert np.isfinite(_uncertain().predict({"x1": [1.0]}, levels=below).upper).all()
 
 
 @pytest.mark.core
@@ -394,6 +444,76 @@ def test_a_covariance_that_is_not_positive_semidefinite_is_refused_at_the_row():
     with pytest.raises(InputError, match="negative") as caught:
         model.predict({"x1": [0.0, 0.5]}, levels=0.9)
     assert "position 1" in str(caught.value)
+
+
+def _two_series(matrix, residual_sd=None) -> Model:
+    unc = {"covariance": {"type": "nonrobust", "matrix": matrix}, "dist": "normal"}
+    if residual_sd is not None:
+        unc["residual_sd"] = residual_sd
+    terms = [{"name": n, "type": "series", "series": n} for n in ("a", "b")]
+    return Model("v", _spec(terms, [1.0, 1.0], uncertainty=unc))
+
+
+@pytest.mark.core
+def test_the_variance_rounding_tolerance_is_the_designs_1e_12_issue_49_item_1():
+    from dazmodel._limits import VARIANCE
+
+    assert VARIANCE == 1e-12
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("k", "scores"), [(0.99, True), (1.0, True), (1.01, False)])
+def test_a_variance_negative_within_rounding_is_zero_issue_49_item_1(k, scores):
+    # Σ = [[1, -c], [-c, 1]] at x = (1, 1): x'Σx = 2 (1 - c) exactly, |x|'|Σ||x| = 2 (1 + c).
+    # c - 1 = δ puts x'Σx at -k · 1e-12 · |x|'|Σ||x| (design §8.5): within rounding up to k = 1.
+    delta = 2 * k * 1e-12 / (1 - k * 1e-12)
+    c = 1 + delta
+    quadratic, scale = 2 * (1 - c), 2 * (1 + c)
+    assert (quadratic >= -1e-12 * scale) is scores  # the straddle, written out
+    model = _two_series([[1.0, -c], [-c, 1.0]])
+    data = {"a": [0.0, 1.0], "b": [1.0, 1.0]}
+
+    if scores:
+        fc = model.predict(data, levels=0.9)
+        assert fc.lower[0][1] == fc.upper[0][1] == fc.mean[1] == 2.0  # se 0 at the second row
+    else:
+        with pytest.raises(InputError) as caught:
+            model.predict(data, levels=0.9)
+        assert str(caught.value) == (
+            f"the prediction variance is negative ({quadratic!r}) at position 1: the stored "
+            "covariance matrix is not positive semi-definite, past rounding, in that direction"
+        )
+
+
+@pytest.mark.core
+def test_the_reviews_rows_along_a_null_direction_score_issue_49_item_1():
+    # The stored doubles are positive definite (determinant +5.2e-20); x'Σx along (3, -1) is
+    # 0 to rounding, and below 0 at 232 of these 2,000 rows on main.
+    model = _two_series([[0.01, 0.03], [0.03, 0.09]])
+    t = np.linspace(-50.0, 50.0, 2000)
+    data = {"a": 3 * t, "b": -t}
+
+    fc = model.predict(data, levels=0.95)
+    quadratic = 0.01 * 9 * t**2 - 2 * 0.03 * 3 * t**2 + 0.09 * t**2  # 0 exactly
+
+    np.testing.assert_allclose(fc.upper[0] - fc.mean, 0.0, atol=1e-5)  # sqrt of rounding
+    assert np.all(quadratic == 0.0)
+    np.testing.assert_array_equal(fc.mean, model.predict(data, levels=()).mean)
+
+
+@pytest.mark.core
+def test_a_variance_negative_within_rounding_with_a_residual_is_the_residuals_issue_49_item_1():
+    # Only a row whose total is negative changes: x'Σx is 0 there, the variance s².
+    c = 1 + 2e-12
+    model = _two_series([[1.0, -c], [-c, 1.0]], residual_sd=1e-7)
+    data = {"a": [1.0, 1.0], "b": [1.0, 0.0]}
+    fc = model.predict(data, levels=0.5)
+    from dazmodel._quantile import normal_quantile
+
+    half = fc.upper[0] - fc.mean
+    assert 2 * (1 - c) + 1e-14 < 0  # the first row's total, negative
+    assert half[0] == pytest.approx(normal_quantile(0.75) * 1e-7, rel=1e-15)
+    assert half[1] == pytest.approx(normal_quantile(0.75) * math.sqrt(1 + 1e-14), rel=1e-15)
 
 
 # --- refusals (core) ----------------------------------------------------------------------
@@ -675,6 +795,78 @@ def test_a_frame_with_a_missing_value_or_text_is_refused():
 
 
 @pytest.mark.core
+def test_a_boolean_column_is_a_0_1_indicator_and_a_json_true_is_refused_issue_74():
+    # Decided (design §8.1): a boolean column of the caller's data is the indicator 1/0, as
+    # pandas' get_dummies returns it; a JSON `true` in a file (a check's input) stays refused.
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+
+    for column in ([True, False], np.array([True, False]), np.array([1, 0], dtype=bool)):
+        assert model.predict({"x1": column}).mean.tolist() == [3.0, 1.0]
+    assert model.predict({"x1": True}).mean.tolist() == [3.0]
+    doc = {"schema": "dazmodel/1",
+           "models": [dict(model.to_dict(), checks=[{"input": {"x1": [True]}, "mean": [3.0]}])]}  # fmt: skip
+    with pytest.raises(dm.ValidationError) as caught:
+        dm.ModelSet.from_dict(doc)
+    assert [p for p, _ in caught.value.problems] == ["/models/0/checks/0/input/x1/0"]
+
+
+@pytest.mark.oracle("pandas")
+def test_get_dummies_columns_score_as_their_0_1_values_issue_74():
+    import pandas as pd
+
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+    dummies = pd.get_dummies(pd.Series(["a", "x1", "x1"]))
+    assert dummies["x1"].dtype == bool
+
+    assert model.predict(dummies).mean.tolist() == [1.0, 3.0, 3.0]
+    nullable = pd.DataFrame({"x1": pd.array([True, None], dtype="boolean")})
+    with pytest.raises(InputError, match="position 1"):
+        model.predict(nullable)
+
+
+MULTIINDEX = (
+    "the frame's columns have 2 levels (a MultiIndex), and a series is named by one string: "
+    "flatten them, such as frame.columns = ['_'.join(c) for c in frame.columns]"
+)
+
+
+@pytest.mark.oracle("pandas")
+def test_a_frame_with_multiindex_columns_is_refused_as_such_issue_75_item_3():
+    import pandas as pd
+
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+    df = pd.DataFrame([[1.0, 2.0]], columns=pd.MultiIndex.from_tuples([("x1", "a"), ("x1", "b")]))
+
+    with pytest.raises(InputError) as caught:
+        model.predict(df)
+    assert str(caught.value) == MULTIINDEX
+    one = pd.DataFrame([[1.0]], columns=pd.MultiIndex.from_tuples([("x1", "a")]))
+    with pytest.raises(InputError, match="MultiIndex"):
+        model.predict(one)
+    one.columns = ["_".join(c) for c in one.columns]
+    with pytest.raises(InputError, match="no column 'x1'"):
+        model.predict(one)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("big", [2**64, -(2**63) - 1, 10**30])
+def test_an_integer_past_64_bits_is_named_not_called_an_object_issue_75_item_9(big):
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+
+    with pytest.raises(InputError) as caught:
+        model.predict({"x1": [1, big]})
+
+    assert str(caught.value) == (
+        f"column 'x1' holds the integer {big}, past 64 bits, which NumPy holds only as an "
+        "object: give the column as floats"
+    )
+    assert caught.value.series == "x1"
+    assert model.predict({"x1": [1, 2**64 - 1]}).mean[1] == 1.0 + 2.0 * float(2**64 - 1)
+    with pytest.raises(InputError, match=r"does not hold numbers \(found dtype object\)"):
+        model.predict({"x1": [1, None]})
+
+
+@pytest.mark.core
 def test_a_prediction_built_by_hand_is_checked():
     fc = Prediction(
         [1.0, 2.0], levels=[0.9], lower=[[0.5, 1.5]], upper=[[1.5, 2.5]], origin="2025Q4"
@@ -689,6 +881,66 @@ def test_a_prediction_built_by_hand_is_checked():
         Prediction([1.0], lower=[[0.0]], upper=[[2.0]])
     with pytest.raises(ValueError, match="shape"):
         Prediction([1.0], levels=[0.9], lower=[[0.0, 1.0]], upper=[[2.0, 3.0]])
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("levels", "message"),
+    [
+        ([0.9, 0.9], "the level 0.9 is asked for twice"),
+        ([1.5, 0.9], "a level is strictly between 0 and 1, not 1.5"),
+        ([0.0, 0.9], "a level is strictly between 0 and 1, not 0.0"),
+        ([math.nan, 0.9], "a level is strictly between 0 and 1, not nan"),
+        ([True, 0.9], "a level is a number between 0 and 1, not True"),
+        (["0.9", 0.8], "a level is a number between 0 and 1, not '0.9'"),
+        ([np.float32(0.9), 0.8], "a level is a binary64 number, not a float32"),
+        ([0.9999999999999999, 0.8], "the level 0.9999999999999999 is too close to 1"),
+        (0.9, "levels is a sequence of levels, not 0.9"),
+        ("0.9", "levels is a sequence of levels, not '0.9'"),
+    ],
+)
+def test_a_prediction_built_by_hand_checks_its_levels_as_predict_does_issue_73(levels, message):
+    # The constructor shares `Model.predict`'s checks (design §8.5), so that a pair of
+    # bounds is never dropped from `frame()` by a repeated level.
+    bounds = {"lower": [[0.0], [0.0]], "upper": [[2.0], [2.0]]}
+
+    with pytest.raises(InputError) as caught:
+        Prediction([1.0], levels=levels, **bounds)
+
+    assert str(caught.value).startswith(message)
+
+
+@pytest.mark.core
+def test_a_prediction_built_by_hand_needs_one_index_label_per_row_issue_73():
+    assert Prediction([1.0, 2.0], index=["a", "b"]).to_dict()["mean"] == [1.0, 2.0]
+    for index, have in ((["a"], 1), (["a", "b", "c"], 3), ([], 0)):
+        with pytest.raises(InputError) as caught:
+            Prediction([1.0, 2.0], index=index)
+        assert str(caught.value) == f"index needs one label per row (2), and it has {have}"
+    with pytest.raises(InputError, match="index is a sequence of row labels, not a int"):
+        Prediction([1.0, 2.0], index=3)
+
+
+@pytest.mark.oracle("pandas")
+def test_a_prediction_built_by_hand_with_a_pandas_index_frames_it_issue_73():
+    import pandas as pd
+
+    index = pd.Index(["a", "b"], name="customer")
+    out = Prediction([1.0, 2.0], index=index).frame()
+
+    assert out.index.equals(index)
+    with pytest.raises(InputError, match="one label per row"):
+        Prediction([1.0, 2.0, 3.0], index=index)
+
+
+@pytest.mark.core
+def test_a_prediction_attribute_cannot_be_deleted_issue_75_item_6():
+    fc = Prediction([1.0, 2.0])
+
+    for name in ("_mean", "mean", "_levels", "anything"):
+        with pytest.raises(AttributeError, match=f"a Prediction is immutable; {name!r} cannot be"):
+            delattr(fc, name)
+    assert fc.mean.tolist() == [1.0, 2.0]
 
 
 @pytest.mark.core

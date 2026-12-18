@@ -23,6 +23,7 @@ from dazmodel._errors import InputError
 __all__ = [
     "Scenario",
     "columns",
+    "flat_columns",
     "frame_periods",
     "history",
     "is_frame",
@@ -67,6 +68,15 @@ def values(column: Any, name: str) -> np.ndarray:
         except (ValueError, TypeError):  # ragged nesting
             raise InputError(f"column {name!r} is not a column of numbers", series=name) from None
     if a.dtype.kind not in "biuf":
+        if a.dtype == object:
+            for v in a.ravel().tolist():
+                if isinstance(v, int) and not isinstance(v, bool) and not -(2**63) <= v < 2**64:
+                    # NumPy holds no such integer, and makes the column objects (#75).
+                    raise InputError(
+                        f"column {name!r} holds the integer {v}, past 64 bits, which NumPy "
+                        "holds only as an object: give the column as floats",
+                        series=name,
+                    )
         raise InputError(
             f"column {name!r} does not hold numbers (found dtype {a.dtype})", series=name
         )
@@ -75,6 +85,17 @@ def values(column: Any, name: str) -> np.ndarray:
     elif a.ndim > 1:
         raise InputError(f"column {name!r} is not one column: its shape is {a.shape}", series=name)
     return a.astype(np.float64)
+
+
+def flat_columns(frame: Any) -> None:
+    """Refuse a frame whose columns are a MultiIndex: a series is named by one string (#75)."""
+    levels = getattr(frame.columns, "nlevels", 1)
+    if levels > 1:
+        raise InputError(
+            f"the frame's columns have {levels} levels (a MultiIndex), and a series is named by "
+            "one string: flatten them, such as frame.columns = ['_'.join(c) for c in "
+            "frame.columns]"
+        )
 
 
 def _rows(value: Any) -> int:
@@ -99,6 +120,8 @@ def columns(data: Any, names: Iterable[str]) -> tuple[dict[str, np.ndarray], int
             "data is a pandas DataFrame or a mapping of column names to arrays, "
             f"not a {type(data).__name__}"
         )
+    if frame:
+        flat_columns(data)
     out: dict[str, np.ndarray] = {}
     for name in dict.fromkeys(names):
         if name not in (data.columns if frame else data):
@@ -116,6 +139,8 @@ def columns(data: Any, names: Iterable[str]) -> tuple[dict[str, np.ndarray], int
     if len(counts) > 1:
         listed = ", ".join(f"{name!r} has {k}" for name, k in lengths.items())
         raise InputError(f"the columns have different numbers of rows: {listed}")
+    # A mapping with no column is one row, as a mapping of scalars is (design §8.1, #49): an
+    # intercept-only model's check is written {"input": {}} with one mean.
     return out, counts.pop() if counts else 1, None
 
 
@@ -214,12 +239,20 @@ def scenarios(data: Any, names: Iterable[str], frequency: str, origin: int) -> l
             raise InputError(
                 f"scenario {name!r}: {err}", series=err.series, period=err.period
             ) from None
+        if n == 0:
+            raise InputError(f"scenario {name!r} has no period after the origin")
         if index is not None:
             labels = frame_periods(index, frequency, origin + 1, f"scenario {name!r}")
         else:
+            last = _periods.ordinal(_periods.LAST[frequency], frequency)
+            if origin + n > last:
+                raise InputError(
+                    f"scenario {name!r} has {n} periods after the origin "
+                    f"{_periods.label(origin, frequency)}, so it runs past "
+                    f"{_periods.LAST[frequency]}, the last period a label names (design §5.4)",
+                    period=_periods.LAST[frequency],
+                )
             labels = _periods.labels(origin + 1, n, frequency)
-        if n == 0:
-            raise InputError(f"scenario {name!r} has no period after the origin")
         out.append(Scenario(name, found, labels))
     return out
 

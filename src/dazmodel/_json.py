@@ -7,6 +7,7 @@ rules to a Python object (NumPy scalars and tuples accepted), so a model
 built in Python meets the rules of a model read from a file.
 """
 
+import io
 import json
 import math
 import os
@@ -169,13 +170,22 @@ def plain(obj: Any, pointer: str = "", *, parsed: bool = False, depth: int = 1) 
 
 
 def read(source: Any) -> bytes:
-    """The bytes of a file given by path or file object, at most `MAX_BYTES` + 1 of them."""
+    """The bytes of a file given by path or file object, at most `MAX_BYTES` + 1 of them.
+
+    A text file over a binary buffer is read from the buffer, as `save` writes to it (#62,
+    #71); a text stream with none (a `StringIO`) gives its characters as UTF-8.
+    """
     if isinstance(source, bytes | bytearray):
         raise TypeError("load takes a path or a file; wrap bytes in io.BytesIO")
     if isinstance(source, str | os.PathLike):
         with open(source, "rb") as f:
             return f.read(MAX_BYTES + 1)
     if hasattr(source, "read"):
+        buffer = getattr(source, "buffer", None)
+        if isinstance(source, io.TextIOBase) and buffer is not None and hasattr(buffer, "read"):
+            # A text file over bytes (`open(path)`): its bytes, as a path gives them, so neither
+            # newline translation nor its encoding changes what is measured or parsed (#71).
+            return bytes(buffer.read(MAX_BYTES + 1))
         data = source.read(MAX_BYTES + 1)
         if isinstance(data, str):
             # A text file: its characters as UTF-8. An unpaired surrogate is kept as bytes

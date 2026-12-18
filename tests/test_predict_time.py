@@ -514,6 +514,38 @@ def test_the_agreement_tolerance_is_the_designs_relative_1e_12_issue_47():
 
 
 @pytest.mark.core
+def test_history_that_agrees_keeps_the_anchors_levels_where_both_give_one_issue_49_item_7():
+    # Under a difference of a large level, a history within the agreement tolerance used to
+    # replace the anchor's levels and move the forecast (1000.0 became 977.5); the anchor's
+    # level is kept where both give one, so a history changes no number (design §8.1).
+    level = 2.5e13
+    terms = [{"name": "const", "type": "const", "estimate": 0.0}]
+    spec = {"kind": "linear", "target": {"series": "y", "chain": [{"op": "diff", "lag": 1}]},
+            "terms": terms,
+            "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "none"}}  # fmt: skip
+    state = {"origin": ORIGIN, "gap": 0.0, "anchor": {"y": [level]}}
+    model = Model("big", spec, state)
+    expected = model.predict({"s": {"x": [0.0, 0.0]}}).to_dict()
+    near = level * (1 + 0.9e-12)
+
+    for history in ({"y": [near]}, {"y": [1.0, near]}, {"y": [1.0, 2.0, near]}):
+        assert model.predict({"s": {"x": [0.0, 0.0]}}, history=history).to_dict() == expected
+    assert expected["mean"] == [level, level]
+
+
+@pytest.mark.core
+def test_history_longer_than_the_anchor_gives_only_the_earlier_levels_issue_49_item_7():
+    # The anchor holds hpi's last six levels; a history of eight that agrees within the
+    # tolerance gives the two before them, and the anchor's six are kept bit for bit.
+    model = _model("diff(lag=1)")
+    nudged = [h * (1 + 0.5e-12) for h in HPI]
+    with_history = model.predict(SCENARIOS, history={"hpi": nudged})
+    exact = model.predict(SCENARIOS, history={"hpi": [*nudged[:2], *HPI[2:]]})
+
+    assert with_history.to_dict() == exact.to_dict() == model.predict(SCENARIOS).to_dict()
+
+
+@pytest.mark.core
 def test_history_is_for_time_series_models_only():
     spec = {
         "kind": "linear",
@@ -560,6 +592,122 @@ def test_history_as_a_frame_one_period_past_the_origin_is_refused_naming_it_issu
 
 
 # --- scenarios: what is refused ---------------------------------------------------------------
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("frequency", "origin", "last"), [("Q", "9999Q2", "9999Q4"), ("M", "9999-10", "9999-12"),
+                                      ("Y", "9997", "9999")],
+)  # fmt: skip
+def test_a_scenario_that_runs_past_the_year_9999_is_refused_issue_49_item_7(
+    frequency, origin, last
+):
+    # A period label has a four-digit year (design §5.4): the path up to 9999's last period
+    # scores, one period more is refused, and no label such as 10000Q1 is made.
+    spec = {"kind": "linear", "target": {"series": "y"},
+            "terms": [{"name": "const", "type": "const", "estimate": 1.0}],
+            "time": {"frequency": frequency, "anchoring": {"rule": "none"},
+                     "correction": "none"}}  # fmt: skip
+    model = Model("far", spec, {"origin": origin, "gap": 0.0, "anchor": {}})
+
+    for n in (1, 2):
+        fc = model.predict({"s": {"x": [0.0] * n}})
+        assert fc.period[-1] == _periods.label(_periods.ordinal(origin, frequency) + n, frequency)
+    assert model.predict({"s": {"x": [0.0] * 2}}).period[-1] == last
+    with pytest.raises(InputError) as caught:
+        model.predict({"s": {"x": [0.0] * 3}})
+    assert str(caught.value) == (
+        f"scenario 's' has 3 periods after the origin {origin}, so it runs past {last}, the "
+        "last period a label names (design §5.4)"
+    )
+    assert caught.value.period == last
+
+
+@pytest.mark.core
+def test_a_negative_variance_names_its_period_issue_49_item_1():
+    # In a time-series scenario the row is a period: the message names it and sets period.
+    spec = _spec()
+    matrix = [row[:] for row in MATRIX]
+    matrix[0][0] = -1.0  # indefinite along the constant
+    spec["uncertainty"]["covariance"]["matrix"] = matrix
+    state = _model().state
+    model = Model("m", spec, state)
+
+    with pytest.raises(InputError) as caught:
+        model.predict(SCENARIOS, levels=0.9)
+
+    assert caught.value.period == "2026Q1"
+    assert str(caught.value).startswith("scenario 'base': the prediction variance is negative")
+    assert "at 2026Q1: the stored covariance matrix is not positive semi-definite" in str(
+        caught.value
+    )
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("level", [0.9999999999999999, np.float32(0.9), [0.8, 0.8]])
+def test_a_time_series_model_refuses_the_levels_a_row_model_refuses_issue_49_item_7(level):
+    with pytest.raises(InputError, match="level"):
+        _model().predict(SCENARIOS, levels=level)
+    assert _model().predict(SCENARIOS, levels=np.array(0.9)).levels == (0.9,)
+
+
+@pytest.mark.core
+def test_a_boolean_driver_is_a_0_1_indicator_issue_74():
+    spec = {"kind": "linear", "target": {"series": "y"},
+            "terms": [{"name": "const", "type": "const", "estimate": 1.0},
+                      {"name": "d", "type": "series", "series": "d", "estimate": 2.0}],
+            "time": {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "none"}}  # fmt: skip
+    model = Model("b", spec, {"origin": ORIGIN, "gap": 0.0, "anchor": {}})
+
+    assert model.predict({"s": {"d": [True, False, True]}}).mean.tolist() == [3.0, 1.0, 3.0]
+    assert model.predict({"s": {"d": np.array([1.0, 0.0, 1.0])}}).mean.tolist() == [3.0, 1.0, 3.0]
+
+
+TIME_CORRECTIONS = [
+    ("", None, None),
+    ("diff(lag=1)", None, None),
+    ("log, diff(lag=1)", "closed_form", None),
+    ("log", "smearing", {"factor": float(np.mean(np.exp(RESIDUALS)))}),
+    ("boxcox(lmbda=0.5), diff(lag=1)", "quadrature", None),
+    ("boxcox(lmbda=0.5)", "smearing", {"residuals": RESIDUALS}),
+    ("growth(lag=1)", "simulation", None),
+]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("chain", "correction", "smearing"), TIME_CORRECTIONS)
+def test_a_time_series_mean_does_not_depend_on_levels_issue_49_item_13(chain, correction, smearing):
+    # Design §8.4: point forecasts never depend on the seed or on levels, whatever the
+    # correction; the bounds of each level asked for are the same with or without the others.
+    extra = {"draws": 400, "seed": 7} if correction == "simulation" else {}
+    anchor = {"rate": [0.029, 0.031], "unemployment": UNEMPLOYMENT[-1:], "hpi": HPI[-6:]}
+    model = _model(chain, anchor=anchor, correction=correction, smearing=smearing,
+                   dist="normal", **extra)  # fmt: skip
+
+    fcs = [model.predict(SCENARIOS, levels=lv) for lv in (None, (), (0.5,), 0.95, (0.95, 0.5))]
+
+    for fc in fcs[1:]:
+        np.testing.assert_array_equal(fc.mean, fcs[0].mean)
+    np.testing.assert_array_equal(fcs[2].lower[0], fcs[4].lower[1])
+    np.testing.assert_array_equal(fcs[3].upper[0], fcs[4].upper[0])
+
+
+@pytest.mark.core
+def test_an_empty_scenario_or_mapping_is_one_period_or_row_issue_49_item_7():
+    # Decided (design §8.1): a mapping with no column is one row, as a mapping of scalars is,
+    # so an intercept-only model's check is written {"input": {}} with one mean.
+    spec = {"kind": "linear", "target": {"series": "y"},
+            "terms": [{"name": "const", "type": "const", "estimate": 1.5}]}  # fmt: skip
+    rows = Model("c", spec)
+    timed = Model("c", {**spec, "time": {"frequency": "Q", "anchoring": {"rule": "none"},
+                                         "correction": "none"}},
+                  {"origin": ORIGIN, "gap": 0.0, "anchor": {}})  # fmt: skip
+
+    assert rows.predict({}).mean.tolist() == [1.5]
+    assert rows.predict({"id": 7}).mean.tolist() == [1.5]
+    assert timed.predict({"s": {}}).period == ("2026Q1",)
+    with pytest.raises(InputError, match="has no period after the origin"):
+        timed.predict({"s": {"x": []}})
 
 
 @pytest.mark.core
@@ -678,6 +826,23 @@ def test_a_target_anchor_too_short_for_its_chain_is_refused():
 def test_data_that_is_not_scenarios_is_refused(data, error, match):
     with pytest.raises(error, match=match):
         _model().predict(data)
+
+
+@pytest.mark.oracle("pandas")
+def test_a_scenario_or_history_frame_with_multiindex_columns_is_refused_issue_75_item_3():
+    import pandas as pd
+
+    index = pd.period_range("2026Q1", periods=5, freq="Q")
+    columns = pd.MultiIndex.from_tuples([("unemployment", "u"), ("hpi", "h")])
+    frame = pd.DataFrame(np.column_stack([SCENARIOS["base"]["unemployment"],
+                                          SCENARIOS["base"]["hpi"]]),
+                         index=index, columns=columns)  # fmt: skip
+
+    with pytest.raises(InputError, match=r"^scenario 'base': the frame's columns have 2 levels"):
+        _model().predict({"base": frame})
+    past = frame.set_axis(pd.period_range("2024Q4", periods=5, freq="Q"))
+    with pytest.raises(InputError, match=r"^the frame's columns have 2 levels"):
+        _model().predict(SCENARIOS, history=past)
 
 
 @pytest.mark.oracle("pandas")

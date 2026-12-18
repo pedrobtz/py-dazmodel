@@ -163,3 +163,65 @@ def test_a_probability_outside_zero_and_one_is_refused(p):
 def test_degrees_of_freedom_must_be_positive(df):
     with pytest.raises(ValueError, match="degrees of freedom"):
         t_quantile(0.975, df)
+
+
+# --- below one degree of freedom and past the level 0.999 (#49) -------------------------------
+
+# The quantile at the double p, computed with mpmath at 60 digits (findroot on the log of
+# I_x(df/2, 1/2) / 2 against 1 - p): below about 0.05 degrees of freedom t² / df overflows a
+# double, and scipy's ppf is wrong there too (6.7e152 at p 0.995, df 0.01, whose tail is
+# 0.0144, not 0.005). Each quantile's relative error is the tail's over df.
+MPMATH = [
+    (0.995, 0.01, 5.020454317028821e198),
+    (0.75, 0.001, 1.6949002133401277e299),
+    (0.9, 0.003, 2.6795797959070878e231),
+    (0.999999, 0.05, 1.087604466974684e113),
+    (0.6, 0.02, 4994.662945125437),
+    (0.975, 0.3, 6582.035699400758),
+    (0.99, 0.7, 135.57150574187764),
+    (0.99999, 0.9, 98978.31908532525),
+    (0.9999999, 1.0, 3183098.863513245),
+    (0.99999999, 4.0, 131.59473677528376),
+    (0.999999999, 30.0, 8.445862807441596),
+    (0.9999999999, 1000.0, 6.427876270033028),
+]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("p", "df", "expected"), MPMATH)
+def test_the_t_quantile_below_one_degree_of_freedom_equals_mpmaths_issue_49_item_4(p, df, expected):
+    assert t_quantile(p, df) == pytest.approx(expected, rel=max(1e-13, 4e-15 / df), abs=0)
+    assert t_quantile(1 - p, df) == -t_quantile(p, df)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("p", "df"), [(0.995, 0.002), (0.6, 0.0001), (0.9999, 1e-6)])
+def test_a_t_quantile_past_the_largest_double_is_infinite_issue_49_item_4(p, df):
+    # The tail is C · t^-df for large t, so at these df the quantile is past 1.8e308.
+    assert t_quantile(p, df) == math.inf
+    assert t_quantile(1 - p, df) == -math.inf
+
+
+@pytest.mark.core
+def test_a_model_whose_quantile_is_infinite_refuses_its_bounds_issue_49_item_4():
+    import dazmodel as dm
+
+    unc = {"covariance": {"type": "nonrobust", "matrix": [[1.0]]}, "dist": "t", "df": 0.001}
+    terms = [{"name": "const", "type": "const", "estimate": 1.0}]
+    model = dm.Model("tiny", {"kind": "linear", "target": {"series": "y"}, "terms": terms,
+                              "uncertainty": unc})  # fmt: skip
+
+    finite = model.predict({}, levels=0.5)
+    assert finite.upper[0][0] == pytest.approx(1 + 1.6949002133401277e299, rel=1e-11)
+    with pytest.raises(dm.InputError) as caught:
+        model.predict({}, levels=0.99)
+    assert str(caught.value) == "the lower bound at level 0.99 is not finite (-inf) at position 0"
+
+
+@pytest.mark.oracle("scipy")
+@pytest.mark.parametrize("df", [0.1, 0.25, 0.5, 0.75, 1, 3, 30, 1e3, 1e6])
+@pytest.mark.parametrize("p", [0.9999, 0.99999, 0.999999, 0.9999999])
+def test_the_t_quantile_past_the_level_0_999_equals_scipys_issue_49_item_11(df, p):
+    from scipy import stats
+
+    assert t_quantile(p, df) == pytest.approx(stats.t.ppf(p, df), rel=max(1e-12, 1e-14 / df))

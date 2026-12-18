@@ -34,6 +34,9 @@ __all__ = ["main"]
 # A number in the CSV: a decimal literal (no `nan`, `inf` or `1_0`, which `float()` takes).
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 
+# A position given to --model: a whole number, 0-based, as `ms[0]` takes it.
+_POSITION = re.compile(r"[0-9]+", re.ASCII)
+
 # The column that names a row's scenario, and the optional one that names its period.
 SCENARIO = "scenario"
 PERIOD = "period"
@@ -70,9 +73,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     predict.add_argument(
         "--model",
-        metavar="NAME",
-        help="the model to score (a name or an id prefix); by default the file's only or "
-        "selected model, and for a segmented file each row's model by its key",
+        metavar="MODEL",
+        help="the model to score: a name, else a position (0 for the first model), else an "
+        "id prefix (sha256:...); by default the file's only or selected model, and for a "
+        "segmented file each row's model by its key",
     )
     return parser
 
@@ -148,29 +152,39 @@ def _validate(path: str) -> str:
 # --- predict ----------------------------------------------------------------------------------
 
 
-def _read_csv(path: str) -> tuple[list[str], list[list[str]]]:
-    """The header and the rows of `path`, each row as long as the header."""
+def _read_csv(path: str) -> tuple[list[str], list[list[str]], list[int]]:
+    """The header, the rows of `path`, each as long as the header, and each row's line.
+
+    A blank line after the header is skipped, as `pandas.read_csv` skips it (#75): a row's
+    position is then its place among the rows, as in the frame pandas reads, and its line
+    number, which messages name, is where it starts in the file.
+    """
     try:
         with open(path, encoding="utf-8-sig", newline="") as f:
-            lines = list(csv.reader(f))
+            reader = csv.reader(f)
+            lines, numbers = [], []
+            for row in reader:
+                if row or not lines:  # the first line is the header, even when blank
+                    lines.append(row)
+                    numbers.append(reader.line_num)
     except UnicodeDecodeError as exc:
         raise _Refusal(f"{path} is not UTF-8 text: {exc.reason} at byte {exc.start}") from None
     except csv.Error as exc:
         raise _Refusal(f"{path} is not a CSV file: {exc}") from None
     if not lines or not lines[0]:
         raise _Refusal(f"{path} has no header row naming its columns")
-    header, rows = lines[0], lines[1:]
+    header, rows, numbers = lines[0], lines[1:], numbers[1:]
     seen: set[str] = set()
     for name in header:
         if name in seen:
             raise _Refusal(f"{path} has two columns named {name!r}")
         seen.add(name)
-    for k, row in enumerate(rows, start=2):
+    for k, row in zip(numbers, rows, strict=True):
         if len(row) != len(header):
             raise _Refusal(
                 f"{path}: line {k} has {len(row)} fields, but the header names {len(header)}"
             )
-    return header, rows
+    return header, rows, numbers
 
 
 def _columns(path: str, header: list[str], rows: list[list[str]], lines: list[int], model: Model):
@@ -198,15 +212,17 @@ def _columns(path: str, header: list[str], rows: list[list[str]], lines: list[in
     return out
 
 
-def _routed_columns(path: str, header: list[str], rows: list[list[str]], ms: ModelSet) -> dict:
+def _routed_columns(
+    path: str, header: list[str], rows: list[list[str]], lines: list[int], ms: ModelSet
+) -> dict:
     """Every column of `rows` for a segmented set: its keys as the routes write them.
 
     A column some model reads is numbers, an empty cell NaN, which the model
-    that scores its row refuses at its position (line k + 2): a cell that is
-    neither is refused naming its line. Another key column is read as its
-    routes' values are written, numbers where they are integers and text
-    where they are strings, an empty cell missing (None); other columns are
-    text (design §9).
+    that scores its row refuses at its position (line k + 2 without blank
+    lines): a cell that is neither is refused naming its line. Another key
+    column is read as its routes' values are written, numbers where they are
+    integers and text where they are strings, an empty cell missing (None),
+    and only an empty one (#75); other columns are text (design §9).
     """
     by = ms.set["by"]
     numbers = {c for c in by if any(isinstance(r["key"][c], int) for r in ms.set["routes"])}
@@ -216,7 +232,7 @@ def _routed_columns(path: str, header: list[str], rows: list[list[str]], ms: Mod
         cells = [row[j] for row in rows]
         if name in read:
             values = []
-            for line, cell in enumerate(cells, start=2):
+            for line, cell in zip(lines, cells, strict=True):
                 text = cell.strip()
                 if not text:
                     values.append(float("nan"))
@@ -231,8 +247,7 @@ def _routed_columns(path: str, header: list[str], rows: list[list[str]], ms: Mod
             out[name] = values
         elif name in numbers:
             out[name] = [
-                None if not c.strip() else float(c) if _NUMBER.fullmatch(c.strip()) else c
-                for c in cells
+                None if not c else float(c) if _NUMBER.fullmatch(c.strip()) else c for c in cells
             ]
         elif name in by:
             out[name] = [c if c else None for c in cells]
@@ -241,7 +256,9 @@ def _routed_columns(path: str, header: list[str], rows: list[list[str]], ms: Mod
     return out
 
 
-def _scenarios(path: str, header: list[str], rows: list[list[str]], model: Model) -> dict:
+def _scenarios(
+    path: str, header: list[str], rows: list[list[str]], lines: list[int], model: Model
+) -> dict:
     """A time-series model's scenarios: the rows grouped by ``scenario``, in order of appearance.
 
     A ``period`` column, when there is one, must give each scenario's
@@ -265,7 +282,7 @@ def _scenarios(path: str, header: list[str], rows: list[list[str]], model: Model
         if PERIOD in header:
             labels = [row[header.index(PERIOD)] for row in chosen]
             _inputs.frame_periods(labels, frequency, origin + 1, f"scenario {name!r}")
-        data[name] = _columns(path, header, chosen, [k + 2 for k in positions], model)
+        data[name] = _columns(path, header, chosen, [lines[k] for k in positions], model)
     return data
 
 
@@ -288,7 +305,20 @@ def _write(prediction: Any, out: TextIO) -> None:
 
 
 def _model(ms: ModelSet, path: str, key: str | None) -> Model:
+    """The model `--model` names: a name first, then a position (0-based), then an id prefix.
+
+    A model named ``"0"`` is found by its name before the first model by its position
+    (design §9).
+    """
     if key is not None:
+        if key not in ms.names and _POSITION.fullmatch(key):
+            position = int(key)
+            if position >= len(ms):
+                raise _Refusal(
+                    f"{path} has {_count(len(ms))}, so no model at position {position} "
+                    f"(positions start at 0) and none is named {key!r}"
+                )
+            return ms[position]
         try:
             return ms[key]
         except KeyError as exc:
@@ -306,15 +336,15 @@ def _predict(path: str, csv_path: str, key: str | None) -> tuple[str, tuple[str,
     """The prediction as CSV, and its notes, which `main` writes to stderr."""
     ms = load(path)
     if key is None and _segmented.is_segmented(ms.set):
-        header, rows = _read_csv(csv_path)
-        prediction = ms.predict(_routed_columns(csv_path, header, rows, ms))
+        header, rows, lines = _read_csv(csv_path)
+        prediction = ms.predict(_routed_columns(csv_path, header, rows, lines, ms))
     else:
         model = _model(ms, path, key)
-        header, rows = _read_csv(csv_path)
+        header, rows, lines = _read_csv(csv_path)
         if model.spec.get("time") is not None:
-            data = _scenarios(csv_path, header, rows, model)
+            data = _scenarios(csv_path, header, rows, lines, model)
         else:
-            data = _columns(csv_path, header, rows, list(range(2, len(rows) + 2)), model)
+            data = _columns(csv_path, header, rows, lines, model)
         prediction = model.predict(data)
     out = io.StringIO(newline="")
     _write(prediction, out)
@@ -349,7 +379,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     ``dazmodel show FILE`` prints the table of `ModelSet.table` and each
     model's equation; ``dazmodel validate FILE`` loads the file as `load`
-    does and says it is valid; ``dazmodel predict FILE CSV [--model NAME]``
+    does and says it is valid; ``dazmodel predict FILE CSV [--model MODEL]``
     writes the prediction as CSV on stdout, routing a segmented file's rows
     (design §9).
     """

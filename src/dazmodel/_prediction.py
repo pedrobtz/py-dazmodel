@@ -4,22 +4,56 @@ NumPy arrays only; pandas is imported inside `Prediction.frame` and nowhere
 else, so `import dazmodel` and every prediction work without it.
 """
 
+import numbers
 from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
 
+from dazmodel._errors import InputError
 from dazmodel._json import text
 
-__all__ = ["Prediction"]
+__all__ = ["Prediction", "checked_levels"]
 
 
 def _frozen(x: Any, ndim: int) -> np.ndarray:
     a = np.array(x, dtype=np.float64)
     if a.ndim != ndim:
-        raise ValueError(f"expected a {ndim}-dimensional array, found {a.ndim} dimensions")
+        raise InputError(f"expected a {ndim}-dimensional array, found {a.ndim} dimensions")
     a.flags.writeable = False
     return a
+
+
+def checked_levels(items: Iterable[Any]) -> tuple[float, ...]:
+    """Interval levels, checked as `Model.predict` and `Prediction` take them (design §8.5).
+
+    Each is a binary64 number strictly between 0 and 1 (a ``np.float32`` is refused: 0.95
+    as one is 0.949999988079071, which would name its columns, #75), whose two-sided
+    quantile 1 - (1 - level) / 2 is below 1 in binary64, and none is repeated (#73).
+    """
+    out: list[float] = []
+    for level in items:
+        if isinstance(level, np.ndarray) and level.ndim == 0:
+            level = level[()]  # a 0-d array is the number it holds
+        if isinstance(level, bool | np.bool_) or not isinstance(level, numbers.Real):
+            raise InputError(f"a level is a number between 0 and 1, not {level!r}")
+        if isinstance(level, np.floating) and level.dtype != np.float64:
+            raise InputError(
+                f"a level is a binary64 number, not a {level.dtype}: {level!r} is "
+                f"{float(level)!r} as one, so pass the level as a float"
+            )
+        value = float(level)
+        if not 0.0 < value < 1.0:
+            raise InputError(f"a level is strictly between 0 and 1, not {value!r}")
+        if 1.0 - (1.0 - value) / 2.0 == 1.0:
+            raise InputError(
+                f"the level {value!r} is too close to 1: its interval's quantile, at "
+                "1 - (1 - level) / 2, rounds to 1 in binary64"
+            )
+        if value in out:
+            raise InputError(f"the level {value!r} is asked for twice")
+        out.append(value)
+    return tuple(out)
 
 
 class Prediction:
@@ -62,7 +96,15 @@ class Prediction:
     notes : tuple of str
     scenario, period : tuple of str or None
 
-    Every array is read-only, and the attributes cannot be set.
+    Every array is read-only, and the attributes cannot be set or deleted.
+
+    Raises
+    ------
+    InputError
+        Levels that `Model.predict` would refuse (each a binary64 number
+        strictly between 0 and 1, none repeated), bounds that are not of
+        shape ``(len(levels), len(mean))``, or `index`, `scenario` or
+        `period` without one label per row.
     """
 
     __slots__ = (
@@ -92,27 +134,40 @@ class Prediction:
     ) -> None:
         put = object.__setattr__
         mean = _frozen(mean, 1)
-        levels = tuple(float(v) for v in levels)
+        if isinstance(levels, str | bytes) or not isinstance(levels, Iterable):
+            raise InputError(f"levels is a sequence of levels, not {levels!r}")
+        levels = checked_levels(levels)
         if (lower is None) != (upper is None) or (lower is None) != (not levels):
-            raise ValueError("lower and upper are given exactly when there are levels")
+            raise InputError("lower and upper are given exactly when there are levels")
         if levels:
             lower, upper = _frozen(lower, 2), _frozen(upper, 2)
             shape = (len(levels), mean.shape[0])
             if lower.shape != shape or upper.shape != shape:
-                raise ValueError(f"lower and upper must have shape {shape}")
+                raise InputError(f"lower and upper must have shape {shape}")
         put(self, "_mean", mean)
         put(self, "_levels", levels)
         put(self, "_lower", lower)
         put(self, "_upper", upper)
         put(self, "_origin", origin)
         put(self, "_notes", tuple(text(n) for n in notes))
+        if index is not None:
+            try:
+                labels = len(index)
+            except TypeError:
+                raise InputError(
+                    f"index is a sequence of row labels, not a {type(index).__name__}"
+                ) from None
+            if labels != mean.shape[0]:
+                raise InputError(
+                    f"index needs one label per row ({mean.shape[0]}), and it has {labels}"
+                )
         put(self, "_index", index)
         if (scenario is None) != (period is None):
-            raise ValueError("scenario and period are given together, or neither")
+            raise InputError("scenario and period are given together, or neither")
         if scenario is not None:
             scenario, period = tuple(text(s) for s in scenario), tuple(text(p) for p in period)
             if len(scenario) != mean.shape[0] or len(period) != mean.shape[0]:
-                raise ValueError(f"scenario and period need one label per row ({mean.shape[0]})")
+                raise InputError(f"scenario and period need one label per row ({mean.shape[0]})")
         put(self, "_scenario", scenario)
         put(self, "_period", period)
 
@@ -211,6 +266,9 @@ class Prediction:
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"a Prediction is immutable; {name!r} cannot be set")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"a Prediction is immutable; {name!r} cannot be deleted")
 
     def __reduce__(self) -> tuple:
         state = (self._mean, self._levels, self._lower, self._upper)

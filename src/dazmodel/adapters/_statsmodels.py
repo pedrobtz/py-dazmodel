@@ -117,7 +117,13 @@ def _scalars(kwds: Any) -> dict[str, Any]:
 
 
 def _uncertainty(res: Any, kind: str, family: str | None) -> dict[str, Any]:
-    cov_type = res.cov_type
+    cov_type = getattr(res, "cov_type", None)
+    if cov_type is None:  # fit_regularized()'s results: no covariance, so no intervals
+        raise UnsupportedError(
+            f"from_statsmodels exports a fit with a covariance matrix; this "
+            f"{type(res).__name__} has none (cov_type), as a regularized fit "
+            "(fit_regularized()) does not: export the fit()'s results"
+        )
     if cov_type not in _COVARIANCES:
         raise UnsupportedError(
             f"from_statsmodels exports covariance types {', '.join(_COVARIANCES)}; this fit's "
@@ -125,7 +131,13 @@ def _uncertainty(res: Any, kind: str, family: str | None) -> dict[str, Any]:
         )
     covariance: dict[str, Any] = {"type": cov_type}
     if cov_type == "HAC":
-        covariance["maxlags"] = int(res.cov_kwds["maxlags"])
+        maxlags = dict(res.cov_kwds or {}).get("maxlags")
+        if isinstance(maxlags, bool) or not isinstance(maxlags, int | np.integer):
+            raise UnsupportedError(
+                f"this HAC fit's maxlags is {maxlags!r}, and the file states the number of "
+                "lags its covariance used: fit with cov_kwds={'maxlags': <an integer>}"
+            )
+        covariance["maxlags"] = int(maxlags)
     covariance["matrix"] = np.asarray(res.cov_params(), dtype=np.float64).tolist()
     out: dict[str, Any] = {"covariance": covariance}
     if kind in ("OLS", "WLS", "GLS"):
@@ -184,8 +196,9 @@ def from_statsmodels(
         operations, or a `Chain`) and ``lag``; ``{"type": "const"}``; or
         ``{"type": "trend"}``, with an optional ``start`` period (else the
         period where the fitted column counts 1). A column left out is
-        the constant when all its fitted values are 1, else a series of
-        its own name.
+        the constant when all its fitted values are 1, even when `data`
+        holds a column of that name that varies (name it here to make it
+        a series), else a series of its own name.
     data
         The raw frame the design was built from, in levels. With it, every
         column is rebuilt through `terms` and the export is refused unless

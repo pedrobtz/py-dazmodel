@@ -15,7 +15,11 @@ quantile is instead the expansion in 1/df around the normal quantile
 (Abramowitz and Stegun 26.7.5, four terms), whose error, of order df^-5,
 is below 1e-15 there. `tests/test_tquantile.py`
 compares the result with `scipy.stats.t.ppf` to a relative 1e-12 over
-levels 0.5 to 0.999 and df 1 to 10^6. The normal quantile is the
+levels 0.5 to 0.999 and df 1 to 10^6, and with mpmath's below one degree
+of freedom. There, t² / df overflows a double before the quantile does
+(below about 0.05 degrees of freedom), so past 1e100 the tail is written
+in ln(t² / df); a quantile past the largest double is infinite, below
+about 0.003 degrees of freedom (#49). The normal quantile is the
 standard library's (Wichura's AS 241).
 """
 
@@ -28,6 +32,8 @@ _NORMAL = NormalDist()
 _EPS = 1e-16
 _TINY = 1e-300
 _MAX_TERMS = 1_000_000
+# Past this t / sqrt(df), 1 + t² / df is t² / df to rounding, and t² / df may overflow.
+_HUGE = 1e100
 
 # B_2k / (2k (2k - 1)), k = 1..7: the Stirling series of ln Γ.
 _STIRLING = (
@@ -127,19 +133,31 @@ def _continued_fraction(a: float, b: float, x: float) -> float:
 def _t_tail(t: float, df: float, log_beta: float) -> float:
     """P(T > t) for t > 0, with `log_beta` = ln B(df/2, 1/2)."""
     a = 0.5 * df
-    r = t * t / df
-    y = r / (1.0 + r)  # 1 - x, computed without cancellation
-    x = 1.0 / (1.0 + r)
-    log_x = -math.log1p(r)
-    log_y = math.log(y)
+    u = t / math.sqrt(df)
+    if u > _HUGE:  # t² / df would overflow (df below about 0.05): x = df / t², y = 1 to rounding
+        log_x, log_y = -_log_r(t, df), 0.0
+        x, y = math.exp(log_x), 1.0
+    else:
+        r = u * u
+        y = r / (1.0 + r)  # 1 - x, computed without cancellation
+        x = 1.0 / (1.0 + r)
+        log_x = -math.log1p(r)
+        log_y = math.log(y)
     front = math.exp(a * log_x + 0.5 * log_y - log_beta)
     if x < (a + 1.0) / (a + 2.5):
         return 0.5 * front * _continued_fraction(a, 0.5, x) / a
     return 0.5 - front * _continued_fraction(0.5, a, y)  # 0.5 (1 - I_y(1/2, a)), b = 1/2
 
 
+def _log_r(t: float, df: float) -> float:
+    """ln(t² / df), which does not overflow where t² / df would."""
+    return 2.0 * math.log(t) - math.log(df)
+
+
 def _t_density(t: float, df: float, log_beta: float) -> float:
-    return math.exp(-log_beta - 0.5 * math.log(df) - 0.5 * (df + 1.0) * math.log1p(t * t / df))
+    u = t / math.sqrt(df)
+    log1p_r = _log_r(t, df) if u > _HUGE else math.log1p(u * u)
+    return math.exp(-log_beta - 0.5 * math.log(df) - 0.5 * (df + 1.0) * log1p_r)
 
 
 def _cornish_fisher(z: float, df: float) -> float:
@@ -169,10 +187,12 @@ def _t_upper(tail: float, df: float) -> float:
             hi = t
         else:
             return t
-        step = excess / _t_density(t, df, log_beta)
-        new = t + step
+        density = _t_density(t, df, log_beta)
+        new = t + excess / density if density > 0.0 else math.nan
         if not lo < new < hi:  # leave Newton for a safe step inside the bracket
             new = 2.0 * t + 1.0 if hi == math.inf else 0.5 * (lo + hi)
+        if new == math.inf:  # the quantile is past the largest double (df below about 0.003)
+            return new
         if abs(new - t) <= 2e-16 * new:
             return new
         t = new
@@ -194,6 +214,8 @@ def t_quantile(p: float, df: float) -> float:
     -------
     float
         Odd about 1/2: ``t_quantile(1 - p, df) == -t_quantile(p, df)``.
+        Infinite when the quantile is past the largest double, which
+        happens only below about 0.003 degrees of freedom.
 
     Raises
     ------

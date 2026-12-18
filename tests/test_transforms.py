@@ -1189,8 +1189,10 @@ if hypothesis is not None:
             with pytest.raises(InputError) as info:
                 c.forward(x, series="s", periods=QUARTERS[: len(x)])
             assert (info.value.series, info.value.period) == ("s", err.period)
-        else:
-            c.forward(x, series="s", periods=QUARTERS[: len(x)])
+        else:  # accepted by both: the same values (#49 item 14)
+            theirs = _theirs_forward(c, x)
+            ours = c.forward(x, series="s", periods=QUARTERS[: len(x)])
+            np.testing.assert_allclose(ours, theirs, rtol=1e-12, atol=1e-15)
 
 
 # --- every problem and its message (mutation testing, Stage 11) --------------------------------
