@@ -1500,8 +1500,9 @@ raises `UnsupportedError` naming the supported ones. A results object
 knows its design matrix, not how it was made, so `terms` maps each
 column to its series, chain and lag (objects or text forms). With
 `data`, the raw frame, the adapter rebuilds the matrix, **refuses to
-export unless it reproduces `fittedvalues` or `est.predict` to 1e-10**,
-and fills `state`, `inputs.range` and `checks`.
+export unless it reproduces `fittedvalues` or `est.predict` to 1e-10**
+(of the size of the sum compared, D20), and fills `state`,
+`inputs.range` and `checks`.
 
 | Source | Captured | Not captured |
 | --- | --- | --- |
@@ -1568,9 +1569,24 @@ the time layer, ranges and checks.
 - **With `data`, the parity refusal.** Each column rebuilt from `data`
   through its term, the target through its chain, and the fitted values
   g⁻¹(Xb) against `res.predict()` agree to 1e-10 · max(1, |library's
-  value|) (`_limits.PARITY`), else a `ValidationError` at
-  `/spec/terms/<j>` naming the column and its first differing row or
-  period, at `/spec/target`, or at `/spec/terms` for the fitted values.
+  value|) (`_limits.PARITY`), the fitted values to 1e-10 of
+  max(1, |library's value|, |g⁻¹′(xb)| · Σⱼ|xⱼ||bⱼ|) at each row, else a
+  `ValidationError` at `/spec/terms/<j>` naming the column and its first
+  differing row or period, at `/spec/target`, or at `/spec/terms` for
+  the fitted values.
+  Settled 2026-12-18 (#102, D20): a fitted value is a sum, whose
+  rounding is about ε · Σⱼ|xⱼ||bⱼ| whatever its total, so two libraries
+  that add the same terms in another order differ by more than
+  1e-10 · |ŷ| when large terms cancel (columns in levels near 1000 with
+  offsetting coefficients, Σ about 10⁶ |ŷ|), and a correct fit was
+  refused. g⁻¹′ takes the sum's rounding to the mean's scale (1, μ for
+  `log`, μ(1 − μ) for `logit`). A wrong series, chain, lag, row or column
+  order moves a fitted value by far more than 1e-10 of that sum, and the
+  columns are compared first anyway. The columns and the target keep
+  max(1, |library's value|): each is one chain of the elementwise
+  operations of §6 on one or two levels, not a sum, its rounding
+  relative to its own value (a difference of two levels is correctly
+  rounded, so the same levels give the same bits).
   `data` that cannot be read (a missing series, a non-finite value where
   it is read, a period gap, rows the fit used that it lacks) is an
   `InputError` naming the series and period. The rows are matched by the
@@ -1663,8 +1679,11 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   are always checked** (with or without `data`) against scikit-learn's
   own `predict` (`predict_proba[:, 1]` for LogisticRegression, the
   probability of `classes_[1]`) at the origin and at each unit column,
-  to `_limits.PARITY`, else a `ValidationError` at `/spec/terms` naming
-  the probe row. Reason: without `data` nothing else would catch a fold
+  to `_limits.PARITY` of the size of the sum compared (D20), else a
+  `ValidationError` at `/spec/terms` naming the probe row. The pipeline
+  sums `intercept_` and `coef_` times each scaled column a·x + m, so the
+  constant's size is |`intercept_`| + |`coef_`|·|m| (|m| taken step by
+  step), which the folded intercept may cancel; each slope's is |`coef_`·a|. Reason: without `data` nothing else would catch a fold
   that does not reproduce the pipeline; an affine map agrees everywhere
   once it agrees at those p + 1 points.
 - **Names, `features` and target.** The columns are `feature_names_in_`;
@@ -2067,6 +2086,11 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   (2026-12-18, #89): every case of a file that loads states its set id,
   and a case's column may name its JSON type, so the set id's rules and
   "a boolean matches nothing" are part of the contract (§12).
+- **D20, parity on the scale of the sum** (2026-12-18, #102): an
+  export's fitted values (and `from_sklearn`'s probe) are compared to
+  1e-10 of max(1, |value|, |g⁻¹′| · Σ|x||b|), since a sum's rounding is
+  on the scale of its terms and correct fits of offsetting terms were
+  refused; columns and the target keep max(1, |value|) (§10.1).
 
 ## 16. Roadmap
 

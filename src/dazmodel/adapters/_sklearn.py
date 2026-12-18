@@ -20,7 +20,7 @@ import numpy as np
 from dazmodel._container import Model
 from dazmodel._errors import UnsupportedError, ValidationError
 from dazmodel._predict import _inverse_link
-from dazmodel.adapters._export import Fitted, _first_differing, export
+from dazmodel.adapters._export import Fitted, _first_differing, _parity_scale, export
 
 __all__ = ["SCALERS", "SUPPORTED", "from_sklearn"]
 
@@ -279,8 +279,11 @@ def from_sklearn(
     the columns. scikit-learn has no covariance, so the model has
     ``uncertainty: null`` and no intervals. The folded coefficients must
     reproduce the estimator's ``predict`` (``predict_proba`` for
-    LogisticRegression) to 1e-10 · max(1, |value|) at the origin and at
-    each unit column, else the export is refused.
+    LogisticRegression) to 1e-10 · max(1, |value|, the size of the sum)
+    at the origin and at each unit column, else the export is refused:
+    a prediction sums terms (the intercept, each coefficient times its
+    scaled column), and two sums of large terms that cancel differ by
+    rounding on the scale of those terms, not of their total (#102).
 
     Parameters
     ----------
@@ -308,7 +311,8 @@ def from_sklearn(
         (with a time layer, its periods from the first one every chain and
         lag can read). With it, the design is rebuilt through `features`,
         the export is refused unless the coefficients reproduce
-        ``predict`` there to 1e-10 · max(1, |value|), and
+        ``predict`` there to 1e-10 · max(1, |value|, the size of the
+        sum), and
         ``inputs.range``, ``fit.sample`` and one check are filled. A frame
         indexed by period makes a time-series model, as in
         `from_statsmodels`, its gap and smearing taken from the target's
@@ -370,9 +374,11 @@ def from_sklearn(
         )
     p = coef.size
     a, m = np.ones(p), np.zeros(p)
+    shifts = np.zeros(p)  # how large the scalers' shifts may get, step by step (#102)
     for step_name, scaler in scalers:
         sa, sm = _affine(step_name, scaler, p)
         a, m = sa * a, sa * m + sm
+        shifts = np.abs(sa) * shifts + np.abs(sm)
     slopes = coef * a
     b0 = float(intercept.reshape(-1)[0]) + float(coef @ m)
     constant = bool(getattr(final, "fit_intercept", True)) or b0 != 0.0
@@ -391,7 +397,11 @@ def from_sklearn(
     link = SUPPORTED[kind]
     library = _library(est, logistic)
     estimates = np.concatenate([[b0], slopes]) if constant else slopes
-    _probe(library, link, estimates, constant, names)
+    # The pipeline adds intercept_ and coef_ times each scaled column, a·x + m: the size of
+    # the constant's part is that of the intercept and the shifts, which b0 may cancel.
+    b0_size = abs(float(intercept.reshape(-1)[0])) + float(np.abs(coef) @ shifts)
+    sizes = np.concatenate([[b0_size], np.abs(slopes)]) if constant else np.abs(slopes)
+    _probe(library, link, estimates, constant, names, sizes)
 
     if target is None:
         if name is None:
@@ -431,18 +441,23 @@ def from_sklearn(
         params=_params(final),
         predict=(lambda x: library(x[:, 1:])) if constant else library,
         constant=CONSTANT if constant else None,
+        sizes=sizes,
     )
     return export(fitted, name=name, target=target, terms=terms, data=data)
 
 
-def _probe(library: Any, link: str, estimates: np.ndarray, constant: bool, names: list[str]):
-    """Refuse coefficients that do not predict as scikit-learn at 0 and at each unit column."""
+def _probe(library: Any, link: str, estimates: np.ndarray, constant: bool, names: list[str],
+           sizes: np.ndarray):  # fmt: skip
+    """Refuse coefficients that do not predict as scikit-learn at 0 and at each unit column.
+
+    To `PARITY` of the size of the sums compared (`sizes`, #102).
+    """
     p = len(names)
     X = np.vstack([np.zeros(p), np.eye(p)])
     design = np.column_stack([np.ones(p + 1), X]) if constant else X
     ours = _inverse_link(link, design @ estimates)
     theirs = library(X)
-    i = _first_differing(ours, theirs)
+    i = _first_differing(ours, theirs, _parity_scale(link, design, sizes, ours))
     if i is not None:
         at = "every column 0" if i == 0 else f"column {names[i - 1]!r} 1 and the rest 0"
         raise ValidationError(

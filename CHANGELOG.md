@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Bug fixes
+
+- `from_statsmodels` and `from_sklearn` no longer refuse correct fits
+  whose fitted values are sums of much larger terms that cancel (columns
+  in levels with offsetting coefficients): the fitted values, and
+  `from_sklearn`'s probe, are compared to 1e-10 of the size of the sum,
+  max(1, |value|, Σ|x||b| on the mean's scale), where rounding alone
+  reached past 1e-10 · max(1, |value|). A wrong column, lag or column
+  order is still refused (#102).
+
 ### Conformance
 
 - Every case of a file that loads states its set id (`expect.set_id`,

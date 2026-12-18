@@ -521,6 +521,96 @@ def test_parity_holds_to_1e_10_absolute_below_1_and_relative_above(path, delta, 
         )
 
 
+def _offsetting(level, eps, seed):
+    """Issue #102's fit: two columns at `level`, nearly collinear, with offsetting coefficients.
+
+    Each fitted value is a sum of terms about 1e6 times its size, so rounding alone moves
+    it by more than 1e-10 · max(1, |fitted value|).
+    """
+    import pandas as pd
+    import statsmodels.api as sm
+
+    n = 60
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal(n)
+    x1 = level + z
+    x2 = level + z + eps * rng.standard_normal(n)
+    y = (x1 - x2) / eps + 0.1 * rng.standard_normal(n)
+    df = pd.DataFrame({"x1": x1, "x2": x2, "y": y}, index=pd.period_range("2000Q1", periods=n, freq="Q"))  # fmt: skip
+    return sm.OLS(df["y"], sm.add_constant(df[["x1", "x2"]])).fit(), df
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(("level", "eps"), [(100, 1e-3), (1000, 1e-3), (1000, 1e-2), (10000, 1e-2)])
+def test_a_fit_whose_terms_are_much_larger_than_its_fitted_values_exports_issue_102(level, eps):
+    # The reproduction of #102: refused 0, 20, 0 and 19 times of 20 when the parity was
+    # measured on max(1, |fitted value|) alone; the sum's scale, Σ|x||β|, passes them all.
+    for seed in range(20):
+        res, df = _offsetting(level, eps, seed)
+
+        model = dm.from_statsmodels(res, data=df)
+
+        assert [t["estimate"] for t in model.spec["terms"]] == res.params.tolist()
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(
+    "wrong",
+    ["a column shifted by one period", "a wrong lag", "a wrong column order"],
+)
+def test_a_wrong_rebuild_of_such_a_fit_is_still_refused_issue_102(wrong):
+    import statsmodels.api as sm
+
+    res, df = _offsetting(1000, 1e-3, 0)
+    terms, data = None, df.copy()
+    if wrong == "a column shifted by one period":
+        data["x1"] = np.roll(df["x1"].to_numpy(), 1)
+    elif wrong == "a wrong lag":
+        # Fitted on all periods but the first, which data keeps for the lag to read.
+        res = sm.OLS(df["y"].iloc[1:], sm.add_constant(df[["x1", "x2"]].iloc[1:])).fit()
+        terms = {"x1": {"series": "x1", "lag": 1}}
+    else:
+        terms = {"x1": "x2", "x2": "x1"}
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, terms=terms, data=data)
+
+    assert caught.value.problems[0][0] == "/spec/terms/1"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+def test_the_fitted_values_parity_is_measured_on_the_scale_of_the_sum_issue_102(factor, loads):
+    # Columns at 1e6 with offsetting coefficients: the fitted values are 1.5 to 3.5 and the
+    # sums of their terms' sizes about 2e6, every number exact in binary64. statsmodels'
+    # fitted values are off at row 0 by `factor` times 1e-10 of that sum: 1.3e5 times
+    # 1e-10 · max(1, |fitted value|), yet within the rounding of a sum of that size.
+    exog = np.column_stack([np.ones(4), 1e6 + np.array([1.0, 2.0, 4.0, 3.0]), 1e6 + np.array([0.0, 0.0, 1.0, 1.0])])  # fmt: skip
+    params = np.array([0.5, 1.0, -1.0])
+    sizes = np.abs(exog) @ np.abs(params)
+    assert sizes[0] == 2000001.5
+    shift = np.array([factor * 1e-10 * sizes[0], 0.0, 0.0, 0.0])
+    endog = exog @ params + [0.1, -0.1, 0.1, -0.1]
+    model = _fake("statsmodels.regression.linear_model", "OLS", endog=endog, exog=exog,
+                  exog_names=["const", "x1", "x2"], endog_names="y",
+                  data=types.SimpleNamespace(row_labels=None))  # fmt: skip
+    res = _fake(
+        "statsmodels.regression.linear_model", "RegressionResultsWrapper", model=model,
+        params=params, cov_type="nonrobust", cov_kwds={}, mse_resid=0.04, df_resid=1.0,
+        use_t=True, rsquared=0.9, rsquared_adj=0.8, aic=1.0, bic=2.0, llf=3.0, scale=0.04,
+        cov_params=lambda: np.eye(3) * 0.01, predict=lambda: exog @ params + shift,
+    )  # fmt: skip
+    data = {"x1": exog[:, 1], "x2": exog[:, 2], "y": endog}
+
+    if loads:
+        assert dm.from_statsmodels(res, data=data).spec["terms"][1]["estimate"] == 1.0
+    else:
+        with pytest.raises(ValidationError) as caught:
+            dm.from_statsmodels(res, data=data)
+        ((pointer, message),) = caught.value.problems
+        assert pointer == "/spec/terms" and "row 0" in message
+
+
 @pytest.mark.oracle("statsmodels", "pandas")
 def test_a_column_terms_names_that_the_fit_lacks_is_refused_with_the_columns():
     res, _train, _new = _fit("OLS")

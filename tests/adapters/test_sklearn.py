@@ -1024,13 +1024,12 @@ def test_a_pipelines_names_come_from_its_first_step_that_is_not_passthrough_issu
     ],
 )
 def test_parity_with_predict_holds_to_1e_10(path, delta, loads):
-    # coef (1, -1) and no intercept: 0 at the probe's first row (0, 0) and at data's row (1, 1)
-    if path == "probe":
-        marked = lambda X: np.all(X == 0.0, axis=1)  # noqa: E731
-    else:
-        marked = lambda X: np.all(X == 1.0, axis=1)  # noqa: E731
+    # coef (1, -1) and no intercept: 0 at the probe's first row (0, 0) and at data's row
+    # (0.5, 0.5), where the sum of the terms' sizes is at most 1 too (#102)
+    value = 0.0 if path == "probe" else 0.5
+    marked = lambda rows: np.all(rows == value, axis=1)  # noqa: E731
     ridge = _fake_ridge([1.0, -1.0], 0.0, shift=lambda X: np.where(marked(X), delta, 0.0))
-    data = {"a": [1.0, 2.0, 3.0], "b": [1.0, 0.5, 0.25]}
+    data = {"a": [0.5, 2.0, 3.0], "b": [0.5, 0.5, 0.25]}
 
     call = lambda: dm.from_sklearn(ridge, target="y", features=["a", "b"], data=data)  # noqa: E731
 
@@ -1042,6 +1041,80 @@ def test_parity_with_predict_holds_to_1e_10(path, delta, loads):
         ((pointer, message),) = caught.value.problems
         assert pointer == "/spec/terms"
         if path == "probe":
+            assert "with every column 0" in message
+        else:
+            assert "the fitted values rebuilt from data" in message and "row 0" in message
+
+
+def _fake_glm(name, coef, intercept, shift):
+    """A fitted PoissonRegressor or binary LogisticRegression, its mean moved by `shift(X)`."""
+    coef = np.asarray(coef, dtype=float)
+
+    def mean(X):
+        eta = np.asarray(X, dtype=float) @ coef + intercept
+        out = np.exp(eta) if name == "PoissonRegressor" else 1.0 / (1.0 + np.exp(-eta))
+        return out + shift(np.asarray(X))
+
+    module = "sklearn.linear_model._glm.glm" if name == "PoissonRegressor" else "sklearn.linear_model._logistic"  # fmt: skip
+    attributes = {"predict": mean, "coef_": coef}
+    if name == "LogisticRegression":
+        attributes = {"classes_": np.array([0, 1]), "coef_": coef.reshape(1, -1),
+                      "predict_proba": lambda X: np.column_stack([1.0 - mean(X), mean(X)])}  # fmt: skip
+    return _fake(module, name, intercept_=np.array([float(intercept)]),
+                 fit_intercept=True, get_params=lambda deep=False: {"alpha": 1.0}, **attributes)  # fmt: skip
+
+
+# The cases of the test below: each predicts 0 (or the mean below) at a row where the terms it
+# sums are about 2000 in size, and `size` is 1e-10 of what the rounding of that sum may reach.
+_SUMS = {
+    # intercept 1000 and coef (-1000, 1): 1000 - 1000 = 0 at the probe's row (1, 0)
+    "probe": (1.0, 0.0, 2000.0),
+    # a StandardScaler (mean 1000, scale 1) before coef (1, -1): the folded intercept is
+    # 0 + (1 · -1000 + -1 · -1000) = 0, but the pipeline sums terms of 1000 at the origin
+    "probe, folded": (0.0, 0.0, 2000.0),
+    # coef (1, -1) and no intercept: 0 at data's row (1000, 1000)
+    "data": (1000.0, 1000.0, 2000.0),
+    # a log link, intercept 2: e² at (1000, 1000), its rounding e² times that of 2 + 2000
+    "data, log link": (1000.0, 1000.0, float(np.exp(2.0)) * 2002.0),
+    # a logit link: 1/2 at (1000, 1000), its rounding 1/4 of that of 2000
+    "data, logit link": (1000.0, 1000.0, 0.25 * 2000.0),
+}
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("factor", "loads"), [(0.99, True), (1.01, False)])
+@pytest.mark.parametrize("path", list(_SUMS))
+def test_parity_with_predict_is_measured_on_the_scale_of_the_sum_issue_102(path, factor, loads):
+    a, b, size = _SUMS[path]
+    delta = factor * 1e-10 * size
+    shift = lambda rows: np.where(np.all(rows == (a, b), axis=1), delta, 0.0)  # noqa: E731
+    data = {"a": [1000.0, 2.0, 3.0], "b": [1000.0, 0.5, 0.25]}
+    if path == "probe":
+        est = _fake_ridge([-1000.0, 1.0], 1000.0, shift=shift)
+    elif path == "probe, folded":
+        ridge = _fake_ridge([1.0, -1.0], 0.0)
+        scaler = _fake("sklearn.preprocessing._data", "StandardScaler", mean_=np.full(2, 1000.0),
+                       scale_=np.ones(2), with_mean=True, with_std=True)  # fmt: skip
+        est = _fake("sklearn.pipeline", "Pipeline", steps=[("s", scaler), ("r", ridge)],
+                    predict=lambda X: ridge.predict(np.asarray(X) - 1000.0) + shift(X))  # fmt: skip
+    elif path == "data":
+        est = _fake_ridge([1.0, -1.0], 0.0, shift=shift)
+    else:
+        est = _fake_glm("PoissonRegressor" if "log link" in path else "LogisticRegression",
+                        [1.0, -1.0], 2.0 if "log link" in path else 0.0, shift)  # fmt: skip
+
+    call = lambda: dm.from_sklearn(est, target="y", features=["a", "b"], data=data)  # noqa: E731
+
+    if loads:
+        assert [t["name"] for t in call().spec["terms"]] == ["const", "a", "b"]
+    else:
+        with pytest.raises(ValidationError) as caught:
+            call()
+        ((pointer, message),) = caught.value.problems
+        assert pointer == "/spec/terms"
+        if path == "probe":
+            assert "with column 'a' 1 and the rest 0" in message
+        elif path == "probe, folded":
             assert "with every column 0" in message
         else:
             assert "the fitted values rebuilt from data" in message and "row 0" in message
