@@ -311,7 +311,9 @@ if hypothesis is not None:
 # P(T > t) at the double t and df, computed with mpmath at 50 digits (the regularized incomplete
 # beta function, I_x(df/2, 1/2) / 2 at x = df / (df + t²)). The first three are past where t²
 # overflows a double, where scipy's tail is 1 - its true value; the next straddle 1,000 degrees
-# of freedom; the last four are in the far tail, at z from 640 to 703.
+# of freedom; the last six are in the far tail, at z = (df/2 - 1/4) ln(1 + t²/df) from 641 to
+# 703, two of them at z = 675.9 and 676.1, either side of s = √z = 26, from where
+# exp(z) erfc(√z) is its asymptotic series (`_ERFCX_SERIES_FROM`, #107).
 SF_MPMATH = [
     (1e300, 0.01, 0.00048526328575586997),
     (1e300, 0.5, 3.207009754142229e-151),
@@ -329,6 +331,8 @@ SF_MPMATH = [
     (8.0, 1e8, 6.22102625411477e-16),
     (37.0, 1e4, 2.811315617639758e-281),
     (40.16882878609544, 3284.69799552275, 1.1580167821785751e-287),
+    (38.04609799241696, 1e4, 3.1284342387143795e-296),  # z = 675.9: exp(z) erfc(√z) directly
+    (38.05211564061439, 1e4, 2.5609664315503733e-296),  # z = 676.1: its series
     (38.77, 1e4, 9.23870751888591e-307),  # z near 700: exp(z) erfc(√z) is its series
     (37.5, 1e6, 7.552234466797271e-308),
 ]
@@ -373,6 +377,30 @@ def test_the_tail_is_a_half_at_zero_and_symmetric_and_falls_issue_84(df):
     assert tails == sorted(tails, reverse=True)
     for t, tail in zip(SF_TS, tails, strict=True):
         assert t_sf(-t, df) == 1.0 - tail
+
+
+def _t_at(z, df):
+    """The t whose z = (df/2 - 1/4) ln(1 + t²/df), as `_t_tail_expansion` computes it, is `z`."""
+    return math.sqrt(df * math.expm1(z / (df / 2 - 0.25)))
+
+
+# Past z = 709.78, exp(z) overflows a double, so only the series of exp(z) erfc(√z) gives the
+# tail; mpmath's (50 digits, the incomplete beta function at the double t, as SF_MPMATH) is
+# subnormal at 712 and 730 and below the smallest double at 745 (2.9e-326) and 749.9 (2.2e-328).
+FAR_TAIL = [(712, 6.397282594523e-312), (730, 9.622e-320), (745, 0.0), (749.9, 0.0)]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("z", "expected"), FAR_TAIL)
+def test_the_tail_where_exp_z_overflows_is_its_series_issue_107(z, expected):
+    t = _t_at(z, 1e4)
+
+    tail = t_sf(t, 1e4)  # math.exp(s * s) raised OverflowError without the series
+
+    assert 0.0 <= tail <= 2.3e-308
+    assert tail == pytest.approx(expected, rel=5e-16 * z, abs=5e-324)
+    assert t_sf(-t, 1e4) == 1.0 - tail
+    assert t_sf(_t_at(750.1, 1e4), 1e4) == 0.0  # past z = 750 the tail is no double
 
 
 @pytest.mark.core
