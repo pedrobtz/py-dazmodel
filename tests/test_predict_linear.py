@@ -400,8 +400,11 @@ def test_a_zero_dimensional_array_is_one_level_as_a_scalar_is_issue_75_item_7():
 
 
 @pytest.mark.core
-@pytest.mark.parametrize("level", [np.float32(0.95), np.array(0.95, dtype=np.float32),
-                                   np.float16(0.5), np.longdouble(0.5)])  # fmt: skip
+@pytest.mark.parametrize("level", [
+    np.float32(0.95), np.array(0.95, dtype=np.float32), np.float16(0.5),
+    pytest.param(np.longdouble(0.5), marks=pytest.mark.skipif(
+        np.dtype(np.longdouble) == np.float64, reason="long double is binary64 here (Windows, arm64)")),
+])  # fmt: skip
 def test_a_level_that_is_not_binary64_is_refused_naming_its_value_issue_75_item_7(level):
     # np.float32(0.95) is 0.949999988079071 as a double, which would name the columns
     # (lower_0.949999988079071); it is refused rather than rounded (design §8.5).
