@@ -1375,7 +1375,10 @@ def test_growth_refuses_a_zero_anchor_wherever_it_is_in_the_chain_issue_69(text,
         parse_chain(text).inverse([0.1, 0.2], anchor, series="y", periods=periods)
 
     assert (caught.value.series, caught.value.period) == ("y", period)
-    assert "the earlier value must not be 0" in str(caught.value)
+    # Mutation testing (third review, #76): the rule's text was only searched for.
+    assert str(caught.value) == (
+        f"growth is not defined for 0.0 in series 'y' at {period}: the earlier value must not be 0"
+    )
 
 
 @pytest.mark.core
