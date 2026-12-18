@@ -135,6 +135,8 @@ def test_a_case_tampered_past_its_tolerance_fails_and_within_it_passes(tmp_path,
         "ts-diff": lambda c: [c["expect"]["prediction"].pop(k) for k in ("lower", "upper")],
         "xs-sklearn-linear": lambda c: c["expect"]["prediction"].update(lower=[[0.0]]),
         "xs-ols-hc3": lambda c: c["expect"]["prediction"]["mean"].pop(),
+        "load-set-id-search": lambda c: c["expect"].update(set_id="sha256:" + "0" * 64),
+        "design-example-churn": lambda c: c["expect"].update(set_id=None),
     }
     root = _tampered(tmp_path, edits)
 
@@ -157,6 +159,8 @@ def test_a_case_tampered_past_its_tolerance_fails_and_within_it_passes(tmp_path,
     assert "lower is given, where no levels were expected" in out
     assert "lower is missing" in out
     assert "mean has shape (3,), not (3,)" not in out and "mean has shape (4,), not (3,)" in out
+    assert "the set id is 'sha256:685e004f" in out and f"not 'sha256:{'0' * 64}'" in out
+    assert "the set id is 'sha256:b7027399" in out and "not None" in out
 
 
 @pytest.mark.core
@@ -175,6 +179,27 @@ def test_a_column_holding_a_string_is_a_key_column_with_null_as_missing():
 
     assert got["segment"] == ["sme", None, "retail"]
     assert got["band"].dtype == float and math.isnan(got["band"][1])
+
+
+@pytest.mark.core
+def test_a_typed_column_is_a_list_of_its_values_or_a_float_array_of_numbers():
+    got = conformance._arrays({
+        "flag": {"type": "boolean", "values": [True, None, False]},
+        "band": {"type": "integer", "values": [1, None, 2]},
+        "segment": {"type": "string", "values": [None, None]},
+        "x": {"type": "number", "values": [1, None]},
+        "s": {"type": {"x": [1.0]}, "values": {"x": [2.0]}},  # scenarios named type and values
+    })  # fmt: skip
+
+    assert got["flag"] == [True, None, False] and type(got["flag"][0]) is bool
+    assert got["band"] == [1, None, 2] and type(got["band"][0]) is int
+    assert got["segment"] == [None, None]
+    assert got["x"].dtype == float and got["x"][0] == 1.0 and math.isnan(got["x"][1])
+    assert got["s"]["type"]["x"].dtype == float and got["s"]["values"]["x"][0] == 2.0
+    columns = conformance._arrays({"type": ["a"], "values": [1.0]})  # columns so named
+    assert columns["type"] == ["a"] and columns["values"].dtype == float
+    with pytest.raises(ValueError, match="a typed column of an unknown type: 'date'"):
+        conformance._arrays({"d": {"type": "date", "values": ["2026-01-01"]}})
 
 
 # --- what the corpus covers -------------------------------------------------------------------
@@ -294,11 +319,16 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
         fallback = the_set.get("fallback") is not None
         seen.add((len(the_set["by"]), fallback, case["predict"].get("what", "mean"), outcome))
         data = case["predict"]["data"]
-        if any(None in data[c] for c in the_set["by"] if isinstance(data[c][0], str)):
+        columns = {c: data[c] for c in the_set["by"] if isinstance(data[c], list)}
+        if any(None in v for v in columns.values() if isinstance(v[0], str)):
             seen.add("missing key")
         # A missing integer key too (#55 item 12): a column of integers with a null.
-        if any(None in data[c] for c in the_set["by"] if isinstance(data[c][0], int)):
+        if any(None in v for v in columns.values() if isinstance(v[0], int)):
             seen.add("missing integer key")
+        # A boolean key column, typed, which matches no integer key (#89).
+        for c in the_set["by"]:
+            if isinstance(data[c], dict) and data[c]["type"] == "boolean":
+                seen.add(("boolean key", fallback, outcome))
 
     assert seen >= {
         (1, False, "mean", "levels"),
@@ -310,7 +340,44 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
         (2, False, "mean", "InputError"),
         "missing key",
         "missing integer key",
+        ("boolean key", True, "levels"),
+        ("boolean key", False, "InputError"),
     }
+
+
+# Cases that state one set id twice: what does not reach the id (design §5.6, #89).
+SAME_SET_ID = [
+    ("load-set-id-search", "load-set-id-search-selected"),
+    ("load-set-id-segmented", "load-set-id-segmented-reordered"),
+    ("seg-one-column", "load-segmented-annotations"),  # a null fallback, annotations
+]
+# And what does.
+OTHER_SET_ID = [
+    ("load-set-id-search", "load-set-id-search-reordered"),
+    ("load-set-id-segmented", "load-set-id-segmented-swapped"),
+    ("load-set-id-segmented-fallback", "load-set-id-segmented-no-fallback"),
+]
+
+
+@pytest.mark.core
+def test_every_file_that_loads_states_its_set_id_and_the_cases_cover_what_reaches_it():
+    kinds = set()
+    for path in CASES:
+        case = json.loads(path.read_text(encoding="utf-8"))
+        if "models" not in case["expect"]:
+            continue
+        assert "set_id" in case["expect"], path.stem
+        file = case["file"] if isinstance(case["file"], str) else case["file"]["path"]
+        doc = json.loads((CORPUS / file).read_text(encoding="utf-8"))
+        kinds.add(doc["set"]["kind"] if "set" in doc else None)
+        assert (case["expect"]["set_id"] is None) == ("set" not in doc), path.stem
+
+    assert kinds == {None, "collection", "search", "segmented"}
+    for a, b in SAME_SET_ID:
+        assert _case(a)["expect"]["set_id"] == _case(b)["expect"]["set_id"], (a, b)
+        assert _case(a)["file"] != _case(b)["file"], (a, b)
+    for a, b in OTHER_SET_ID:
+        assert _case(a)["expect"]["set_id"] != _case(b)["expect"]["set_id"], (a, b)
 
 
 @pytest.mark.core
@@ -395,4 +462,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 51
+    assert len(checked) == 61

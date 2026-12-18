@@ -58,6 +58,13 @@ DESIGN_IDS = {
     "default_rate": "sha256:28a8672dbc62a2a0d05b178a03828643b647f52f3ec1e677071c70e65ca20bff",
     "churn": "sha256:a93c5d9a51dd8e338d94b84f02205263454d796671c277149c67657624dc1d04",
 }
+# The set ids of three example files, as tests/test_modelset.py and tests/test_segmented.py
+# store them (computed there with hashlib over design §5.6's document).
+SET_IDS = {
+    "design-example": "sha256:b7027399dd8a2a5579398b35a41f1c1adc02659af6b4d651f07491ef07c5c4f0",
+    "search": "sha256:685e004f6d2f13fe04c2374fe09c110d909d16b18fbbee395e7cb858f91d4a45",
+    "segmented": "sha256:4a1231438640860f746e82fc577cae8eab8f5a902539a5bf4b9708b8802303d9",
+}
 
 # Design §7.3's limits.
 MAX_BYTES = 64 * 1024 * 1024
@@ -95,6 +102,31 @@ def canonical(value) -> str:
 
 def identity(spec: dict) -> str:
     text = canonical({"dazmodel": 1, "spec": spec})
+    return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def set_identity(doc: dict) -> str | None:
+    """Design §5.6's set id of a file, None without a ``set`` block.
+
+    The canonical form of ``{"dazmodel": 1, "models": [<ids>], "set": {...}}``, the set
+    holding ``kind``, ``entries``, ``search`` and ``incumbent`` as the file has them. A
+    segmented set adds ``by`` sorted, its routes as ``key`` and ``id`` alone sorted by their
+    canonical form, and ``fallback`` when it is an id, and sorts the model ids; any other
+    kind keeps the model ids in file order.
+    """
+    the_set = doc.get("set")
+    if the_set is None:
+        return None
+    body = {k: the_set[k] for k in ("kind", "entries", "search", "incumbent") if k in the_set}
+    models = [m["id"] for m in doc["models"]]
+    if the_set["kind"] == "segmented":
+        models.sort()
+        body["by"] = sorted(the_set["by"])
+        routes = [{"key": r["key"], "id": r["id"]} for r in the_set["routes"]]
+        body["routes"] = sorted(routes, key=canonical)
+        if the_set.get("fallback") is not None:
+            body["fallback"] = the_set["fallback"]
+    text = canonical({"dazmodel": 1, "models": models, "set": body})
     return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
@@ -198,8 +230,9 @@ class Corpus:
 
 
 def loads(doc: dict) -> dict:
-    """What a valid file's case expects of loading: its models' names and ids, in order."""
-    return {"models": [[m["name"], m["id"]] for m in doc["models"]]}
+    """What a valid file's case expects of loading: its models' names and ids, in order, and
+    its set id (None without a set block)."""
+    return {"models": [[m["name"], m["id"]] for m in doc["models"]], "set_id": set_identity(doc)}
 
 
 def refused(error: str, pointers=None, **fields) -> dict:
@@ -1164,6 +1197,8 @@ def design_example(corpus: Corpus) -> None:
     for m in doc["models"]:
         if identity(m["spec"]) != DESIGN_IDS[m["name"]] or m["id"] != DESIGN_IDS[m["name"]]:
             raise AssertionError(f"design §11's id of {m['name']} is not this script's")
+    if set_identity(doc) != SET_IDS["design-example"]:
+        raise AssertionError("design-example.json's stored set id is not this script's")
     path = corpus.file("design-example", DESIGN_EXAMPLE.read_bytes())
     corpus.case("design-example", "design §11's file loads, with §11's ids", path,
                 expect=loads(doc))  # fmt: skip
@@ -1832,6 +1867,45 @@ def segmented(corpus: Corpus) -> None:
         expect={**loads(doc), **refused("InputError", series=None, period=None)},
     )
 
+    # A boolean key column (a typed column, conformance/README.md) matches no integer key:
+    # true is not 1 (design §5.6). With a fallback every row is the fallback's; without one,
+    # an InputError names the column. The same column as integers routes each row.
+    flags = {"x": SEG_DATA["x"][:4], "income": SEG_DATA["income"][:4]}
+    booleans = {**flags, "band": {"type": "boolean", "values": [True, False, True, False]}}
+    integers = {**flags, "band": {"type": "integer", "values": [1, 0, 1, 0]}}
+    by_band = [((1,), retail), ((0,), sme)]
+    doc = document(retail, sme, pooled, set_=_seg_set(["band"], by_band, pooled))
+    path = corpus.file("seg-integer-key-fallback", doc)
+    corpus.case(
+        "seg-boolean-key-fallback",
+        "a boolean key column matches no integer key (true is not 1): the fallback scores "
+        "every row",
+        path,
+        predict={"data": booleans},
+        expect={**loads(doc), "prediction": _statsmodels_prediction(
+            pooled_res, seg_exog(flags), levels, kind="OLS")},
+        oracles=oracles,
+    )  # fmt: skip
+    band = [1, 0, 1, 0]
+    corpus.case(
+        "seg-integer-key-fallback",
+        "an integer key column routes 1 and 0 to their models, which a boolean one does not",
+        path,
+        predict={"data": integers},
+        expect={**loads(doc), "prediction": _routed(4, [
+            part(retail_res, {**flags, "band": band}, 1, "band"),
+            part(sme_res, {**flags, "band": band}, 0, "band")], levels)},
+        oracles=oracles,
+    )  # fmt: skip
+    doc = document(retail, sme, set_=_seg_set(["band"], by_band))
+    corpus.case(
+        "seg-boolean-key-unmatched",
+        "a boolean key column with no fallback: an InputError naming the key column",
+        corpus.file("seg-integer-key", doc),
+        predict={"data": booleans},
+        expect={**loads(doc), **refused("InputError", series="band", period=None)},
+    )
+
     # Loading: a route's annotation is kept, a null fallback is none.
     base = document(retail, sme, set_=_seg_set(
         ["segment"], [(("retail",), retail), (("sme",), sme)], x_note="ignored"))  # fmt: skip
@@ -1927,6 +2001,76 @@ def segmented(corpus: Corpus) -> None:
                 expect=refused("UnsupportedError"))  # fmt: skip
 
 
+# --- set ids (design §5.6) --------------------------------------------------------------------
+
+
+def set_ids(corpus: Corpus) -> None:
+    """Set ids, against the ids the test suite stores, and what does and does not reach them."""
+    docs = {}
+    for name in ("search", "segmented"):
+        docs[name] = json.loads((ROOT / "tests" / "files" / f"{name}.json").read_text("utf-8"))
+        if set_identity(docs[name]) != SET_IDS[name]:
+            raise AssertionError(f"{name}.json's stored set id is not this script's")
+        corpus.case(f"load-set-id-{name}", f"a {docs[name]['set']['kind']} set's id, as the "
+                    "test suite stores it", corpus.file(f"load-set-id-{name}", docs[name]),
+                    expect=loads(docs[name]))  # fmt: skip
+
+    def variant(name, base, description, edit) -> str:
+        doc = json.loads(json.dumps(docs[base]))
+        edit(doc)
+        corpus.case(name, description, corpus.file(name, doc), expect=loads(doc))
+        return set_identity(doc)
+
+    def same(a, b, should):
+        if (a == b) != should:
+            raise AssertionError(f"set ids {a} and {b}: {'not ' if should else ''}the same")
+
+    def chosen(doc):
+        doc["set"].update(selected={"id": doc["models"][1]["id"], "reviewer": "pb"},
+                          full_results="elsewhere.parquet", x_note=[1, 2])  # fmt: skip
+        doc["models"][0]["name"] = "m1_renamed"
+
+    same(variant("load-set-id-search-selected", "search", "a choice, the full results, an "
+                 "unknown key of the set and a model's name do not reach the set id", chosen),
+         SET_IDS["search"], True)  # fmt: skip
+    same(variant("load-set-id-search-reordered", "search", "outside a segmented set, the "
+                 "models' order in the file reaches the set id", lambda d: d["models"].reverse()),
+         SET_IDS["search"], False)  # fmt: skip
+
+    def reordered(doc):
+        the_set = doc["set"]
+        doc["models"].reverse()
+        the_set["by"].reverse()
+        the_set["routes"] = [{"key": dict(reversed(r["key"].items())), "id": r["id"]}
+                             for r in reversed(the_set["routes"])]  # fmt: skip
+        del the_set["x_set_note"]
+
+    def swapped(doc):
+        routes = doc["set"]["routes"]
+        routes[0]["id"], routes[1]["id"] = routes[1]["id"], routes[0]["id"]
+
+    same(variant("load-set-id-segmented-reordered", "segmented", "a segmented set's models, "
+                 "by columns, routes and keys in another order, without annotations: the same "
+                 "set id", reordered), SET_IDS["segmented"], True)  # fmt: skip
+    same(variant("load-set-id-segmented-swapped", "segmented", "two routes' models swapped: "
+                 "another set id", swapped), SET_IDS["segmented"], False)  # fmt: skip
+
+    def fallback(model):
+        def edit(doc):
+            pooled = doc["models"].pop()
+            if doc["set"].pop("fallback") != pooled["id"]:
+                raise AssertionError("segmented.json's fallback is not its last model")
+            if model is not None:
+                doc["set"]["fallback"] = doc["models"][model]["id"]
+
+        return edit
+
+    same(variant("load-set-id-segmented-fallback", "segmented", "a fallback that a route also "
+                 "takes", fallback(2)),
+         variant("load-set-id-segmented-no-fallback", "segmented", "the same set without its "
+                 "fallback: another set id", fallback(None)), False)  # fmt: skip
+
+
 def main(argv: list[str]) -> None:
     directory = Path(argv[1]) if len(argv) > 1 else ROOT / "conformance"
     corpus = Corpus()
@@ -1934,6 +2078,7 @@ def main(argv: list[str]) -> None:
     time_series(corpus)
     refusals(corpus)
     segmented(corpus)
+    set_ids(corpus)
     corpus.write(directory)
     print(f"{len(corpus.cases)} cases, {len(corpus.files)} files in {directory}")
 

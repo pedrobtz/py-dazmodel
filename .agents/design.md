@@ -1839,6 +1839,14 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   is checked by its class. A `ValidationError` must report exactly the
   JSON pointers listed, in any order. An `InputError` must report its
   `series` and `period`.
+  Settled 2026-12-18 (#89, D19): a case also expects the set id
+  (`expect.set_id`, `null` without a `set` block) of every file that
+  loads, which the generator computes with `hashlib` from §5.6 and checks
+  against the ids the test suite stores; and a column of `data` may be
+  typed, `{"type": "number" | "integer" | "string" | "boolean", "values":
+  [...]}`, so a boolean key column is a case. Each `expect` field is
+  compared only when the case has it, so a later field (`expect.model`,
+  #87) is added without touching the cases before it.
 - **Tolerance.** Numbers agree when |got − expected| ≤ 1e-12 ·
   |expected| + 1e-14. The absolute part covers values near 0, such as a
   bound found by cancellation; on the corpus, `dazmodel`'s worst relative
@@ -2055,6 +2063,10 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
 - **D18, a lagged target** (2026-12-17, Stage 15, #45): with `time`, a
   term on the target's own series is refused (§5.3), as `dazflow`
   refuses such a driver, until recursive scoring (#37) is designed.
+- **D19, set ids and typed columns in the conformance cases**
+  (2026-12-18, #89): every case of a file that loads states its set id,
+  and a case's column may name its JSON type, so the set id's rules and
+  "a boolean matches nothing" are part of the contract (§12).
 
 ## 16. Roadmap
 

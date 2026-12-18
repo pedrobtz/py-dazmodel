@@ -1,0 +1,29 @@
+{
+ "case": "load-set-id-segmented-fallback",
+ "description": "a fallback that a route also takes",
+ "file": "files/load-set-id-segmented-fallback.json",
+ "expect": {
+  "models": [
+   [
+    "retail_north",
+    "sha256:4ac4e3db4eaee15bb71b52d815746091ff2bde2a2dcf34cd52624bb35bc61977"
+   ],
+   [
+    "retail_south",
+    "sha256:625fa6e0a01f6cb4078f3f62d5bd77ca553cafe64f87a869123d59c766d96db3"
+   ],
+   [
+    "sme",
+    "sha256:d8b3b0e11e3c2db1bfa7e189fe9f648043bd3227aef32801b0ffad194989c00a"
+   ]
+  ],
+  "set_id": "sha256:314be07a90946ec7942c686ef6bacbb04d85fce2a5d6f90217f9fc198a899bab"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

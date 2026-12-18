@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Conformance
+
+- Every case of a file that loads states its set id (`expect.set_id`,
+  `null` without a `set` block), computed by the generator apart from
+  the package; new cases pin what reaches a set id and what does not
+  (a choice, names, the order of a segmented set's routes, models and
+  `by` columns), against the ids the test suite stores (#89).
+- A case's `data` column may be typed, `{"type": ..., "values": [...]}`
+  (`number`, `integer`, `string` or `boolean`), and new cases show that a
+  boolean key column matches no integer key: the fallback scores its rows,
+  or the prediction is refused without one (#89).
+
 ## 0.1.0 (2026-12-18)
 
 The first release. `dazmodel` stores fitted linear models as JSON and

@@ -1,0 +1,29 @@
+{
+ "case": "load-set-id-search",
+ "description": "a search set's id, as the test suite stores it",
+ "file": "files/load-set-id-search.json",
+ "expect": {
+  "models": [
+   [
+    "m1",
+    "sha256:400f99c9c91ffb81d3d08c726762c0f2619378e0e8d1b53e8f28487f783ab844"
+   ],
+   [
+    "m2",
+    "sha256:74295115cf28005e6ea709db7c323e873beb40b6d222fe012362edcf47821e9a"
+   ],
+   [
+    "m3",
+    "sha256:c4d22f7849f0df2440b534fd984a2b5dce0fe8fc0f7f562ff96dab2b986bbb13"
+   ]
+  ],
+  "set_id": "sha256:685e004f6d2f13fe04c2374fe09c110d909d16b18fbbee395e7cb858f91d4a45"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

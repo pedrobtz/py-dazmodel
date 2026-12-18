@@ -12,7 +12,8 @@
     "churn",
     "sha256:a93c5d9a51dd8e338d94b84f02205263454d796671c277149c67657624dc1d04"
    ]
-  ]
+  ],
+  "set_id": "sha256:b7027399dd8a2a5579398b35a41f1c1adc02659af6b4d651f07491ef07c5c4f0"
  },
  "tolerance": {
   "relative": 1e-12,

@@ -5,8 +5,8 @@ and ``cases/``, one JSON object per case, which `tools/make_conformance.py`
 in the repository writes from the oracles of design §12.1. A case names a
 file, optionally a model and a prediction to make (with no model, the set's:
 its default model, or a segmented set's routes), and what to expect: the
-models the file loads (names and ids, in order), or the error that refuses
-it, and then the prediction or the error that refuses it. An error is its
+models the file loads (names and ids, in order) and its set id, or the error that
+refuses it, and then the prediction or the error that refuses it. An error is its
 class and, for a `ValidationError`, the JSON pointers of its problems (all
 of them, in any order); for an `InputError`, its ``series`` and ``period``.
 Numbers agree when ``|got - expected| <= relative * |expected| + absolute``,
@@ -121,6 +121,8 @@ def run_case(root: Any, path: Any) -> Result:
     got = [[m.name, m.id] for m in ms]
     if got != expect["models"]:
         problems.append(f"the models are {got}, not {expect['models']}")
+    if "set_id" in expect and ms.id != expect["set_id"]:
+        problems.append(f"the set id is {ms.id!r}, not {expect['set_id']!r}")
     if "predict" not in case:
         return Result(path.stem, tuple(problems))
     target = ms[case["model"]] if "model" in case else ms
@@ -151,12 +153,35 @@ def _source(root: Path, file: Any) -> bytes:
     return data + b" " * (int(file["pad_to"]) - len(data))
 
 
+# A typed column's type, and whether its values stay a list (null as None) or become floats.
+_TYPES = {"number": False, "integer": True, "string": True, "boolean": True}
+
+
+def _typed(value: Any) -> bool:
+    """A typed column, ``{"type": <type>, "values": [...]}``: never a scenario, whose values
+    are mappings, nor columns named ``type`` and ``values``, which hold lists."""
+    return (
+        isinstance(value, Mapping)
+        and set(value) == {"type", "values"}
+        and isinstance(value["type"], str)
+        and isinstance(value["values"], list)
+    )
+
+
 def _arrays(value: Any) -> Any:
     """Lists as float arrays (null as NaN) and mappings of them, as `predict` reads them.
 
     A list holding a string is a segmented set's key column: it stays a list,
-    null in it a missing key (None), as the design's §12 says.
+    null in it a missing key (None), as the design's §12 says. A typed column
+    (`_typed`) of numbers is a float array too; of integers, strings or booleans
+    it is a list of them as written, null in it None.
     """
+    if _typed(value):
+        if value["type"] not in _TYPES:
+            raise ValueError(f"a typed column of an unknown type: {value['type']!r}")
+        if _TYPES[value["type"]]:
+            return list(value["values"])
+        return _arrays(value["values"])
     if isinstance(value, Mapping):
         return {k: _arrays(v) for k, v in value.items()}
     if isinstance(value, list):
