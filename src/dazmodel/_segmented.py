@@ -34,6 +34,9 @@ __all__ = ["KIND", "block", "is_segmented", "predict", "problems", "refuse_time"
 
 KIND = "segmented"
 
+# A key integer's magnitude is below this, as every integer of a file's (design §5.6, §7.3).
+_INTEGER_LIMIT = 2**53
+
 # The unmatched keys a message lists; the rest are counted.
 SHOWN = 5
 
@@ -182,6 +185,8 @@ def _take(column: Any, positions: np.ndarray) -> Any:
 def _keys(data: Any, by: Sequence[str], frame: bool) -> tuple[list[tuple[Token, ...]], int]:
     """Each row's key, as tokens in `by`'s order, and the number of rows."""
     columns: list[list[Token]] = []
+    if frame:
+        _inputs.flat_columns(data)
     for name in by:
         if name not in (data.columns if frame else data):
             raise InputError(
@@ -200,6 +205,11 @@ def _keys(data: Any, by: Sequence[str], frame: bool) -> tuple[list[tuple[Token, 
 
 
 # --- what loading refuses ---------------------------------------------------------------------
+
+
+def _inexact(value: Any) -> bool:
+    """An integral float of magnitude 2^53 or more, which no 64-bit integer key matches (#55)."""
+    return isinstance(value, float) and value.is_integer() and abs(value) >= _INTEGER_LIMIT
 
 
 def _kind_of(value: Any) -> str | None:
@@ -261,7 +271,17 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                     )
                 )
         for column in by:
-            kind = _kind_of(key.get(column))
+            value = key.get(column)
+            if _inexact(value) and f"{here}/key/{_escape(column)}" not in refused:
+                out.append(
+                    (
+                        f"{here}/key/{_escape(column)}",
+                        f"is {value!r}, an integer of magnitude 2^53 or more, which a double "
+                        "does not hold exactly: a key is an integer below 2^53 (design §5.6)",
+                    )
+                )
+                continue
+            kind = _kind_of(value)
             if kind is None:
                 continue
             first = kinds.setdefault(column, (kind, k))
@@ -311,10 +331,14 @@ def refuse_time(the_set: Any, models: Sequence[Any]) -> None:
         return
     timed = [m.name for m in models if m.spec.get("time") is not None]
     if timed:
+        which = (
+            f"its model {timed[0]!r} has"
+            if len(timed) == 1
+            else f"its models {', '.join(map(repr, timed))} have"
+        )
         raise UnsupportedError(
-            f"a segmented set routes the rows of one frame, and its models "
-            f"{', '.join(map(repr, timed))} have a time layer (spec.time): routing scenarios "
-            "to time-series models needs a newer dazmodel"
+            f"a segmented set routes the rows of one frame, and {which} a time layer "
+            "(spec.time): routing scenarios to time-series models needs a newer dazmodel"
         )
 
 
@@ -342,9 +366,12 @@ def block(keys: Sequence[Any], ids: Sequence[str], by: list[str], fallback: str 
         ``/set/routes/<k>/key``.
     """
     routes, wrong = [], []
+    # With no column, or a column named twice, the schema refuses set.by, and names the repeat
+    # (#75): a key's length is then not what is wrong.
+    distinct = bool(by) and len(set(by)) == len(by)
     for k, (key, model_id) in enumerate(zip(keys, ids, strict=True)):
         values = key if isinstance(key, tuple) else (key,)
-        if by and len(values) != len(by):  # with no column, the schema refuses set.by
+        if distinct and len(values) != len(by):
             wrong.append(
                 (
                     f"/set/routes/{k}/key",
@@ -399,15 +426,28 @@ def _subset(data: Any, positions: np.ndarray, frame: bool, model: Any, by: Seque
     for name in dict.fromkeys([*by, *series]):
         if name not in data:
             continue  # the model's predict names the missing column
-        column = data[name]
-        k = _length(column)
-        if k != n:
-            raise InputError(
-                f"the columns have different numbers of rows: {by[0]!r} has {n}, {name!r} has {k}",
-                series=name,
-            )
-        out[name] = _take(column, positions)
+        out[name] = _take(data[name], positions)  # its length checked by `_lengths`
     return out
+
+
+def _lengths(data: Mapping, models: Sequence[Any], by: Sequence[str], n: int) -> None:
+    """Every column some model of the set reads has the key columns' rows (#55, #77).
+
+    Checked before routing, so that a call with no row, or with no row for some model,
+    refuses what `Model.predict` on the same mapping would refuse.
+    """
+    for model in models:
+        for term in model.spec["terms"]:
+            name = term.get("series") if term["type"] == "series" else None
+            if name is None or name not in data:
+                continue
+            k = _length(data[name])
+            if k != n:
+                raise InputError(
+                    f"the columns have different numbers of rows: {by[0]!r} has {n}, {name!r} "
+                    f"has {k}",
+                    series=name,
+                )
 
 
 def predict(
@@ -438,6 +478,8 @@ def predict(
     the_set = ms.set
     by = list(the_set["by"])
     keys, n = _keys(data, by, frame)
+    if not frame:
+        _lengths(data, models, by, n)
     table = {tuple(token(r["key"][c]) for c in by): k for k, r in enumerate(the_set["routes"])}
     route_of = np.empty(n, dtype=np.intp)
     unmatched: dict[tuple, list[int]] = {}

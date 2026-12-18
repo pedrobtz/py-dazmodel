@@ -203,7 +203,7 @@ def test_predict_writes_lf_line_endings_to_the_processs_stdout_14(tmp_path):
         "import sys; from dazmodel._cli import main; "
         f"sys.exit(main(['predict', {DESIGN!r}, {path!r}, '--model', 'default_rate']))"
     )
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True)
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=120)
 
     assert (run.returncode, run.stderr) == (0, b"")
     assert run.stdout.count(b"\n") == 7 and b"\r" not in run.stdout
@@ -216,7 +216,7 @@ def test_predict_works_where_pandas_cannot_be_imported(capsys, tmp_path):
         "import sys; sys.modules['pandas'] = None; from dazmodel._cli import main; "
         f"sys.exit(main(['predict', {DESIGN!r}, {path!r}, '--model', 'default_rate']))"
     )
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
 
     assert (run.returncode, run.stderr) == (0, "")
     assert run.stdout == _run(capsys, "predict", DESIGN, path, "--model", "default_rate")[1]
@@ -234,6 +234,46 @@ def test_predict_scores_the_only_or_the_selected_model_by_default(capsys, tmp_pa
     assert _run(capsys, "predict", one, path) == by_name
     assert _run(capsys, "predict", chosen, path) == by_name
     assert _run(capsys, "predict", DESIGN, path, "--model", "sha256:a93c") == by_name
+
+
+@pytest.mark.core
+def test_model_takes_a_name_then_a_position_then_an_id_prefix_issue_72(capsys, tmp_path):
+    # Design §9: --model takes a name, position or id prefix, as `ms[key]` does; a name is
+    # tried first, then a whole number as a 0-based position, then an id prefix.
+    path = _csv(tmp_path, CUSTOMERS)
+    churn = _run(capsys, "predict", DESIGN, path, "--model", "churn")
+    assert churn[0] == 0
+
+    assert _run(capsys, "predict", DESIGN, path, "--model", "1") == churn
+    doc = example("design-example")
+    doc["models"][1]["name"] = "0"  # churn, at position 1, is named "0"
+    named = tmp_path / "named.json"
+    dm.ModelSet.from_dict(doc).save(named)
+
+    assert _run(capsys, "predict", named, path, "--model", "0") == churn  # the name, not ms[0]
+    assert _run(capsys, "predict", named, path, "--model", "1") == churn  # no "1": ms[1]
+    _refused(
+        capsys,
+        f"{named} has 2 models, so no model at position 2 (positions start at 0) and none is "
+        "named '2'",
+        "predict",
+        named,
+        path,
+        "--model",
+        "2",
+    )
+    for text in ("-1", "+1", "1.0", " 1"):  # not a whole number: a name, then not found
+        message = _library_error(lambda text=text: dm.load(named)[text])
+        _refused(capsys, message, "predict", named, path, "--model", text)
+
+
+@pytest.mark.core
+def test_the_help_says_model_takes_a_name_a_position_or_an_id_prefix_issue_72(capsys):
+    with pytest.raises(SystemExit):
+        main(["predict", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+
+    assert "a name, else a position (0 for the first model), else an id prefix" in out
 
 
 @pytest.mark.core
@@ -369,6 +409,65 @@ def test_key_cells_are_read_as_the_routes_values_are_written(capsys, tmp_path):
     _refused(capsys, message, "predict", file, path)
     ok = _csv(tmp_path, "segment,band,ltv\na, 1 ,0.5\nb,2.0,\na,1e0,1\n", "ok.csv")
     assert _run(capsys, "predict", file, ok) == (0, "mean\n1.25\n2.0\n1.5\n", "")
+
+
+@pytest.mark.core
+def test_a_cell_of_spaces_is_text_in_every_key_column_issue_75_item_10(capsys, tmp_path):
+    # Design §9: only an empty cell is a missing key; a cell of spaces is the text it holds,
+    # in an integer key column as in a string one, and matches no route.
+    file = tmp_path / "seg.json"
+    dm.segmented({("a", 1): _flat("one", 1.0)}, by=["segment", "band"]).save(file)
+    path = _csv(tmp_path, "segment,band,ltv\na,1,0.5\n  ,1,0.5\na,  ,0.5\n,,0.5\n")
+
+    message = _library_error(lambda: dm.load(file).predict(
+        {"segment": ["a", "  ", "a", None], "band": [1.0, 1.0, "  ", None],
+         "ltv": [0.5] * 4}))  # fmt: skip
+
+    assert message.startswith(
+        "set.routes has no route for the key of 3 rows: segment = '  ', band = 1 (1 row, at "
+        "position 1), segment = 'a', band = '  ' (1 row, at position 2), segment missing, "
+        "band missing (1 row, at position 3);"
+    )
+    _refused(capsys, message, "predict", file, path)
+
+
+@pytest.mark.oracle("pandas")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "customer,tenure\nc1,12\n\nc2,24\nc3,3.5\n",  # a blank line in the middle
+        "customer,tenure\nc1,12\nc2,24\nc3,3.5\n\n\n",  # blank lines at the end
+        "customer,tenure\n\nc1,12\r\n\r\nc2,24\nc3,3.5",  # after the header, CRLF, no LF
+    ],
+)
+def test_a_blank_line_after_the_header_is_skipped_as_pandas_skips_it_issue_75_item_1(
+    capsys, tmp_path, text
+):
+    path = _csv(tmp_path, text)
+    expected = dm.load(DESIGN)["churn"].predict(_read_csv(path, ("tenure",)))
+
+    code, out, err = _run(capsys, "predict", DESIGN, path, "--model", "churn")
+
+    assert expected.mean.shape == (3,)
+    assert (code, out, err) == (0, _frame_csv(expected), "")
+
+
+@pytest.mark.core
+def test_a_refusal_after_a_blank_line_names_the_line_in_the_file_issue_75_item_1(capsys, tmp_path):
+    path = _csv(tmp_path, "customer,tenure\nc1,12\n\n\nc2,x\n")
+    _refused(capsys, f"{path}: line 5: column 'tenure' holds 'x', which is not a number",
+             "predict", DESIGN, path, "--model", "churn")  # fmt: skip
+    short = _csv(tmp_path, "customer,tenure\n\nc1\n", "short.csv")
+    _refused(capsys, f"{short}: line 3 has 1 fields, but the header names 2",
+             "predict", DESIGN, short, "--model", "churn")  # fmt: skip
+    seg = tmp_path / "seg.json"
+    dm.segmented({"a": _flat("one", 1.0)}, by="segment").save(seg)
+    routed = _csv(tmp_path, "segment,ltv\na,0.5\n\na,y\n", "routed.csv")
+    _refused(capsys, f"{routed}: line 4: column 'ltv' holds 'y', which is not a number",
+             "predict", seg, routed)  # fmt: skip
+    ts = _csv(tmp_path, SCENARIOS.replace("baseline,2026Q2,4.3", "\nbaseline,2026Q2,x"), "ts.csv")
+    _refused(capsys, f"{ts}: line 4: column 'unemployment' holds 'x', which is not a number",
+             "predict", DESIGN, ts, "--model", "default_rate")  # fmt: skip
 
 
 @pytest.mark.core
@@ -612,13 +711,16 @@ def test_numbers_with_spaces_and_signs_are_read(capsys, tmp_path):
         ("\n1,2\n", "has no header row naming its columns"),
         ("tenure,tenure\n1,2\n", "has two columns named 'tenure'"),
         ("customer,tenure\nc1,12\nc2\n", ": line 3 has 1 fields, but the header names 2"),
-        (
-            "tenure\n" + "1" * 131_073 + "\n",
-            "is not a CSV file: field larger than field limit (131072)",
-        ),
+        ("tenure\n" + "1" * 131_073 + "\n", None),  # the csv module's own message
     ],
 )
 def test_a_csv_that_is_not_a_table_is_refused(capsys, tmp_path, text, problem):
+    if problem is None:  # the csv module's words, whatever the Python (#49 item 14)
+        import csv
+
+        with pytest.raises(csv.Error) as caught:
+            list(csv.reader(io.StringIO(text, newline="")))
+        problem = f"is not a CSV file: {caught.value}"
     path = _csv(tmp_path, text)
     sep = "" if problem.startswith(":") else " "
 
@@ -630,7 +732,11 @@ def test_a_csv_that_is_not_utf8_is_refused(capsys, tmp_path):
     path = tmp_path / "latin1.csv"
     path.write_bytes(b"tenure\n\xe9\n")
 
-    _refused(capsys, f"{path} is not UTF-8 text: invalid continuation byte at byte 7",
+    with pytest.raises(UnicodeDecodeError) as caught:  # the codec's words (#49 item 14)
+        b"tenure\n\xe9\n".decode("utf-8")
+    reason = caught.value.reason
+
+    _refused(capsys, f"{path} is not UTF-8 text: {reason} at byte 7",
              "predict", DESIGN, path, "--model", "churn")  # fmt: skip
 
 
@@ -707,7 +813,10 @@ def test_the_dazmodel_script_is_registered():
 @pytest.mark.core
 def test_python_m_dazmodel_runs_the_command_line(capsys):
     run = subprocess.run(
-        [sys.executable, "-m", "dazmodel", "show", DESIGN], capture_output=True, text=True
+        [sys.executable, "-m", "dazmodel", "show", DESIGN],
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
 
     assert (run.returncode, run.stdout, run.stderr) == (0, *_run(capsys, "show", DESIGN)[1:])
@@ -728,7 +837,7 @@ def test_python_m_dazmodel_exits_with_mains_code(monkeypatch, capsys):
 @pytest.mark.core
 def test_the_command_line_needs_no_pandas_to_import():
     code = "import sys, dazmodel._cli; print('pandas' in sys.modules)"
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
 
     assert run.stdout.strip() == "False", run.stderr
 
@@ -768,7 +877,7 @@ def _in_a_process(encoding: str, *argv) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
     env.update(PYTHONIOENCODING=encoding, PYTHONUTF8="0")
     code = f"import sys; from dazmodel._cli import main; sys.exit(main({list(argv)!r}))"
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env, timeout=120)
 
 
 @pytest.mark.core

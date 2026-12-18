@@ -47,6 +47,7 @@ def test_the_runner_as_a_module_passes_the_corpus():
         [sys.executable, "-m", "dazmodel.conformance", str(CORPUS)],
         capture_output=True,
         text=True,
+        timeout=600,
     )
 
     assert done.returncode == 0, done.stdout + done.stderr
@@ -295,6 +296,9 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
         data = case["predict"]["data"]
         if any(None in data[c] for c in the_set["by"] if isinstance(data[c][0], str)):
             seen.add("missing key")
+        # A missing integer key too (#55 item 12): a column of integers with a null.
+        if any(None in data[c] for c in the_set["by"] if isinstance(data[c][0], int)):
+            seen.add("missing integer key")
 
     assert seen >= {
         (1, False, "mean", "levels"),
@@ -305,6 +309,7 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
         (2, False, "link", "levels"),
         (2, False, "mean", "InputError"),
         "missing key",
+        "missing integer key",
     }
 
 
@@ -349,7 +354,7 @@ def test_regenerating_the_corpus_without_dazmodel_writes_it_again(tmp_path):
         f"sys.argv = ['make_conformance.py', {str(tmp_path)!r}]; "
         f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stdout + done.stderr
 
     for sub in ("files", "cases"):
@@ -390,4 +395,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 50
+    assert len(checked) == 51

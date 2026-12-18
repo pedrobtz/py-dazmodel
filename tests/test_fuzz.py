@@ -222,15 +222,71 @@ if hypothesis is not None:
         where = data.draw(st.sampled_from(list(paths(doc))))
         mutated = replaced(doc, where, data.draw(json_values))
         valid = jsonschema.Draft202012Validator(schema).is_valid(mutated)
+        verdicts = []
         for read in (
             lambda: ModelSet.from_dict(mutated),
             lambda: dm.load(io.BytesIO(json.dumps(mutated).encode("utf-8"))),
         ):
             try:
-                read()
-            except DazmodelError:
+                verdicts.append(read())
+            except DazmodelError as err:
+                verdicts.append(type(err))
                 continue
             assert valid, "a file jsonschema refuses was loaded"
+        # Both ways in give one verdict (#81): the same error class, or equal sets.
+        assert verdicts[0] == verdicts[1]
+
+    def _verdict(read):
+        try:
+            return read().to_dict()
+        except DazmodelError as err:
+            return type(err), err.args
+
+    _EDITS = st.lists(
+        st.tuples(st.sampled_from(["flip", "delete", "insert", "cut"]),
+                  st.floats(min_value=0, max_value=1, exclude_max=True), st.integers(0, 255)),
+        min_size=1, max_size=3,
+    )  # fmt: skip
+
+    def _edited(data: bytes, edits) -> bytes:
+        for edit, where, byte in edits:
+            i = int(where * len(data))
+            if edit == "flip":
+                data = data[:i] + bytes([data[i] ^ (1 << (byte % 8))]) + data[i + 1 :]
+            elif edit == "delete":
+                data = data[:i] + data[i + 1 :]
+            elif edit == "insert":
+                data = data[:i] + bytes([byte]) + data[i:]
+            else:
+                data = data[:i]
+            if not data:
+                break
+        return data
+
+    @pytest.mark.core
+    @given(documents(), _EDITS, st.sampled_from(["\n", "\r\n"]))
+    def test_a_valid_file_edited_byte_by_byte_gets_one_verdict_by_every_way_in_issue_49_item_12(
+        doc, edits, newline
+    ):
+        # Bytes near a valid file, read from bytes, a path, a binary file and a text file
+        # (universal newlines, a CRLF file included): `load` refuses with a DazmodelError or
+        # loads, and every way in gives the same verdict (#71).
+        import os
+        import tempfile
+
+        data = _edited(json.dumps(doc, indent=1).replace("\n", newline).encode("utf-8"), edits)
+        handle, name = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(handle, "wb") as f:
+                f.write(data)
+            verdicts = [_verdict(lambda: dm.load(io.BytesIO(data))),
+                        _verdict(lambda: dm.load(name))]  # fmt: skip
+            for mode in ({"mode": "rb"}, {"encoding": "utf-8", "errors": "replace"}):
+                with open(name, **mode) as f:
+                    verdicts.append(_verdict(lambda f=f: dm.load(f)))
+        finally:
+            os.unlink(name)
+        assert all(v == verdicts[0] for v in verdicts[1:]), verdicts
 
     def test_the_hypothesis_profiles_are_those_the_workflows_ask_for():
         # ci.yml's full profile and mutation.yml rely on these (tests/conftest.py).
@@ -243,3 +299,22 @@ if hypothesis is not None:
         assert settings.get_profile("mutation").derandomize
         chosen = settings.get_profile(os.environ.get("HYPOTHESIS_PROFILE", "quick"))
         assert settings().max_examples == chosen.max_examples
+
+    def test_most_generated_models_carry_a_check_load_rescores_issue_49_item_10():
+        # The strategy wrote a check for 98 of 911 models (44 of 538 with a time layer), so
+        # load's rescoring of generated files was thin. Derandomized, so the count is stable.
+        from _documents import model_entries
+        from hypothesis import HealthCheck, Phase, settings
+
+        counts = {True: [0, 0], False: [0, 0]}
+
+        @settings(max_examples=300, derandomize=True, database=None, phases=[Phase.generate],
+                  suppress_health_check=list(HealthCheck))  # fmt: skip
+        @given(model_entries("m"))
+        def draw(entry):
+            counts["state" in entry][0] += 1
+            counts["state" in entry][1] += "checks" in entry
+
+        draw()
+        assert sum(n for _, n in counts.values()) >= 0.3 * sum(t for t, _ in counts.values())
+        assert counts[True][1] >= 0.25 * counts[True][0], counts

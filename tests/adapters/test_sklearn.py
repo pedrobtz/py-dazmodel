@@ -329,6 +329,26 @@ def test_a_fit_on_arrays_takes_its_columns_names_from_features():
 
 
 @pytest.mark.oracle("scikit-learn", "pandas")
+def test_features_may_be_a_numpy_array_or_a_frames_columns_issue_49_item_6():
+    # A list of names, or the same names as a 1-D NumPy array or a pandas Index (X.columns).
+    from sklearn.linear_model import Ridge
+
+    rng = np.random.default_rng(7)
+    train, new = _raw(rng, 80), _raw(rng, 10)
+    est = Ridge().fit(train.to_numpy(), _target("Ridge", train, rng))
+    listed = dm.from_sklearn(est, target="y", features=["x1", "x2", "x3"], data=train)
+
+    for features in (np.array(["x1", "x2", "x3"]), train.columns):
+        model = dm.from_sklearn(est, target="y", features=features, data=train)
+        assert model == listed
+        _close(model.predict(new).mean, est.predict(new.to_numpy()))
+    with pytest.raises(TypeError, match="non-empty strings"):
+        dm.from_sklearn(est, target="y", features=np.array([1, 2, 3]))
+    with pytest.raises(TypeError, match="features is a list"):
+        dm.from_sklearn(est, target="y", features=np.array([["x1", "x2", "x3"]]))
+
+
+@pytest.mark.oracle("scikit-learn", "pandas")
 def test_features_maps_a_transformed_column_to_its_series_and_chain():
     from sklearn.linear_model import LinearRegression
 

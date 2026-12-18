@@ -1,0 +1,18 @@
+{
+ "case": "refuse-segmented-key-2-53",
+ "description": "an integer key written as a float of 2^53, which a double does not hold exactly",
+ "file": "files/refuse-segmented-key-2-53.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/set/routes/0/key/band"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

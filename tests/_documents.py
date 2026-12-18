@@ -237,7 +237,9 @@ else:
         }
         if link is not None:
             spec["link"] = link
-        if draw(st.booleans()):
+        # AR errors rarely, since no check rescores them (0.2), and a check mostly: hypothesis
+        # leans to a list's first element. 433 of 1,000 models carry one (#49 item 10: 98 of 911).
+        if draw(st.sampled_from([False, False, False, True])):
             spec["errors"] = {
                 "ar": draw(
                     st.lists(st.floats(min_value=-0.99, max_value=0.99), min_size=1, max_size=3)
@@ -274,7 +276,9 @@ else:
             with warnings.catch_warnings():  # an overflow on the way is no check either
                 warnings.simplefilter("error", RuntimeWarning)
                 mean = model.predict({"check": data} if frequency else data, levels=()).mean
-        except (dm.DazmodelError, TypeError, RuntimeWarning):
+        # Only the package's refusals and an overflow: a TypeError would hide a crash on a
+        # valid generated model (#49 item 10), which must fail the test that drew it.
+        except (dm.DazmodelError, RuntimeWarning):
             return None
         check["mean"] = mean.tolist() if frequency or rows > 1 else mean.item()
         if frequency:
@@ -286,12 +290,17 @@ else:
         spec, frequency = draw(specs())
         entry: dict[str, Any] = {"name": name, "id": dm.identity(spec), "spec": spec}
         if frequency:
+            anchor = draw(
+                st.dictionaries(names, st.lists(small, min_size=1, max_size=4), max_size=3)
+            )
+            if draw(st.booleans()):  # levels for every series the model reads, so a check can
+                read = {t["series"] for t in spec["terms"] if t["type"] == "series"}  # rescore
+                for s in sorted(read | {spec["target"]["series"]}):  # (#49 item 10)
+                    anchor[s] = draw(st.lists(st.floats(0.5, 2.0), min_size=20, max_size=24))
             entry["state"] = {
                 "origin": draw(periods(frequency)),
                 "gap": draw(floats),
-                "anchor": draw(
-                    st.dictionaries(names, st.lists(small, min_size=1, max_size=4), max_size=3)
-                ),
+                "anchor": anchor,
             }
         if draw(st.booleans()):
             entry["inputs"] = draw(
@@ -334,7 +343,7 @@ else:
                     },
                 )
             )
-        if draw(st.booleans()):
+        if draw(st.sampled_from([True, True, True, False])):  # mostly, as AR errors above
             check = draw(checks(entry, frequency))
             if check is not None:
                 entry["checks"] = [check]

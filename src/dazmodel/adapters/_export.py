@@ -298,7 +298,10 @@ def columns(terms: Any, fitted: Fitted) -> list[Column]:
     if unknown:
         raise ValidationError(
             [
-                ("", f"terms names column {c!r}, which the fitted design does not have: {listed}")
+                (
+                    "/spec/terms",
+                    f"terms names column {c!r}, which the fitted design does not have: {listed}",
+                )
                 for c in unknown
             ]
         )
@@ -486,8 +489,17 @@ def _positions(fitted: Fitted, data: _Data, need: int) -> np.ndarray:
         return np.arange(data.n - nobs, data.n)
     if rows is not None and data.index is not None:
         where: dict[Any, int] = {}
+        repeated: set[Any] = set()
         for i, label in enumerate(data.index):
-            where.setdefault(label, i)
+            if where.setdefault(label, i) != i:
+                repeated.add(label)
+        twice = next((r for r in rows if r in repeated), None)
+        if twice is not None:
+            raise InputError(
+                f"data's index has the label {twice!r} more than once, and the fit's rows are "
+                "found by their labels: give data a unique index, such as the frame the model "
+                "was fitted on"
+            )
         missing = [r for r in rows if r not in where]
         if missing:
             raise InputError(
@@ -520,14 +532,22 @@ def _through(chain: Chain, levels: np.ndarray, data: _Data, pos: np.ndarray, *, 
     """
     if data.frequency is None:
         return chain.forward(levels[pos], lag=lag, series=series)
-    first, last = int(pos.min()), int(pos.max())
-    start = first - chain.consumed - lag
-    if start < 0:
+    first = int(pos.min())
+    if first - chain.consumed - lag < 0:
         return None
-    out = chain.forward(
-        levels[start : last + 1], lag=lag, series=series, periods=data.labels[start : last + 1]
-    )
-    return out[pos - first]
+    # The levels some row reads: [p - lag - consumed, p - lag] for each row p. A period the
+    # fit dropped (a missing value) that no row reads is not read here either (#49).
+    read = np.zeros(levels.shape[0] + 1, dtype=np.int64)
+    np.add.at(read, pos - lag - chain.consumed, 1)
+    np.add.at(read, pos - lag + 1, -1)
+    mask = np.cumsum(read[:-1]) > 0
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], mask, [False]]).astype(np.int8)))
+    transformed = np.full(levels.shape[0], np.nan)
+    for a, b in zip(edges[::2].tolist(), (edges[1::2] - 1).tolist(), strict=True):
+        transformed[a + chain.consumed : b + 1] = chain.forward(
+            levels[a : b + 1], series=series, periods=data.labels[a : b + 1]
+        )
+    return transformed[pos - lag]
 
 
 def _rebuilt(cols: list[Column], fitted: Fitted, data: _Data, pos: np.ndarray) -> np.ndarray:
@@ -752,7 +772,8 @@ def export(
     inputs: dict[str, Any] = {}
     for s in drivers:
         seen = raw.columns[s][first - need[s] : last + 1] if time else raw.columns[s][pos]
-        inputs[s] = {"range": [float(np.min(seen)), float(np.max(seen))]}
+        # A period the fit dropped and no row reads may be missing (#49): the range is the rest's.
+        inputs[s] = {"range": [float(np.nanmin(seen)), float(np.nanmax(seen))]}
 
     if not time:
         model = Model(name, spec_of(cols), inputs=inputs, fit=fit, provenance=provenance)
@@ -819,7 +840,18 @@ def export(
     spec = spec_of(cols, time_layer)
     model = Model(name, spec, state, inputs=inputs, fit=fit, provenance=provenance)
     scenario = {s: [float(raw.columns[s][last])] * CHECK_HORIZON for s in drivers}
-    means = model.predict({"check": scenario}, levels=()).mean
+    try:
+        means = model.predict({"check": scenario}, levels=()).mean
+    except InputError as err:
+        # The check holds each driver at its level at the origin; a model that cannot score
+        # that path cannot score one from the origin (a growth driver whose level there is 0).
+        reason = str(err).removeprefix("scenario 'check': ")
+        raise InputError(
+            f"this model cannot score a path from the origin {origin}: with each driver held "
+            f"at its level there, {reason}",
+            series=err.series,
+            period=err.period,
+        ) from None
     check = {"input": scenario, "mean": means.tolist(), "origin": origin}
     return Model(name, spec, state, inputs=inputs, fit=fit, provenance=provenance, checks=[check])
 
@@ -864,4 +896,17 @@ def _with_start(c: Column, j: int, fitted: Fitted, data: _Data, pos: np.ndarray)
             ]
         )
     start = data.first + int(pos[k]) - int(value) + 1
+    last = _periods.ordinal(_periods.LAST[data.frequency], data.frequency)
+    if not 0 <= start <= last:
+        raise ValidationError(
+            [
+                (
+                    pointer,
+                    f"column {c.name!r} is mapped to a trend, and its fitted value at "
+                    f"{data.labels[int(pos[k])]} is {value!r}, so it counts 1 at a period "
+                    f"{'before the year 0000' if start < 0 else 'after ' + _periods.LAST[data.frequency]}"
+                    ", which no period label names: give the trend's start",
+                )
+            ]
+        )
     return Column(c.name, "trend", start=_periods.label(start, data.frequency))

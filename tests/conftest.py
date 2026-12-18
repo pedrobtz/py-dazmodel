@@ -7,7 +7,11 @@ Two markers (registered below):
 - `oracle("<distribution>", ...)`: the test needs these distributions
   (statsmodels, scikit-learn, scipy, jsonschema, dazflow, pandas). It skips
   only when one is not *installed* (its metadata), not when it fails to
-  import, so a broken install fails the test instead of skipping it.
+  import, so a broken install fails the test instead of skipping it. With
+  ``DAZMODEL_REQUIRE_ORACLES=1`` (the CI jobs that install every extra and
+  the dev group) a missing distribution fails the test instead: an oracle
+  that fell out of the lock on one leg would otherwise skip hundreds of
+  tests and leave the leg green (#49).
 """
 
 import importlib.metadata
@@ -57,11 +61,18 @@ def pytest_configure(config):
     )
 
 
+#: Set to 1 where every oracle is installed: a missing one then fails the test.
+REQUIRE_ORACLES = "DAZMODEL_REQUIRE_ORACLES"
+
+
 def pytest_runtest_setup(item):
     for marker in item.iter_markers("oracle"):
         missing = [d for d in marker.args if not installed(d)]
         if missing:
-            pytest.skip(f"needs {', '.join(missing)}; not installed")
+            reason = f"needs {', '.join(missing)}; not installed"
+            if os.environ.get(REQUIRE_ORACLES) == "1":
+                pytest.fail(f"{reason}, and {REQUIRE_ORACLES}=1 requires every oracle")
+            pytest.skip(reason)
 
 
 @pytest.fixture

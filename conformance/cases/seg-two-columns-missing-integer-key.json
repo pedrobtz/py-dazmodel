@@ -1,0 +1,47 @@
+{
+ "case": "seg-two-columns-missing-integer-key",
+ "description": "a missing (null) integer key counts as unmatched, as a missing string key does: with no fallback, an InputError naming no one series",
+ "file": "files/seg-two-columns.json",
+ "predict": {
+  "data": {
+   "region": [
+    "north",
+    "north"
+   ],
+   "band": [
+    1,
+    null
+   ],
+   "x": [
+    0.1,
+    0.2
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "north_1",
+    "sha256:b4d620bc575ab8a9fd77a629bc9a07186d8d7b626de31872fa4ea2c047e3b38c"
+   ],
+   [
+    "south_1",
+    "sha256:a505d2b7545d64b88164c88cd498f47befd9e25cb4cd8ea164f8d82f582aeb4e"
+   ],
+   [
+    "band_2",
+    "sha256:6ccea93afd3d84f087a63cf8520b7179d855078abf4ced30f112d694bce83c56"
+   ]
+  ],
+  "error": "InputError",
+  "series": null,
+  "period": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

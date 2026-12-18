@@ -1011,6 +1011,57 @@ def test_a_file_past_the_size_limit_is_refused(tmp_path):
         assert f"{MAX_BYTES} bytes" in message
 
 
+def _crlf_padded(size: int) -> bytes:
+    """The example in `size` bytes, its padding CRLF line ends, which a text file reads as LF."""
+    data = _text("design-example").encode()
+    pad = size - len(data)
+    return data + b"\r\n" * (pad // 2) + b" " * (pad % 2)
+
+
+@pytest.mark.parametrize(
+    ("size", "loads"), [(MAX_BYTES - 1, True), (MAX_BYTES, True), (MAX_BYTES + 1, False)]
+)
+def test_a_text_file_is_measured_in_its_bytes_as_a_path_is_issue_71(size, loads, tmp_path):
+    # The size limit is the file's bytes (design §7.3), whichever way it is opened: a text
+    # file's newline translation turns each CRLF into one character, which once let a file
+    # past the limit load from `open(path)` that `load(path)` refused.
+    path = tmp_path / "crlf.json"
+    path.write_bytes(_crlf_padded(size))
+    assert path.stat().st_size == size
+
+    for opened in (
+        lambda: path,
+        lambda: path.open("rb"),
+        lambda: path.open(encoding="utf-8"),
+        lambda: path.open(encoding="utf-8", newline=""),
+    ):
+        source = opened()
+        try:
+            if loads:
+                assert len(dm.load(source)) == 2
+            else:
+                with pytest.raises(ValidationError) as caught:
+                    dm.load(source)
+                assert caught.value.problems == (
+                    ("", f"the file is larger than {MAX_BYTES} bytes (64 MiB), the reader's limit"),
+                )
+        finally:
+            if hasattr(source, "close"):
+                source.close()
+
+
+def test_a_text_file_is_read_as_its_bytes_whatever_its_encoding_issue_71(tmp_path):
+    # As `save` writes UTF-8 bytes to a text file's buffer (#62), `load` reads them from it: a
+    # file opened as cp1252 holds the UTF-8 bytes a path gives, and loads the same.
+    path = tmp_path / "name.json"
+    doc = example("design-example")
+    doc["models"][0]["description"] = "caf\u00e9 \u2013 \u00fc"
+    path.write_bytes(json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+
+    with path.open(encoding="cp1252") as text:
+        assert dm.load(text).to_dict() == dm.load(path).to_dict()
+
+
 def _simulated(draws: int) -> dict:
     doc = example("time-series")
     doc["models"][0]["spec"]["time"]["draws"] = draws
@@ -1236,21 +1287,44 @@ def test_a_set_block_refusal_keeps_the_first_hundred_problems_issue_67(n):
         assert problems[-1] == ("", "and 1 more problem")
 
 
-def test_many_models_with_many_problems_are_reported_in_linear_time_issue_67():
-    """400 models of 500 problems each: the index makes it 0.5 s; the scans took about 25 s."""
+def _scaling(run, n: int) -> float:
+    """How much longer `run(4 n)` takes than `run(n)`: about 4 when linear, 16 when quadratic.
+
+    The least of three timings each (#81 item 3): a ratio of two runs on one machine, not a
+    wall-clock bound, which a slow runner would fail on linear code.
+    """
     import time
 
+    def best(k: int) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            run(k)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    return best(4 * n) / best(n)
+
+
+def _many_models(k: int) -> str:
     entry = _bad_document(500)["models"][0]
-    doc = {"schema": "dazmodel/1", "models": [dict(entry, name=f"m{i}") for i in range(400)]}
-    text = json.dumps(doc)
+    return json.dumps({"schema": "dazmodel/1",
+                       "models": [dict(entry, name=f"m{i}") for i in range(k)]})  # fmt: skip
 
-    start = time.perf_counter()
+
+def test_many_models_with_many_problems_are_reported_in_linear_time_issue_67():
+    """400 models of 500 problems each: the scans were quadratic, some 25 s; now linear."""
     with pytest.raises(ValidationError) as caught:
-        _load_text(text)
-    elapsed = time.perf_counter() - start
-
+        _load_text(_many_models(400))
     assert caught.value.problems[-1] == ("", f"and {400 * 500 + 399 - PROBLEM_LIMIT} more problems")
-    assert elapsed < 8
+
+    def run(k):
+        text = _many_models(k)
+        with pytest.raises(ValidationError):
+            _load_text(text)
+
+    ratio = _scaling(run, 50)
+    assert ratio < 8, f"4 times the models took {ratio:.1f} times as long: quadratic"
 
 
 # --- set.by (design §5.6, §7.3, #52) ----------------------------------------------------------
@@ -1304,21 +1378,21 @@ def test_by_past_the_limit_is_refused_at_set_by_by_every_way_in_issue_52():
 
 def test_a_long_by_is_refused_in_linear_time_issue_52():
     """`uniqueItems` and the key checks were quadratic: 16,000 columns took 32 s (#52)."""
-    import time
-
     _, doc = _by(200_000)
     doc["set"]["by"][-1] = "c0"  # one repeated column, found too
-    text = json.dumps(doc)
 
-    start = time.perf_counter()
-    problems = _problems(text)
-    elapsed = time.perf_counter() - start
-
-    assert problems == [
+    assert _problems(json.dumps(doc)) == [
         ("/set/by", f"has 200000 items; at most {BY_LIMIT} allowed"),
         ("/set/by/199999", '"c0" repeats /set/by/0'),
     ]
-    assert elapsed < 20, f"{elapsed:.1f} s: quadratic in the columns"
+
+    def run(k):
+        _, doc = _by(k)
+        doc["set"]["by"][-1] = "c0"
+        _problems(json.dumps(doc))
+
+    ratio = _scaling(run, 25_000)
+    assert ratio < 8, f"4 times the columns took {ratio:.1f} times as long: quadratic"
 
 
 # --- a simulated check's draws times periods (design §7.3, §8.6, #42) -------------------------
@@ -1451,11 +1525,13 @@ def _timed_entry(chain: list, time: dict, anchor: list, periods: int, mean: floa
         "target": {"series": "y", "chain": chain},
         "terms": [{"name": "c", "type": "const", "estimate": 0.0 if mean != 2.25 else 1.0}],
         "uncertainty": _SD0 if time["correction"] != "smearing" else None,
-        "time": {"frequency": "Y", "anchoring": {"rule": "none"}, **time},
+        "time": {"frequency": "M", "anchoring": {"rule": "none"}, **time},
     }
+    # Monthly from 0001-12: up to 119,976 periods fit before 9999-12, the last a label names.
     return {"name": "m", "id": dm.identity(spec), "spec": spec,
-            "state": {"origin": "2025", "gap": 0.0, "anchor": {"y": anchor}},
-            "checks": [{"origin": "2025", "input": {"z": [0.0] * periods}, "mean": [mean] * periods}]}  # fmt: skip
+            "state": {"origin": "0001-12", "gap": 0.0, "anchor": {"y": anchor}},
+            "checks": [{"origin": "0001-12", "input": {"z": [0.0] * periods},
+                        "mean": [mean] * periods}]}  # fmt: skip
 
 
 def _smeared(residuals: int, periods: int) -> dict:

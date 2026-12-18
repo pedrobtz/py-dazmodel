@@ -160,6 +160,8 @@ jobs:
           --cov-report=term-missing --cov-fail-under=100
         env:
           HYPOTHESIS_PROFILE: quick
+          # Every oracle is installed here: a missing one fails its tests, never skips them.
+          DAZMODEL_REQUIRE_ORACLES: "1"
 
   test:
     needs: changes
@@ -185,6 +187,7 @@ jobs:
           --cov-report=term-missing --cov-fail-under=100
         env:
           HYPOTHESIS_PROFILE: full
+          DAZMODEL_REQUIRE_ORACLES: "1"
 
   lowest:
     needs: changes
@@ -199,6 +202,7 @@ jobs:
       - run: uv run --resolution lowest-direct --isolated --all-extras pytest
         env:
           HYPOTHESIS_PROFILE: full
+          DAZMODEL_REQUIRE_ORACLES: "1"
       - name: Versions resolved
         run: >-
           uv run --resolution lowest-direct --isolated --all-extras python -c
@@ -225,6 +229,7 @@ jobs:
           tests/test_fuzz.py tests/test_schema.py --cov=dazmodel --cov-branch --cov-report=
         env:
           HYPOTHESIS_PROFILE: full
+          DAZMODEL_REQUIRE_ORACLES: "1"
       - run: >-
           uv run --frozen --all-extras coverage report --show-missing
           --include='*/dazmodel/_json.py,*/dazmodel/_schema.py' --fail-under=87

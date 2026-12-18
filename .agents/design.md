@@ -702,10 +702,30 @@ periods are of the model's frequency (§5.4); `set.entries` and
 `set.selected` name models of the file (§5.6); each model id appears
 once (§5.2); a segmented set's routes and fallback name models of the
 file, its keys have exactly the `by` columns, one route per key and one
-type per column, and every model is routed to (§5.6); and, last, each
-check rescores (§8.6). `dazmodel`'s validator is
+type per column, every model is routed to, and an integer key is below
+2^53 in magnitude, written as an integer or as an integral float (§5.6);
+and, last, each check rescores (§8.6). `dazmodel`'s validator is
 its own interpreter of the subset of JSON Schema 2020-12 the schema uses;
 `jsonschema` is only its test oracle.
+
+Settled 2026-12-18 (review's suggestions):
+
+- **An integral float key of 2^53 or more** (`1e300`,
+  `9007199254740992.0`) is refused at `/set/routes/<k>/key/<column>`
+  (#55 item 2): the schema's `integer` takes integral floats, so the
+  token rule above did not reach it, and a reader with 64-bit integer
+  keys cannot hold it. 2^53 − 1 loads; conformance cases pin both sides.
+- **A text file is read as its bytes** (#71): `load` of a file opened in
+  text mode reads its binary buffer, so the size limit counts bytes and
+  the parser decodes UTF-8 itself, whatever the file's encoding and
+  newline settings; a `StringIO`, which has no buffer, is its text
+  encoded as UTF-8.
+- **`_limits.VARIANCE`**, 1e-12, is the relative rounding a prediction
+  variance may carry below 0 (§8.5). It is a tolerance, not a limit, and
+  is tested on both sides of it.
+- **Every way in gives one verdict** (#81 item 1): `ModelSet.from_dict`,
+  `load` of a path, of bytes and of a text file agree on every generated
+  file and its byte edits.
 
 ## 8. Scoring semantics
 
@@ -782,6 +802,34 @@ Settled 2026-12-17 (Stage 15, review):
   with nothing and an infinity with every level (|a − ∞| ≤ 1e-12 · ∞), so
   an infinite level was taken as agreeing.
 
+Settled 2026-12-18 (review's suggestions, #74, #49, #75):
+
+- **A boolean column is a 0/1 indicator** (#74), in `data`, a scenario
+  and `history`: `True` is 1 and `False` is 0, as statsmodels and
+  scikit-learn read the column the model was fitted on (`get_dummies`
+  writes booleans). A JSON `true` in a file stays refused (§7.3): the
+  file states numbers. Reason: refusing it made every model fitted on
+  dummies unscorable on the frame it was fitted from.
+- **An empty mapping is one row, or one period** (#49 item 7): a model
+  whose terms read no series scores `predict({})` once, and `{"s": {}}`
+  once per scenario. Reason: an intercept-only model's check stores
+  `{"input": {}}`, which the adapters write, and a refusal would make it
+  unloadable.
+- **History adds levels before the anchor, never replaces them** (#49
+  item 7): where both give a level, they must agree (above) and the
+  anchor's is used; `history` only adds earlier levels. Reason: a
+  forecast then never depends on the last bits of a history that agrees,
+  so §8.6's "a history could not change the result" holds exactly.
+- **A scenario that runs past 9999** (the last period a label names,
+  `_periods.LAST`) is an `InputError` naming the scenario and that
+  period, for a mapping as for a frame (#49 item 7).
+- **MultiIndex columns** are refused with a message that says to flatten
+  them (#75 item 3), in `data`, a scenario, `history` and a segmented
+  set's keys: a series is named by one string.
+- **An integer past 64 bits** in a column, which NumPy holds only as an
+  object, is an `InputError` that names it and says to give floats (#75
+  item 9).
+
 ### 8.2 The linear predictor and the link
 
 η = Σ estimate × term value, with the constant and trend as terms.
@@ -808,6 +856,13 @@ p is p − start + 1, counted in periods (1 at its start); a `series` term
 reads its levels up to the origin (§8.1) then the scenario's path,
 through its chain, and its value at p is the chain's at p − lag. A
 non-finite value is an `InputError` naming the period.
+
+Settled 2026-12-18 (review's suggestions, #75 item 4, decided): a
+finite mean whose bound is not finite (η = 700 under a log link) is
+refused, naming the bound and level; with `levels=()` the same row
+scores. The default levels are asked for unless the caller says
+otherwise, so they decide whether that row comes back: a bound that
+overflows is stated, never returned as `inf`.
 
 ### 8.3 Anchoring
 
@@ -924,6 +979,12 @@ Settled 2026-12-17 (Stage 5). Where the table left a number open,
   `levels` or the global random state. `dazflow` reads σ from the widest
   interval, so its forecast equals this one when its intervals encode σ
   exactly; the tests give it one that does.
+  Settled 2026-12-18 (review's suggestions, #75 item 5, decided): since
+  the draws are `(draws, H)` in row order, a scenario's length decides
+  which numbers each horizon gets, so the horizon-1 mean of a 2-period
+  scenario differs from a 4-period one's by its Monte Carlo error
+  (0.032538 against 0.032528). It is `dazflow`'s order, and the mean
+  depends only on `seed`, `draws` and the scenario.
 - **No uncertainty.** `none` and `smearing` score without
   `uncertainty`; the other three need it (§5.3). `what="link"` returns
   z with bounds z ∓ q·σ, horizon by horizon, on the model's scale.
@@ -981,6 +1042,30 @@ there, and statsmodels returns a different interval for OLS (both, with
   there, where its error is below 1e-15; the normal quantile is the
   standard library's `NormalDist().inv_cdf`. Both equal scipy to a
   relative 1e-12 over levels 0.5 to 0.999 and df 1 to 10^6.
+
+Settled 2026-12-18 (review's suggestions, #49, #73, #75):
+
+- **A variance negative only by rounding is the residual variance** (#49
+  item 1): where x′Σx is negative but no further below 0 than
+  `_limits.VARIANCE` (1e-12) × |x|′|Σ||x|, the rounding x′Σx can carry, it
+  is taken as 0. A larger negative is refused as above, naming the row's
+  position, or the scenario and period with a time layer. Reason: §5.3's
+  fitted covariances are semi-definite only up to rounding, and a
+  collinear direction gave −5.7e-22 on a positive definite matrix.
+- **Levels** are binary64 numbers (#75 item 7): a 0-d array is one
+  level; a `float32` level is refused, naming what it is as a double,
+  since its column would be named `0.949999988079071`; a level whose
+  quantile, at 1 − (1 − level)/2, rounds to 1 is refused as too close to
+  1 (#49 item 7). Every refusal is an `InputError`.
+- **`Prediction(...)`** checks what it is given (#73): levels as above,
+  and an index with one label per row; it cannot be deleted from (#75
+  item 6).
+- **The t quantile below 1 degree of freedom** (#49 item 4) uses the
+  tail's logarithmic form once t/sqrt(df) passes 1e100, where t² would
+  overflow, and is infinite where the quantile passes the largest
+  double (below about 0.003 df at the default levels); an infinite bound
+  is then refused as above. mpmath is its oracle there, scipy being
+  wrong below about 0.05 df. The schema's `df > 0` is kept.
 
 ### 8.6 Checks
 
@@ -1085,6 +1170,15 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   route, `model 'sme' (segment = 'sme'): `, or `model 'pooled'
   (fallback): `, and name positions in `data`, not in the route's rows.
   The notes follow the routes' order, then the fallback's.
+  Settled 2026-12-18 (review's suggestions, #55 item 8, decided): when
+  rows of two routes are both refused, the error raised is the first
+  route's in `set.routes` order, which may name a later row than the
+  other's. Each message is right, and the order is the one the notes
+  follow.
+- **Column lengths** (#55 item 5): a mapping's columns are checked
+  against the key columns' length before any row is routed, so a column
+  no called model reads (or a call with no row) is refused as
+  `Model.predict` refuses it, naming both columns.
 - The prediction's `origin`, `scenario` and `period` are None; a frame's
   index is kept, so `frame()` is indexed like `data`.
 
@@ -1257,7 +1351,7 @@ else can be known about it without writing).
 
 The command line covers the same: `dazmodel show models.json` (the
 table), `dazmodel validate models.json` and
-`dazmodel predict models.json scenarios.csv [--model NAME]`, where the
+`dazmodel predict models.json scenarios.csv [--model MODEL]`, where the
 CSV is long, with a `scenario` column for time-series models.
 
 - Settled 2026-12-17 (Stage 9), the coefficients and the equation:
@@ -1301,9 +1395,15 @@ CSV is long, with a `scenario` column for time-series models.
     characters, terms are counted and numbers are printed with `.6g`.
     Last, each model's full id and its equation.
   - **`validate FILE`** prints `FILE: valid, N models (names)`.
-  - **`predict FILE CSV [--model NAME]`** scores the default model, or
+  - **`predict FILE CSV [--model MODEL]`** scores the default model, or
     the one `--model` names (a name, position or id prefix, as
-    `ms[key]` takes it). Its output equals `Prediction.frame()` written
+    `ms[key]` takes it). Settled 2026-12-18 (third review, #72): the
+    argument is always text, so it is tried as a name first, then, when
+    it is a whole number (`[0-9]+`), as a 0-based position (`--model 0`
+    is `ms[0]`), then as an id prefix; a model named `"0"` is found by
+    its name before `ms[0]`, since a name is what a file's reader sees
+    (`show`). A position past the end is refused naming the count.
+    Its output equals `Prediction.frame()` written
     by pandas' `to_csv(index=False)`, character for character: numbers
     in shortest round-trip form, with `\n` line endings. Settled
     2026-12-17 (Stage 12): `\n` on every platform, Windows included,
@@ -1321,7 +1421,10 @@ CSV is long, with a `scenario` column for time-series models.
     A time-series model needs a `scenario` column. Its rows are each
     scenario's periods after the origin, in order, and scenarios come in
     their first appearance's order. An optional `period` column is
-    checked against those periods. The series the model reads must hold
+    checked against those periods. Settled 2026-12-18 (third review,
+    #75): a blank line after the header is skipped, as `pandas.read_csv`
+    skips it, so a blank line in the middle no longer refuses the file.
+    The series the model reads must hold
     decimal numbers; other columns are not looked at. A CSV with no
     header, two columns of one name, a row of the wrong length, a value
     that is not a number or bytes that are not UTF-8 is refused, naming
@@ -1361,12 +1464,21 @@ CSV is long, with a `scenario` column for time-series models.
     are `ms.set["routes"]`), `save`, `to_dict`, `from_dict`, equality and
     pickling are as for any set.
   - **The command line.** `dazmodel predict FILE CSV` on a segmented
-    file routes the CSV's rows, with no `--model`; `--model NAME` scores
-    every row with that model, as `ms[NAME].predict` does. A key
+    file routes the CSV's rows, with no `--model`; `--model MODEL` scores
+    every row with that model, as `ms[MODEL].predict` does. A key
     column's cells are read as the routes' values are written: as text
     where they are strings, as numbers where they are integers (a cell
     that is no number is kept as text, and matches nothing); an empty
-    cell is missing, as pandas reads it. In a column a model reads, an
+    cell is missing, as pandas reads it. Settled 2026-12-18 (third
+    review, #75 item 10): only an empty cell is missing, in every key
+    column; a cell of spaces is the text it holds, in an integer column
+    as in a string one, so one rule reads every key cell. Settled
+    2026-12-18 (#75 item 2): a cell `NA` is the text `"NA"` here, which
+    `pandas.read_csv` reads as missing unless `keep_default_na=False`;
+    the command line reads no text as missing but the empty cell, so a
+    route keyed `"NA"` (Namibia) is reached from a CSV, and a caller who
+    reads the CSV with pandas passes `keep_default_na=False` to route
+    alike. In a column a model reads, an
     empty cell is a missing value, refused by the model that scores its
     row (position k is line k + 2), and other text is refused naming its
     line, as for one model. `show` says `segmented by <columns>` in its
@@ -1486,6 +1598,29 @@ the time layer, ranges and checks.
   **One check** (§8.6): without a time layer, the first five rows the fit
   used (or fewer); with one, a single scenario holding each driver at its
   origin level for four periods. Its `mean` is `Model.predict`'s, exact.
+
+Settled 2026-12-18 (review's suggestions, #49 items 5 and 6, #75 item 11):
+
+- **The constant is read from the fit** (#75 item 11, decided): a column
+  left out of `terms` whose fitted values are all 1 is the constant even
+  when `data` holds a column of that name that varies on new rows; name
+  it in `terms` to make it a series. Reason: statsmodels' design has no
+  other mark of the constant, and `data` is read only for parity.
+- **Refusals, never raw exceptions** (#49 item 5): a fit with no
+  `cov_type` (`fit_regularized()`) is an `UnsupportedError` that says to
+  export `fit()`'s results; a HAC fit whose `maxlags` is not an integer
+  is one that says to fit with an integer; a trend whose fitted count
+  puts its period 1 before 0000 or after 9999 is refused at its term,
+  saying to give `start`.
+- **Messages that name the cause** (#49 item 6): a repeated index label
+  the fit uses is an `InputError` saying to give a unique index; with a
+  time layer, a missing level at a period no chain or lag reads is not
+  read; the export's own check, when it cannot score the origin's path
+  (a `growth` driver at 0), says that, without naming a scenario the
+  caller never passed; an unknown `terms` or `features` column is
+  reported at `/spec/terms`; `features` may be any sequence of names, a
+  NumPy array or a pandas Index included. The probe of `from_sklearn`
+  without `data` stays as above (#85).
 
 Settled 2026-12-17 (Stage 8), `from_sklearn`, exported as
 `dm.from_sklearn` and from `dazmodel.adapters`, which imports without

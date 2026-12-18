@@ -1791,6 +1791,14 @@ def segmented(corpus: Corpus) -> None:
         predict={"data": {"region": ["north", "east"], "band": [1, 1], "x": [0.1, 0.2]}},
         expect={**loads(doc), **refused("InputError", series=None, period=None)},
     )
+    corpus.case(
+        "seg-two-columns-missing-integer-key",
+        "a missing (null) integer key counts as unmatched, as a missing string key does: with "
+        "no fallback, an InputError naming no one series",
+        path,
+        predict={"data": {"region": ["north", "north"], "band": [1, None], "x": [0.1, 0.2]}},
+        expect={**loads(doc), **refused("InputError", series=None, period=None)},
+    )
 
     # A model without uncertainty: the set has no intervals by default, and refuses levels.
     est = _sklearn("linear", np.array([0.9, -0.08, 0.04]))
@@ -1864,6 +1872,20 @@ def segmented(corpus: Corpus) -> None:
     refuse("refuse-segmented-unreached-model", "a model no route takes and not the fallback",
            lambda d: d[s].update(routes=d[s]["routes"][:1]), "ValidationError", ["/models/1"],
            schema=True)  # fmt: skip
+    for name, value, refuses in [("load-segmented-key-2-53", 2.0**53 - 1, False),
+                                 ("refuse-segmented-key-2-53", 2.0**53, True)]:  # fmt: skip
+        doc = json.loads(json.dumps(base))
+        doc[s]["by"] = ["segment", "band"]
+        for i, r in enumerate(doc[s]["routes"]):
+            r["key"]["band"] = value if i == 0 else i
+        what = "an integer key written as a float of 2^53" + (" - 1" if not refuses else "")
+        if refuses:
+            corpus.case(name, f"{what}, which a double does not hold exactly",
+                        corpus.file(name, doc, schema=True),
+                        expect=refused("ValidationError", ["/set/routes/0/key/band"]))  # fmt: skip
+        else:
+            corpus.case(name, f"{what}, an integer below 2^53, loads",
+                        corpus.file(name, doc, schema=True), expect=loads(doc))  # fmt: skip
     refuse("refuse-segmented-boolean-key", "a key value that is a boolean",
            lambda d: d[s]["routes"][0]["key"].update(segment=True), "ValidationError",
            ["/set/routes/0/key/segment"], schema=False)  # fmt: skip
