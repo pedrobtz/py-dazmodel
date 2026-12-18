@@ -1221,10 +1221,11 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
 - `ModelSet(models=(), *, set=None)`: a read-only sequence of `Model`,
   indexable by position, name or id (a unique id prefix is enough);
   `names`, `default`, `predict`, `select`, `add`, `table` (one row per
-  model: name, id, estimator, terms, fit statistics), `save`,
-  `to_dict`. `add` and `select` return a new `ModelSet`.
+  model: name, id, estimator, terms, fit statistics), `estimates` (one
+  row per model and term), `save`, `to_dict`. `add` and `select` return a new `ModelSet`.
 - `Model` (frozen): `id`, `name`, `spec`, `state`, `inputs`,
-  `coefficients` (name to estimate), `predict(data, *, levels=None,
+  `coefficients` (name to estimate), `estimates(level=0.95)` (the
+  coefficient table, settled below), `predict(data, *, levels=None,
   history=None, what="mean")`, `equation()` (text and LaTeX), `save`,
   `to_dict`, `from_dict`.
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
@@ -1397,6 +1398,61 @@ CSV is long, with a `scenario` column for time-series models.
     `\text{}`, with LaTeX's special characters escaped. Periods are
     subscripts (`_{t-2}`), products are `\,` and exponents are
     `\times 10^{n}`.
+- Settled 2026-12-18 (#84, D22), the coefficient table from the file
+  alone, in statsmodels' vocabulary (`params`, `bse`, `pvalues`,
+  `conf_int`) rather than broom's `tidy()`:
+  - **`Model.estimates(level=0.95)`** is a list of plain dicts, one per
+    term in `spec.terms` order: `term`, `estimate` (a float), `std_error`
+    (sqrt of the stored covariance's diagonal, on the input scale,
+    §5.3), `statistic` (estimate / std_error), `p_value` (two-sided,
+    2 P(T > |statistic|) under `uncertainty.dist`: Student t with `df`,
+    or the normal) and `conf_low` and `conf_high` (estimate ±
+    q · std_error, q the quantile of §8.5's intervals at `level`). So
+    `pandas.DataFrame(m.estimates())` is the frame, and for a statsmodels
+    export the columns are its `params`, `bse`, `tvalues`, `pvalues` and
+    `conf_int(1 - level)`. `level` is checked as one of `predict`'s levels
+    (§8.5, the same `InputError` and message), with or without
+    uncertainty. **`ModelSet.estimates(level=0.95)`** is every model's
+    rows in file order, with `model` (the name) and `id` first: a long
+    table that compares challengers term by term; an empty set gives `[]`
+    after checking the level.
+  - **A variance of 0** gives `std_error` 0.0, `statistic` and `p_value`
+    None and an interval equal to the estimate; **a negative diagonal**
+    (positive semi-definiteness is not checked at load, §5.3) gives None
+    for `std_error`, `statistic`, `p_value` and both bounds; **no
+    `uncertainty`** (every scikit-learn model) gives None for every
+    column but `estimate`. Reason: a file that loads and scores should
+    not fail to describe itself, and a refusal here would make one bad
+    term hide the rest. A statistic past the largest double is infinite,
+    its p-value 0.
+  - **The tails** are pure Python next to the quantile (D13):
+    `normal_sf` is `math.erfc(x/√2)/2`, and the t tail is
+    I_x(df/2, 1/2)/2, x = df/(df + t²), by the quantile's continued
+    fraction below 1,000 degrees of freedom and, from there, DiDonato and
+    Morris's asymptotic expansion for a large and b ≤ 1 (TOMS 708's
+    BGRAT) with b = 1/2: Hill's normalising z = (df/2 − 1/4) ln(1 + t²/df)
+    and a series in 1/(df/2 − 1/4)² that converges in at most 12 terms
+    there. Reason: the fraction converges slowly from about df 1,000 and
+    stopping it at a step of 1e-16 left an error of 4e-11 at 10^6
+    degrees of freedom (t near √3), while the expansion's error against
+    mpmath is about 5e-16 · max(1, z) (1e-15 at t = 3). Both equal
+    scipy's `t.sf` to a relative 1e-12 over df 0.1 to 10^7 wherever
+    scipy's tail is a normal double, and mpmath where t² overflows (t
+    past 1e150), where scipy's does not hold; in the far tail every
+    binary64 evaluation carries about z times the rounding of t²/df
+    (4e-13 between the two at z near 700), and below the smallest normal
+    double (2.2e-308) only an absolute agreement holds; scipy 1.18.1's
+    df 1 tail loses digits near t = 0 (1e-9 at t = 1e-8), so the Cauchy
+    tail is the oracle there. The quantile is unchanged.
+  - **`dazmodel show FILE --estimates`** prints, under each model's
+    equation, a blank line and its table at the level 0.95, indented by
+    two spaces and aligned as the models' table is: the columns of
+    `Model.estimates` as named there, numbers in `.6g`, None as an empty
+    cell. Without `--estimates` the output is as before, character for
+    character. A `--level` is not offered (the default is statsmodels'
+    `summary()`'s), and nor is a CSV of the table, which
+    `ms.estimates()` gives in Python.
+
 - Settled 2026-12-17 (Stage 9), the command line. It is `dazmodel`, a
   console script and `python -m dazmodel`, with `--version`.
   - **Output and exit codes.** Each command writes its result on stdout
@@ -1967,6 +2023,7 @@ dependency, never a runtime one:
 | Transformations | `dazflow.transforms` forward and inverse on the same series |
 | Linear predictions and intervals | statsmodels `get_prediction` (OLS `nonrobust` with t, `HC3` and `HAC` with the normal, GLM) |
 | t quantile | `scipy.stats.t.ppf` |
+| t and normal tails, coefficient table | `scipy.stats.t.sf` and `norm.sf` (mpmath where t² overflows); statsmodels' `params`, `bse`, `tvalues`, `pvalues` and `conf_int` |
 | Time-series corrections | `dazflow`'s `back_transform` for linear chains, smearing and `growth` (same draws and seed); `scipy.integrate.quad` over the normal density for quadrature and closed forms |
 | Adapters | the library's own `fittedvalues`, `predict` and `predict_proba` |
 | Conformance cases | generated by `tools/make_conformance.py` from the oracles above, never from `dazmodel`, with the oracles' versions recorded in each case |
@@ -2029,6 +2086,7 @@ floor to dodge it would drop the oldest releases from the comparison.
 | `dm.diff(a, b)`: term changes and coefficient z-scores; writes `changes` | 0.2 |
 | `m.reanchor(history)`: a new `state`, same id | 0.2 |
 | `card` | 0.2 |
+| `estimates()`: the coefficient table (standard errors, tests, intervals) from the file, and `show --estimates` | 0.2 |
 | JSON Lines container (header line, one model per line) and `.gz` | 0.2 |
 | `to_sql()` for models without a time layer | Later |
 | R reader (D8) | Later |
@@ -2125,6 +2183,13 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   `frame()`, `to_dict()`, `dazmodel predict` and the conformance cases
   carry it (a `model` column before `mean`); single-model output is
   unchanged, so no existing reader of it breaks (§8.7, §9, §12).
+- **D22, the coefficient table** (2026-12-18, #84): `estimates()`
+  computes standard errors, tests and intervals from `spec.uncertainty`
+  alone, a zero variance giving no test and a negative one no standard
+  error rather than a refusal, so a file that loads always describes
+  itself; the p-values' t tail is pure Python (D13), with an asymptotic
+  expansion from 1,000 degrees of freedom where the continued fraction
+  loses digits (§9).
 
 ## 16. Roadmap
 

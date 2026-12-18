@@ -4,6 +4,19 @@
 
 ### New features
 
+- `Model.estimates(level=0.95)` gives the coefficient table from the file
+  alone, without the data, a refit or statsmodels: one row per term with
+  `term`, `estimate`, `std_error` (from the stored covariance),
+  `statistic`, a two-sided `p_value` under the stored distribution
+  (Student t with the stored degrees of freedom, or the normal) and
+  `conf_low` and `conf_high` at `level`. For a statsmodels export these
+  are its `params`, `bse`, `tvalues`, `pvalues` and `conf_int`.
+  `ModelSet.estimates()` gives every model's rows, with `model` and `id`
+  first, and `dazmodel show FILE --estimates` prints each model's table
+  under its equation. A zero variance has a standard error of 0 and no
+  test; a negative one, and a model without uncertainty (scikit-learn's),
+  give the estimate alone. The p-values come from a pure-Python t tail,
+  so NumPy stays the only dependency (#84).
 - A segmented set's prediction names the model that scored each row:
   `Prediction.model`, one name per row (the fallback's for a row no
   route takes), None for any other prediction. `to_dict()` has a `model`
