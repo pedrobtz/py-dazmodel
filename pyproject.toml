@@ -82,6 +82,15 @@ only_mutate = [
     "src/dazmodel/_transforms.py",
     "src/dazmodel/_corrections.py",
     "src/dazmodel/_quantile.py",
+    "src/dazmodel/_estimates.py",
+    "src/dazmodel/_state.py",
+    "src/dazmodel/_inputs.py",
+    "src/dazmodel/_prediction.py",
+    "src/dazmodel/_segmented.py",
+    "src/dazmodel/_cli.py",
+    "src/dazmodel/_container.py",
+    "src/dazmodel/adapters/_export.py",
+    "src/dazmodel/adapters/_sklearn.py",
 ]
 pytest_add_cli_args = ["-p", "no:randomly", "-p", "no:cacheprovider", "-p", "no:xdist", "-q"]
 pytest_add_cli_args_test_selection = [
@@ -95,6 +104,13 @@ pytest_add_cli_args_test_selection = [
     "tests/test_parse.py",
     "tests/test_modelset.py",
     "tests/test_segmented.py",
+    "tests/test_estimates.py",
+    "tests/test_reanchor.py",
+    "tests/test_roundtrip.py",
+    "tests/test_container.py",
+    "tests/test_cli.py",
+    "tests/adapters/test_statsmodels.py",
+    "tests/adapters/test_sklearn.py",
 ]
 
 [tool.ruff]

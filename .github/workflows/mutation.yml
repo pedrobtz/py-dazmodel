@@ -2,11 +2,16 @@ name: Mutation
 
 # Mutation testing with mutmut (design §12, roadmap Stage 11; configuration in
 # pyproject.toml, [tool.mutmut]). It mutates the canonical form (_ids.py), the
-# transformations (_transforms.py), the corrections (_corrections.py) and the
-# t quantile (_quantile.py), and runs their oracle tests in file order, under
-# hypothesis' derandomised `mutation` profile, against every mutant. The
-# survivors are listed in the job summary and uploaded as an artefact, to be
-# read; .agents/assurance.md says what was done with them.
+# transformations, corrections, t quantile and tails (_transforms.py,
+# _corrections.py, _quantile.py), the coefficient table and the state
+# (_estimates.py, _state.py), the reader, sets and inputs (_container.py,
+# _segmented.py, _inputs.py, _prediction.py), the command line (_cli.py) and
+# the adapters' export and scikit-learn parity (adapters/_export.py,
+# adapters/_sklearn.py) (#86), and runs their oracle tests in file order,
+# under hypothesis' derandomised `mutation` profile, against every mutant.
+# The modules are split into groups, one job each, so that no job nears its
+# timeout. The survivors are listed in each job's summary and uploaded as an
+# artefact, to be read; .agents/assurance.md says what was done with them.
 #
 # It runs weekly and on demand. Gated like ci.yml's full profile, a pull
 # request runs it only when labelled `mutation`, so it costs nothing per pull
@@ -30,12 +35,31 @@ env:
   UV_PYTHON_DOWNLOADS: automatic
   # The same verdict on every run: hypothesis draws its examples from a fixed seed.
   HYPOTHESIS_PROFILE: mutation
+  # scikit-learn's OpenMP pool, started in mutmut's parent by the clean and stats runs,
+  # deadlocks in a forked child that calls it (the adapter tests fit estimators): one
+  # thread, so there is no pool to inherit (#86).
+  OMP_NUM_THREADS: "1"
 
 jobs:
   mutmut:
+    name: mutmut (${{ matrix.group }})
     if: github.event_name != 'pull_request' || github.event.label.name == 'mutation'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Mutant names are module.function: fnmatch patterns, one group each (#86).
+          - group: numerics
+            mutants: dazmodel._ids.* dazmodel._transforms.* dazmodel._corrections.* dazmodel._quantile.* dazmodel._estimates.* dazmodel._state.*
+          # The reader alone: nearly every test reads a file, so each mutant runs the most.
+          - group: container
+            mutants: dazmodel._container.*
+          - group: inputs
+            mutants: dazmodel._segmented.* dazmodel._inputs.* dazmodel._prediction.* dazmodel._cli.*
+          - group: adapters
+            mutants: dazmodel.adapters.*
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -43,16 +67,20 @@ jobs:
           python-version: "3.13"
       - run: uv sync --frozen --all-extras
       - name: mutmut run
-        run: uv run --frozen --all-extras mutmut run --max-children 4
+        shell: bash
+        # set -f: the patterns go to mutmut as they are, never expanded by the shell.
+        run: |
+          set -f
+          uv run --frozen --all-extras mutmut run --max-children 4 ${{ matrix.mutants }}
       - name: Survivors
         if: always()
         shell: bash
         run: |
           uv run --frozen --all-extras mutmut results > survivors.txt || true
           {
-            echo "## Mutation survivors"
+            echo "## Mutation survivors (${{ matrix.group }})"
             echo
-            echo "Mutants by status:"
+            echo "Mutants by status (the other groups' are 'not checked'):"
             echo
             echo '```'
             uv run --frozen --all-extras mutmut results --all true | awk -F': ' '{print $NF}' | sort | uniq -c || true
@@ -67,7 +95,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mutmut-survivors
+          name: mutmut-survivors-${{ matrix.group }}
           path: |
             survivors.txt
             mutants/mutmut-stats.json
