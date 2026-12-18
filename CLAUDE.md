@@ -225,7 +225,8 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   §8.6, §10.1).
 - `src/dazmodel/_container.py`: `Model`, `ModelSet`, `load`, and the
   checks a schema cannot state (`_model_problems`, `_set_problems`,
-  `_id_problems`, `_symmetry_problems`, `_correction_problems`), then
+  `_id_problems`, `_symmetry_problems`, `_correction_problems`,
+  `_card_problems` for the card's calendar dates), then
   `_check_problems`, which rescores a model's `checks` with `predict`
   (after `_rescored` has bounded what that allocates, §7.3)
   once the model has no other problem (§8.6). A `Model` taken from a
@@ -281,6 +282,9 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   and compares `predict` there.
 - `src/dazmodel/_equation.py`: `equation(spec, *, latex=False)`, which
   `Model.equation` calls (design §9).
+- `src/dazmodel/_estimates.py`: `estimates(spec, level)`, the coefficient
+  table (`COLUMNS`), which `Model.estimates` and `ModelSet.estimates` call
+  (design §9, D22).
 - `src/dazmodel/_cli.py`: the `dazmodel` command (`main`, the console
   script; `src/dazmodel/__main__.py` for `python -m dazmodel`). It reads
   the CSV with the `csv` module (`_read_csv`, `_columns`, `_scenarios`,

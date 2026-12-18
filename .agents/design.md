@@ -323,7 +323,7 @@ and the labels of a prediction are the same on every pandas.
 | `inputs` | Per input series: `unit`, `range` seen in fitting, `expected_sign`; the target's `unit` |
 | `fit` | `estimator` (`statsmodels.OLS`, `sklearn.Ridge`, …), `library` and version, hyper-parameters, `sample` (start, end, n), fit statistics and diagnostics; optional values may be `null` |
 | `provenance` | Producer and version, data fingerprint, run or search id, commit, `supersedes` (the id of the production model this one replaced), `inference` (`naive` or `post_selection_naive`) |
-| `card` | Purpose, owner, limitations, approval and review date (0.2) |
+| `card` | `purpose`, `owner`, `limitations`, `approval` (`reviewer`, `date`) and `review_date` (0.2, D23) |
 | `checks` | Input and expected output pairs, with the `state` origin they assume (§8.6) |
 
 Settled 2026-12-16 (Stage 2): annotations are open objects (unknown keys
@@ -334,6 +334,18 @@ numbers, `expected_sign` −1, 0 or 1; `fit` values strings, objects or
 and `mean` (a number or an array of numbers), and an optional `origin`.
 Annotation values are typed but not enumerated, so a new `inference`
 value is not refused.
+
+Settled 2026-12-18 (#93, D23): `card` is typed. `purpose` and `owner` are
+strings, `limitations` an array of strings, `approval` an object with a
+string `reviewer` and a `date`, both required (the names `selected` uses,
+§5.6), and `review_date` a `date`: `YYYY-MM-DD` by the schema's pattern,
+and a day of the calendar, which readers check (`2027-02-29` is refused at
+its pointer). Every field is optional; any other key, in the card or in
+`approval`, is ignored and kept, and `save` writes it after the named
+fields in code point order, as for every annotation (§7.2). `selected`'s
+`date` stays any string, since 0.1 files wrote one. `dazmodel show` prints
+a card's fields under the model's equation (§9). The card stays outside
+the id (§5.2).
 
 ### 5.6 `set`
 
@@ -1444,8 +1456,14 @@ CSV is long, with a `scenario` column for time-series models.
     double (2.2e-308) only an absolute agreement holds; scipy 1.18.1's
     df 1 tail loses digits near t = 0 (1e-9 at t = 1e-8), so the Cauchy
     tail is the oracle there. The quantile is unchanged.
+  - **`dazmodel show FILE`** prints, under a model's equation, a blank
+    line and its card's fields (#93, D23), `key  value` with the keys
+    aligned, in the order `purpose`, `owner`, `limitations` (one line
+    each), `approval` (`reviewer, date`) and `review_date`; keys the card
+    does not name are not printed, and a model without any of the fields
+    prints as before, character for character.
   - **`dazmodel show FILE --estimates`** prints, under each model's
-    equation, a blank line and its table at the level 0.95, indented by
+    equation (and its card), a blank line and its table at the level 0.95, indented by
     two spaces and aligned as the models' table is: the columns of
     `Model.estimates` as named there, numbers in `.6g`, None as an empty
     cell. Without `--estimates` the output is as before, character for
@@ -2190,6 +2208,12 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   itself; the p-values' t tail is pure Python (D13), with an asymptotic
   expansion from 1,000 degrees of freedom where the continued fraction
   loses digits (§9).
+- **D23, a typed card** (2026-12-18, #93): `card` keeps an annotation's
+  rules (outside the id, unknown keys ignored and kept) with types for
+  `purpose`, `owner`, `limitations`, `approval` and `review_date`, and its
+  dates are days of the calendar, checked by readers since a pattern
+  cannot; a model card is a record reviewers act on, so a wrong type is a
+  refusal rather than a value no one reads (§5.5).
 
 ## 16. Roadmap
 

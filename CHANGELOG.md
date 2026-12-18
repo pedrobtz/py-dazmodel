@@ -17,12 +17,22 @@
   test; a negative one, and a model without uncertainty (scikit-learn's),
   give the estimate alone. The p-values come from a pure-Python t tail,
   so NumPy stays the only dependency (#84).
+- The `card` annotation is typed (design §5.5): `purpose` and `owner`
+  strings, `limitations` a list of strings, `approval` a `reviewer` and a
+  `date`, and `review_date`, dates in ISO form (`2027-06-30`) and days of
+  the calendar. Every field is optional and other keys are still kept;
+  the card stays outside the id. `dazmodel show` prints a model's card
+  under its equation (#93).
 - A segmented set's prediction names the model that scored each row:
   `Prediction.model`, one name per row (the fallback's for a row no
   route takes), None for any other prediction. `to_dict()` has a `model`
   key, and `Prediction(model=...)` checks one name per row (#87).
 
 ### Changes
+
+- A `card` with a wrongly typed `purpose`, `owner`, `limitations`,
+  `approval` or `review_date` is now refused by `load` and `Model(card=)`
+  at its pointer (`/models/0/card/owner`); 0.1 accepted any object (#93).
 
 - On a segmented set, `Prediction.frame()` and `dazmodel predict`'s CSV
   start with a new `model` column, before `mean`; a script reading that
