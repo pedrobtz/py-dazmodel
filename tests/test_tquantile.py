@@ -376,9 +376,9 @@ def test_a_tail_below_the_smallest_double_is_zero_issue_84():
 
 @pytest.mark.core
 def test_a_tail_of_nan_or_without_positive_df_is_refused_issue_84():
-    with pytest.raises(ValueError, match="NaN"):
+    with pytest.raises(ValueError, match=r"^the t tail of NaN is not defined$"):
         t_sf(math.nan, 3)
-    with pytest.raises(ValueError, match="NaN"):
+    with pytest.raises(ValueError, match=r"^the normal tail of NaN is not defined$"):
         normal_sf(math.nan)
     for df in (0, -1, math.nan):
         with pytest.raises(ValueError, match="degrees of freedom"):

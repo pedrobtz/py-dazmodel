@@ -41,6 +41,7 @@ double, and with mpmath past t = 1e150, where t² overflows and scipy's tail
 does not hold. The normal tail is `math.erfc`.
 """
 
+import functools
 import math
 from statistics import NormalDist
 
@@ -155,7 +156,8 @@ def _continued_fraction(a: float, b: float, x: float) -> float:
     raise ArithmeticError(msg)  # pragma: no cover
 
 
-def _bgrat_coefficients(terms: int) -> tuple[float, ...]:
+@functools.cache
+def _bgrat_coefficients(terms: int = 30) -> tuple[float, ...]:
     """BGRAT's d_n for b = 1/2, n = 1..`terms` (DiDonato and Morris 1992, (9.6) and (9.7)).
 
     With c_n = 1 / (2n + 1)!, d_n = (b - 1) c_n + (1/n) Σ_{i<n} (i b - n) c_i d_{n-i}.
@@ -169,10 +171,6 @@ def _bgrat_coefficients(terms: int) -> tuple[float, ...]:
         s = sum((0.5 * i - n) * c[i - 1] * d[n - 1 - i] for i in range(1, n))
         d.append(-0.5 * cn + s / n)
     return tuple(d)
-
-
-# From 1,000 degrees of freedom the series converges to 1e-16 within 12 terms (#84).
-_BGRAT = _bgrat_coefficients(30)
 
 
 def _erfcx(s: float) -> float:
@@ -208,7 +206,9 @@ def _t_tail_expansion(t: float, df: float) -> float:
     v = 0.25 / (nu * nu)
     t2 = 0.25 * log1p_r * log1p_r
     j = total = power = 1.0
-    for n, d in enumerate(_BGRAT, start=1):
+    # From 1,000 degrees of freedom the series converges to 1e-16 within 12 terms (#84); the
+    # coefficients are computed on first use, not at import, so mutation testing reaches them.
+    for n, d in enumerate(_bgrat_coefficients(), start=1):
         b2n = 2 * n - 1.5  # b + 2(n - 1)
         j = (b2n * (b2n + 1.0) * j + (z + b2n + 1.0) * power * r_over_q) * v
         power *= t2
