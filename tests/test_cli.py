@@ -762,8 +762,11 @@ def _accented(tmp_path: Path) -> tuple[str, str]:
 
 
 def _in_a_process(encoding: str, *argv) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in __import__("os").environ.items() if k not in ("PYTHONUTF8",)}
-    env.update(PYTHONIOENCODING=encoding, PYTHONUTF8="0", LC_ALL="C", LANG="C")
+    import os
+
+    # The streams' encoding alone: a C locale would also make argv undecodable on Linux.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    env.update(PYTHONIOENCODING=encoding, PYTHONUTF8="0")
     code = f"import sys; from dazmodel._cli import main; sys.exit(main({list(argv)!r}))"
     return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env)
 
