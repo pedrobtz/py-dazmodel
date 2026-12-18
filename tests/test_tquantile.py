@@ -1,4 +1,4 @@
-"""The pure-Python Student t quantile (design D13, §8.5) against `scipy.stats.t.ppf`.
+"""The pure-Python Student t quantile (design D13, §8.5) and upper tail (§9, #84) against scipy.
 
 The oracle is scipy, a test dependency only: over interval levels 0.5 to
 0.999 (two-sided, so probabilities 0.75 to 0.9995) and degrees of freedom 1
@@ -12,7 +12,7 @@ from statistics import NormalDist
 
 import pytest
 
-from dazmodel._quantile import normal_quantile, t_quantile
+from dazmodel._quantile import normal_quantile, normal_sf, t_quantile, t_sf
 
 try:  # absent from the NumPy-only job
     import hypothesis
@@ -225,3 +225,161 @@ def test_the_t_quantile_past_the_level_0_999_equals_scipys_issue_49_item_11(df, 
     from scipy import stats
 
     assert t_quantile(p, df) == pytest.approx(stats.t.ppf(p, df), rel=max(1e-12, 1e-14 / df))
+
+
+# --- the upper tail, for p-values (#84) -------------------------------------------------------
+
+# Both sides of 1,000, where the tail changes method (`dazmodel._quantile`), and fractional df
+# below 1, where scipy is right as long as t² / df does not overflow.
+SF_DFS = [*DFS, 0.1, 0.25, 0.5, 0.75, 998, 999, 999.5, 1000, 1000.5, 1001, 1e7]
+SF_TS = [1e-8, 0.01, 0.3, 1, 1.5, 1.7, 1.75, 1.8, 2, 2.5, 3, 4, 6, 10, 20, 37, 60, 150, 1e3,
+         1e5, 1e10, 1e50, 1e150]  # fmt: skip
+
+
+def _scipys_tail(t, df):
+    """scipy's P(T > t), and its tolerance: relative 1e-12, absolute near underflow.
+
+    The far tail carries a few units of z = (df/2 - 1/4) ln(1 + t²/df) times the rounding (both
+    implementations do, up to 4e-13 between them at z near 700); where scipy's tail is below the
+    smallest normal double (2.2e-308) it is 0 or subnormal, so only an absolute 2.3e-308 holds.
+    At df 1 the oracle is the Cauchy tail, atan2(1, t) / π: scipy's (1.18.1) loses digits near
+    t = 0 there (a relative 1e-9 at t = 1e-8), and at no other df.
+    """
+    from scipy import stats
+
+    expected = math.atan2(1, t) / math.pi if df == 1 else stats.t.sf(t, df)
+    return pytest.approx(expected, rel=1e-12, abs=2.3e-308)
+
+
+@pytest.mark.oracle("scipy")
+@pytest.mark.parametrize("df", SF_DFS)
+def test_the_t_tail_equals_scipys_issue_84(df):
+    for t in SF_TS:
+        assert t_sf(t, df) == _scipys_tail(t, df), t
+        assert t_sf(-t, df) == _scipys_tail(-t, df), -t
+
+
+@pytest.mark.oracle("scipy")
+@pytest.mark.parametrize("df", [1000, 1000.5, 1001, 2000, 1e4, 1e5, 1e6, 1e7])
+def test_from_1000_degrees_of_freedom_the_tails_expansion_equals_scipys_issue_84(df):
+    # The continued fraction stops at a step of 1e-16 and, converging slowly near
+    # t² = 3, leaves 1e-11 at 10^6 degrees of freedom: these t straddle that.
+    from scipy import stats
+
+    for t in [1.7, 1.733, 1.75, 1.8, 1.9, 2, 2.2, 2.6, 3, 3.5, 4.5]:
+        assert t_sf(t, df) == pytest.approx(stats.t.sf(t, df), rel=5e-15, abs=0), t
+
+
+@pytest.mark.oracle("scipy")
+def test_the_normal_tail_equals_scipys_issue_84():
+    from scipy import stats
+
+    for x in [-40, -8, -2, -0.5, 0, 1e-9, 0.5, 1, 1.96, 3, 8, 20, 37.5]:
+        assert normal_sf(x) == pytest.approx(stats.norm.sf(x), rel=1e-13, abs=2.3e-308), x
+        assert t_sf(x, math.inf) == normal_sf(x)
+
+
+if hypothesis is not None:
+
+    @pytest.mark.oracle("scipy")
+    @given(
+        st.floats(min_value=-4.0, max_value=4.0).map(lambda e: 10.0**e),
+        st.floats(min_value=-1.0, max_value=6.0).map(lambda e: 10.0**e),
+        st.booleans(),
+    )
+    def test_the_t_tail_equals_scipys_on_generated_t_and_df_issue_84(t, df, negative):
+        t = -t if negative else t
+
+        assert t_sf(t, df) == _scipys_tail(t, df)
+
+    @pytest.mark.oracle("scipy")
+    @given(st.floats(min_value=-38.0, max_value=38.0))
+    def test_the_normal_tail_equals_scipys_on_generated_x_issue_84(x):
+        from scipy import stats
+
+        assert normal_sf(x) == pytest.approx(stats.norm.sf(x), rel=1e-12, abs=2.3e-308)
+
+
+# P(T > t) at the double t and df, computed with mpmath at 50 digits (the regularized incomplete
+# beta function, I_x(df/2, 1/2) / 2 at x = df / (df + t²)). The first three are past where t²
+# overflows a double, where scipy's tail is 1 - its true value; the next straddle 1,000 degrees
+# of freedom; the last four are in the far tail, at z from 640 to 703.
+SF_MPMATH = [
+    (1e300, 0.01, 0.00048526328575586997),
+    (1e300, 0.5, 3.207009754142229e-151),
+    (1e150, 0.9, 3.133185201714229e-136),
+    (1e8, 0.003, 0.46804132493855133),
+    (30.0, 0.1, 0.29704248667997646),
+    (2.0, 7.5, 0.041448497649083156),
+    (12.0, 100.0, 2.197543857802189e-21),
+    (1.8, 999.5, 0.03608104510499137),
+    (1.8, 1000.0, 0.036080969735194666),
+    (3.0, 999.5, 0.0013833713676108213),
+    (3.0, 1000.0, 0.0013833545221190963),
+    (1.8, 1e5, 0.03593182548333067),
+    (3.0, 1e6, 0.0013499312707108985),
+    (8.0, 1e8, 6.22102625411477e-16),
+    (37.0, 1e4, 2.811315617639758e-281),
+    (40.16882878609544, 3284.69799552275, 1.1580167821785751e-287),
+    (38.77, 1e4, 9.23870751888591e-307),  # z near 700: exp(z) erfc(√z) is its series
+    (37.5, 1e6, 7.552234466797271e-308),
+]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("t", "df", "expected"), SF_MPMATH)
+def test_the_t_tail_equals_mpmaths_issue_84(t, df, expected):
+    # Relative 1e-13, or 5e-16 · |ln p| in the far tail: there the tail is about exp(-z), and z
+    # carries the rounding of t² / df.
+    rel = max(1e-13, 5e-16 * abs(math.log(expected)))
+
+    assert t_sf(t, df) == pytest.approx(expected, rel=rel, abs=0)
+    assert t_sf(-t, df) == pytest.approx(1 - expected, rel=1e-14, abs=0)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("t", SF_TS)
+def test_one_and_two_degrees_of_freedom_have_their_closed_tails_issue_84(t):
+    # Cauchy: atan2(1, t) / π; df 2: 1 / (s (s + t)) / 1 with s = sqrt(t² + 2), as 1/2 - t / (2s).
+    s = math.sqrt(t * t + 2) if t < 1e150 else t
+
+    assert t_sf(t, 1) == pytest.approx(math.atan2(1, t) / math.pi, rel=1e-13)
+    assert t_sf(t, 2) == pytest.approx(1 / (s * (s + t)), rel=1e-13)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", [0.5, 1, 7.3, 999.5, 1000, 3e4, 1e6])
+def test_the_tail_inverts_the_quantile_issue_84(df):
+    for level in LEVELS:
+        p = (1 + level) / 2
+
+        assert t_sf(t_quantile(p, df), df) == pytest.approx(1 - p, rel=1e-11)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", [0.5, 3, 1e3, 1e6, math.inf])
+def test_the_tail_is_a_half_at_zero_and_symmetric_and_falls_issue_84(df):
+    assert t_sf(0.0, df) == t_sf(-0.0, df) == 0.5
+    assert t_sf(math.inf, df) == 0.0 and t_sf(-math.inf, df) == 1.0
+    tails = [t_sf(t, df) for t in SF_TS]
+    assert tails == sorted(tails, reverse=True)
+    for t, tail in zip(SF_TS, tails, strict=True):
+        assert t_sf(-t, df) == 1.0 - tail
+
+
+@pytest.mark.core
+def test_a_tail_below_the_smallest_double_is_zero_issue_84():
+    assert t_sf(1e4, 1e4) == 0.0  # the expansion: z past 750
+    assert t_sf(1e200, 3) == 0.0  # the continued fraction's factor underflows
+    assert normal_sf(40) == 0.0 and normal_sf(-40) == 1.0
+
+
+@pytest.mark.core
+def test_a_tail_of_nan_or_without_positive_df_is_refused_issue_84():
+    with pytest.raises(ValueError, match="NaN"):
+        t_sf(math.nan, 3)
+    with pytest.raises(ValueError, match="NaN"):
+        normal_sf(math.nan)
+    for df in (0, -1, math.nan):
+        with pytest.raises(ValueError, match="degrees of freedom"):
+            t_sf(1.0, df)
