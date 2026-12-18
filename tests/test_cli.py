@@ -26,7 +26,7 @@ import pytest
 from _documents import FILES, example
 
 import dazmodel as dm
-from dazmodel._cli import main
+from dazmodel._cli import _emit, main
 from dazmodel._estimates import COLUMNS
 
 DESIGN = str(FILES / "design-example.json")
@@ -130,7 +130,8 @@ def test_predict_writes_quoted_scenario_names_and_every_level_as_pandas_does(
     model = dm.load(file)[name]
     drivers = sorted({t["series"] for t in model.spec["terms"] if t["type"] == "series"})
     lines = ["scenario," + ",".join(drivers)]
-    for scenario in ('base, "q"', "adverse \u00e9t\u00e9"):
+    # Mutation testing (v0.2.0, #86): a quoted CR LF stays in the name, as pandas reads it.
+    for scenario in ('base, "q"', "adverse \u00e9t\u00e9", "two\r\nlines"):
         for h in range(3):
             values = ",".join(f"{4.5 + 0.25 * h + 50 * k}" for k in range(len(drivers)))
             lines.append('"' + scenario.replace('"', '""') + '",' + values)
@@ -275,6 +276,42 @@ def test_the_help_says_model_takes_a_name_a_position_or_an_id_prefix_issue_72(ca
     out = " ".join(capsys.readouterr().out.split())
 
     assert "a name, else a position (0 for the first model), else an id prefix" in out
+
+
+def _help(capsys, *argv) -> str:
+    with pytest.raises(SystemExit):
+        main([*argv, "--help"])
+    return " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.core
+def test_parser_gives_every_command_and_argument_its_help(capsys, monkeypatch):
+    # Mutation testing (v0.2.0, #86): each help text written out, as argparse prints it (its
+    # lines joined); no colour, which Python 3.14's argparse adds only for a terminal.
+    monkeypatch.setenv("NO_COLOR", "1")
+    top = _help(capsys)
+    assert "Show, validate and score dazmodel files of fitted linear models." in top
+    assert "dazmodel [-h] [--version] command ..." in top
+    for text in ("show print a file's models and their equations",
+                 "validate check a file as load does",
+                 "predict score a model on the rows of a CSV"):  # fmt: skip
+        assert text in top
+    for command in ("show", "validate", "predict"):
+        assert "file a dazmodel/1 file" in _help(capsys, command)
+    assert (
+        "--estimates print each model's coefficient table under its equation: estimate, "
+        "standard error, statistic, two-sided p-value and 95% confidence interval"
+    ) in _help(capsys, "show")
+    predict = _help(capsys, "predict")
+    assert (
+        "csv the inputs, in levels: one row per observation, or for a time-series model one "
+        "row per scenario and period, with a 'scenario' column (and an optional 'period' column)"
+    ) in predict
+    assert (
+        "--model MODEL the model to score: a name, else a position (0 for the first model), "
+        "else an id prefix (sha256:...); by default the file's only or selected model, and for "
+        "a segmented file each row's model by its key"
+    ) in predict
 
 
 @pytest.mark.core
@@ -1103,3 +1140,18 @@ def test_a_path_that_cannot_be_encoded_is_an_error_not_a_traceback_issue_64(caps
     assert (code, out) == (1, "")
     assert err.startswith("dazmodel: error: ") and err.endswith("\n")
     assert "Traceback" not in err
+
+
+@pytest.mark.core
+def test_emit_writes_a_paths_undecodable_bytes_back_and_escapes_them_in_an_error(capsysbinary):
+    # Mutation testing (v0.2.0, #86): a lone surrogate, as os.fsdecode makes of the byte 0xe9
+    # in a file name, is that byte on stdout and "\udce9" in an error on stderr.
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    _emit(stream, "caf\udce9.json\n")
+    assert stream.buffer.getvalue() == b"caf\xe9.json\n"
+
+    code = main(["validate", "caf\udce9.json"])
+
+    out, err = capsysbinary.readouterr()
+    assert (code, out) == (1, b"")
+    assert err.startswith(b"dazmodel: error: ") and b"caf\\udce9.json" in err

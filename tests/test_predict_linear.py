@@ -698,8 +698,13 @@ def test_prediction_from_a_mapping_of_arrays_works_without_pandas(monkeypatch):
 
     _assert_close(fc.mean, [1.0, 1.5, 2.0])
     assert fc.lower.shape == (1, 3)
-    with pytest.raises(ImportError, match="pandas"):
+    with pytest.raises(ImportError) as caught:
         fc.frame()
+    # Mutation testing (v0.2.0, #86): the whole message, not a part of it.
+    assert str(caught.value) == (
+        "Prediction.frame() needs pandas, which is not installed; "
+        "install it with `pip install dazmodel[pandas]`"
+    )
 
 
 @pytest.mark.core
@@ -729,6 +734,19 @@ def test_a_prediction_survives_pickle_and_copy():
 
 
 @pytest.mark.core
+def test_rebuilt_keeps_the_notes_and_the_index_through_pickle():
+    # Mutation testing (v0.2.0, #86): to_dict holds neither the index nor, here, a note.
+    import pickle
+
+    fc = Prediction([1.0, 2.0], notes=["a note"], index=("a", "b"))
+
+    other = pickle.loads(pickle.dumps(fc))
+
+    assert other.notes == ("a note",)
+    assert other._index == ("a", "b")
+
+
+@pytest.mark.core
 def test_to_dict_is_plain_json():
     fc = _uncertain().predict({"x1": [0.0, 1.0]}, levels=(0.8, 0.95))
 
@@ -740,6 +758,7 @@ def test_to_dict_is_plain_json():
     ]  # fmt: skip
     assert out["mean"] == fc.mean.tolist()
     assert out["lower"] == fc.lower.tolist() and out["levels"] == [0.8, 0.95]
+    assert out["upper"] == fc.upper.tolist()  # Mutation testing (v0.2.0, #86)
     assert out["origin"] is None and out["notes"] == []
     assert out["scenario"] is None and out["period"] is None
     assert out["model"] is None and fc.model is None  # outside a segmented set (#87)

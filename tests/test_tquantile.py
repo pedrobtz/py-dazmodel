@@ -426,6 +426,22 @@ def test_a_statistic_too_small_to_move_the_tail_gives_one_half_issue_106(t, df):
     assert t_sf(-t, df) == 0.5
 
 
+@pytest.mark.core
+@pytest.mark.parametrize("df", [3, 10, 1e4])
+@pytest.mark.parametrize("c", [0.9, 1.1, 1.5, 1.9])
+def test_t_sf_returns_one_half_exactly_where_t_times_the_density_at_0_is_half_an_ulp(c, df):
+    # Mutation testing (v0.2.0, #86): the early return's test straddled. The tail is
+    # 1/2 - t · f(0) + O(t³), with f(0) computed apart; c · 2^-55 is that difference, and half
+    # an ulp of 1/2 (2^-54 below it) is 2^-55, so 1/2 - c · 2^-55 rounds to 1/2 for c < 1 and
+    # to the double below it for 1 < c < 3.
+    f0 = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+    t = c * 2.0**-55 / f0
+
+    expected = 0.5 if c < 1 else math.nextafter(0.5, 0.0)
+    assert t_sf(t, df) == expected
+    assert t_sf(-t, df) == 1.0 - expected
+
+
 # From the smallest subnormal past where t² overflows, through where u² underflows (1e-162),
 # where t · density(0) is an ulp of 1/2 (1e-16) and the far tail.
 SWEEP_TS = [0.0, 5e-324, 1e-320, 1e-310, 1e-300, 1e-200, 1e-162, 1e-150, 1e-100, 1e-50, 1e-20,

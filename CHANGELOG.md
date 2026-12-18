@@ -85,6 +85,10 @@
   the t tail rounded past 1/2, so p-values reached 1.0000000000000018.
   The tail is now 1/2 where the statistic is too small to move it, and
   never past 1/2 (#106).
+- A covariance row of the wrong length is refused as having "3 entries",
+  not "3 entrys", and `from_sklearn` on a PoissonRegressor whose
+  intercept and coefficients sum past the largest double no longer warns
+  of an overflow (#86).
 
 ### Conformance
 

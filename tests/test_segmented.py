@@ -816,7 +816,13 @@ def test_numpy_keys_are_written_as_the_values_they_hold():
 @pytest.mark.parametrize(
     ("models", "by", "fallback", "message"),
     [
-        ([RETAIL], "segment", None, "models maps each key to its Model"),
+        # The whole message (mutation testing, v0.2.0, #86).
+        (
+            [RETAIL],
+            "segment",
+            None,
+            r"^models maps each key to its Model, as \{'retail': m\}, not a list$",
+        ),
         ({"retail": RETAIL.to_dict()}, "segment", None, "the model of key 'retail' is a dict"),
         ({"retail": RETAIL}, "segment", "pooled", "fallback is a Model or None, not a str"),
         ({"retail": RETAIL}, 3, None, "by is a column name or a sequence"),
@@ -1062,6 +1068,8 @@ def test_the_example_file_loads_and_scores_each_key_with_its_model():
         (lambda s, d: s.update(fallback="sha256:" + "1" * 64), ["/set/fallback"]),
         (lambda s, d: s["routes"][0]["key"].pop("band"), ["/set/routes/0/key/band"]),
         (lambda s, d: s["routes"][0]["key"].update(x=1), ["/set/routes/0/key/x"]),
+        (lambda s, d: s["routes"][0]["key"].update({"a/b~c": 1}),
+         ["/set/routes/0/key/a~1b~0c"]),  # Mutation testing (v0.2.0, #86): RFC 6901's escapes
         (lambda s, d: s["routes"][3]["key"].update(region="north"), ["/set/routes/3/key"]),
         (lambda s, d: s["routes"][3]["key"].update(band=2.0, region="north"),
          ["/set/routes/3/key"]),  # 2.0 is 2

@@ -500,6 +500,16 @@ def test_history_agrees_with_the_anchor_to_a_relative_1e_12():
 
 
 @pytest.mark.core
+def test_agreeing_takes_a_level_of_0_in_history_and_anchor_as_agreeing():
+    # Mutation testing (v0.2.0, #86): |0 - 0| <= 1e-12 * 0 holds, and so they agree.
+    model = _model(anchor={"rate": [0.031], "unemployment": [0.0], "hpi": HPI[-6:]})
+
+    fc = model.predict(SCENARIOS, history={"unemployment": [*UNEMPLOYMENT[:-1], 0.0]})
+
+    assert fc.to_dict() == model.predict(SCENARIOS).to_dict()
+
+
+@pytest.mark.core
 def test_the_agreement_tolerance_is_the_designs_relative_1e_12_issue_47():
     # The values written out: the straddle above takes its limit from the constant itself.
     assert AGREEMENT == 1e-12

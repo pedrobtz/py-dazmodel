@@ -376,6 +376,17 @@ def test_a_card_date_the_calendar_has_not_is_refused(edit, where):
     assert "is not a day of the calendar" in problem[1]
 
 
+def test_card_problems_checks_the_approval_date_of_a_card_without_a_review_date():
+    # Mutation testing (v0.2.0, #86): a review date that is absent does not end the check.
+    doc = example("cross-section")
+    del doc["models"][1]["card"]["review_date"]
+    doc["models"][1]["card"]["approval"]["date"] = "2026-11-31"
+
+    assert _problems(doc) == [
+        ("/models/1/card/approval/date", "'2026-11-31' is not a day of the calendar (§5.5)")
+    ]
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -829,6 +840,27 @@ def test_a_covariance_matrix_with_fewer_rows_than_terms_is_refused_issue_78():
     ]
 
 
+def test_count_names_one_row_in_the_singular_and_entries_in_the_plural():
+    # Mutation testing (v0.2.0, #86): "1 row", not "1 rows"; "1 entry" and "2 entries", not "2 entrys".
+    doc = example("design-example")
+    del doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"][1:]
+    assert _problems(_refit(doc)) == [
+        ("/models/0/spec/uncertainty/covariance/matrix", "has 1 row; the spec has 3 terms")
+    ]
+
+    doc = example("design-example")
+    matrix = doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"]
+    matrix[2] = matrix[2][:2]
+    assert _problems(_refit(doc)) == [
+        ("/models/0/spec/uncertainty/covariance/matrix/2", "has 2 entries; the spec has 3 terms")
+    ]
+
+    matrix[2] = matrix[2][:1]
+    assert _problems(_refit(doc)) == [
+        ("/models/0/spec/uncertainty/covariance/matrix/2", "has 1 entry; the spec has 3 terms")
+    ]
+
+
 @pytest.mark.parametrize("origin", ["2025-12", "2025", "2025Q4\n"])
 def test_periods_are_of_the_models_frequency(origin):
     def wrong(doc):
@@ -871,6 +903,18 @@ def test_set_entries_and_the_selected_model_are_models_of_the_file():
     doc["set"]["selected"] = {"id": other}
 
     assert _pointers(doc) == [f"/set/entries/{other}", "/set/selected/id"]
+
+
+def test_set_problems_escape_an_entries_key_in_its_pointer():
+    # Mutation testing (v0.2.0, #86): "~" and "/" in a key are "~0" and "~1" in a JSON
+    # pointer (RFC 6901), in the problem the schema reports and in the one `load` adds.
+    doc = example("search")
+    doc["set"]["entries"]["a/b~c"] = {"rank": 4}
+
+    problems = _problems(doc)
+
+    assert [p for p, _ in problems] == ["/set/entries/a~1b~0c"] * 2
+    assert problems[1][1] == "no model of the file has this id"
 
 
 def test_every_problem_is_reported_at_once():

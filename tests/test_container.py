@@ -383,3 +383,14 @@ def test_the_repr_names_the_models():
 
 def test_the_names_are_exported():
     assert {"Model", "ModelSet", "load"} <= set(dm.__all__)
+
+
+def test_equation_passes_latex_on():
+    # Mutation testing (v0.2.0, #86): tests/test_equation.py, outside mutmut's selection,
+    # checks the text itself; here, that `latex` reaches it.
+    churn = ModelSet.from_dict(example("design-example"))["churn"]
+
+    assert churn.equation() == "logit(E[churned]) = -1.12 - 0.034*tenure"
+    assert churn.equation(latex=True) == (
+        r"\operatorname{logit}(\mathrm{E}[\text{churned}]) = -1.12 - 0.034\,\text{tenure}"
+    )

@@ -156,6 +156,22 @@ def test_a_target_chain_that_consumes_nothing_anchors_no_target_level():
     _same_state(moved.to_dict()["state"], {"origin": "2026Q3", "gap": gap, "anchor": {}})
 
 
+def test_reanchor_reads_a_series_two_terms_read_as_far_back_as_the_farther():
+    # Mutation testing (v0.2.0, #86): hpi's level (no chain or lag) after its growth term
+    # reads 6 levels back; the anchor keeps the 6, and the term, at 0, moves no gap.
+    model = _default_rate()
+    level = {"name": "hpi_level", "type": "series", "series": "hpi", "estimate": 0.0}
+    spec = {**model.to_dict()["spec"], "terms": [*model.to_dict()["spec"]["terms"], level]}
+    matrix = [[*row, 0.0] for row in spec["uncertainty"]["covariance"]["matrix"]]
+    covariance = {**spec["uncertainty"]["covariance"], "matrix": [*matrix, [0.0] * 4]}
+    spec["uncertainty"] = {**spec["uncertainty"], "covariance": covariance}
+    wider = Model("wider", spec, model.to_dict()["state"])
+
+    moved = wider.reanchor(HISTORY, origin="2026Q2")
+
+    _same_state(moved.to_dict()["state"], _expected_default_rate_state())
+
+
 def test_an_origin_before_the_current_one_is_taken_as_given():
     moved = _default_rate().reanchor({k: v[:-1] for k, v in HISTORY.items()}, origin="2026Q1")
 
@@ -293,6 +309,8 @@ def test_a_frame_reanchors_at_an_origin_inside_it():
 
     expected = _default_rate().reanchor({k: v[:-1] for k, v in HISTORY.items()}, origin="2026Q1")
     assert moved == expected
+    # Mutation testing (v0.2.0, #86): the frame's last period, named, is inside it.
+    assert _default_rate().reanchor(_frame(), origin="2026Q2") == _default_rate().reanchor(_frame())
 
 
 @pytest.mark.oracle("pandas")
@@ -329,10 +347,15 @@ def test_a_frame_whose_first_period_is_too_short_a_history_is_refused_naming_it_
 def test_a_frame_with_no_period_or_no_shared_period_is_refused():
     frame = _frame()
 
-    with pytest.raises(InputError, match="history has no periods"):
+    # Mutation testing (v0.2.0, #86): the whole messages.
+    with pytest.raises(InputError, match=r"^history has no periods: give the levels up to the new origin$"):  # fmt: skip
         _default_rate().reanchor(frame.iloc[:0])
-    with pytest.raises(InputError, match="no period at which every series the model reads has a value"):  # fmt: skip
+    with pytest.raises(InputError) as info:
         _default_rate().reanchor(frame.iloc[:4])
+    assert str(info.value) == (
+        "history has no period at which every series the model reads has a value: "
+        "'unemployment', 'hpi', 'default_rate'"
+    )
 
 
 @pytest.mark.oracle("pandas")
@@ -347,8 +370,13 @@ def test_a_frame_whose_periods_are_not_consecutive_is_refused_naming_the_period(
 
 @pytest.mark.oracle("pandas")
 def test_a_frame_not_indexed_by_periods_is_refused():
-    with pytest.raises(InputError, match="history is indexed by '0', which is not a period"):
+    with pytest.raises(InputError) as info:
         _default_rate().reanchor(_frame().reset_index(drop=True))
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): frame_periods' whole message
+        "history is indexed by '0', which is not a period of frequency 'Q' (such as 2025Q4): "
+        "index it by period, a pandas PeriodIndex or the periods as text"
+    )
 
 
 # --- refusals -----------------------------------------------------------------------------------
@@ -357,16 +385,26 @@ def test_a_frame_not_indexed_by_periods_is_refused():
 def test_a_model_without_a_time_layer_is_refused():
     churn = ModelSet.from_dict(example("design-example"))["churn"]
 
-    with pytest.raises(InputError, match="this model has no time layer"):
+    with pytest.raises(InputError) as info:
         churn.reanchor({"tenure": [1.0]}, origin="2026Q1")
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): the whole message
+        "re-anchoring moves a time-series model's origin; this model has no time layer "
+        "(spec.time), so it has no state"
+    )
 
 
 def test_a_model_with_ar_errors_is_refused():
     (entry,) = [m for m in example("time-series")["models"] if m["name"] == "gdp_growth"]
     model = Model.from_dict(entry)
 
-    with pytest.raises(UnsupportedError, match=r"AR errors \(spec.errors\)"):
+    with pytest.raises(UnsupportedError) as info:
         model.reanchor({}, origin="2026-03")
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): the whole message
+        "this model has AR errors (spec.errors), whose state dazmodel does not compute yet "
+        "(design §4, §5.4)"
+    )
 
 
 def test_a_mapping_without_an_origin_is_refused():
@@ -376,35 +414,48 @@ def test_a_mapping_without_an_origin_is_refused():
 
 @pytest.mark.parametrize("origin", ["2026-03", "2026", "2026Q5", 2026, ["2026Q2"]])
 def test_an_origin_that_is_not_a_period_of_the_frequency_is_refused(origin):
-    with pytest.raises(InputError, match="not a period of frequency 'Q'"):
+    with pytest.raises(InputError, match="not a period of frequency 'Q'") as info:
         _default_rate().reanchor(HISTORY, origin=origin)
+
+    # Mutation testing (v0.2.0, #86): text names its period; another value names none.
+    assert info.value.period == (origin if isinstance(origin, str) else None)
 
 
 @pytest.mark.parametrize("missing", ["default_rate", "unemployment", "hpi"])
 def test_history_without_a_series_the_model_reads_is_refused_naming_it(missing):
     history = {k: v for k, v in HISTORY.items() if k != missing}
 
-    with pytest.raises(InputError, match=f"history has no series '{missing}'") as info:
+    with pytest.raises(InputError) as info:
         _default_rate().reanchor(history, origin="2026Q2")
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): the whole message
+        f"history has no series '{missing}', which the model reads (its target and every "
+        "series its terms read, in levels)"
+    )
 
     assert info.value.series == missing
 
 
 @pytest.mark.parametrize(
-    ("series", "short", "period", "levels"),
+    ("series", "short", "period", "levels", "why"),
     [
-        ("hpi", HPI[2:], "2024Q4", 7),
-        ("unemployment", UNEMPLOYMENT[-1:], "2026Q1", 2),
-        ("default_rate", RATE[-1:], "2026Q1", 2),
+        ("hpi", HPI[2:], "2024Q4", 7, "its terms' chains and lags"),
+        ("unemployment", UNEMPLOYMENT[-1:], "2026Q1", 2, "its terms' chains and lags"),
+        ("default_rate", RATE[-1:], "2026Q1", 2, "its chain"),
     ],
 )
 def test_history_too_short_for_the_chains_and_lags_is_refused_naming_series_and_period(
-    series, short, period, levels
+    series, short, period, levels, why
 ):
     history = {**HISTORY, series: short}
 
-    with pytest.raises(InputError, match=f"series '{series}' needs {levels} levels up to the origin 2026Q2, from {period}") as info:  # fmt: skip
+    with pytest.raises(InputError) as info:
         _default_rate().reanchor(history, origin="2026Q2")
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): the whole message
+        f"series '{series}' needs {levels} levels up to the origin 2026Q2, from {period} "
+        f"({why} read {levels - 1} before a period), and history gives {len(short)}"
+    )
 
     assert (info.value.series, info.value.period) == (series, period)
 
@@ -446,8 +497,13 @@ def test_a_mapping_of_one_level_each_is_too_short_where_a_lag_reads_before_it_is
 
 @pytest.mark.parametrize("history", [None, [1.0, 2.0], "2026Q2"])
 def test_history_that_is_neither_a_frame_nor_a_mapping_is_a_type_error(history):
-    with pytest.raises(TypeError, match="history is a pandas DataFrame indexed by period"):
+    with pytest.raises(TypeError) as info:
         _default_rate().reanchor(history, origin="2026Q2")
+
+    assert str(info.value) == (  # Mutation testing (v0.2.0, #86): the whole message
+        "history is a pandas DataFrame indexed by period or a mapping of series names to "
+        f"levels ending at the new origin, not a {type(history).__name__}"
+    )
 
 
 def test_history_whose_column_does_not_hold_numbers_is_refused_naming_it():

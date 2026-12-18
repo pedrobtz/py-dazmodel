@@ -514,7 +514,8 @@ def _probe_rows(link: str, coef: np.ndarray, intercept: float, a: np.ndarray,
     """
     p = coef.size
     t0, steps = np.zeros(p), np.ones(p)
-    reach = np.abs(intercept + np.concatenate([[0.0], coef]))
+    with np.errstate(over="ignore"):  # past the largest double: inf, past the range too
+        reach = np.abs(intercept + np.concatenate([[0.0], coef]))
     if link == "log" and reach.max() > _EXP_RANGE and coef.any():
         t0 = -intercept * coef / float(coef @ coef)
         steps = 1.0 / np.maximum(1.0, np.abs(coef))

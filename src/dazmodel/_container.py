@@ -84,8 +84,8 @@ def _thaw(x: Any) -> Any:
     return x
 
 
-def _count(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+def _count(n: int, word: str, plural: str | None = None) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {plural or word + 's'}"
 
 
 # --- what a schema cannot state ---------------------------------------------------------------
@@ -263,7 +263,7 @@ def _model_problems(entry: Any, base: str, found: _schema.Found) -> list[Problem
                 out.append(
                     (
                         f"{where}/{r}",
-                        f"has {_count(len(row), 'entry')}; the spec has {_count(n, 'term')}",
+                        f"has {_count(len(row), 'entry', 'entries')}; the spec has {_count(n, 'term')}",
                     )
                 )
         if where not in found and where not in _schema.Found(out):

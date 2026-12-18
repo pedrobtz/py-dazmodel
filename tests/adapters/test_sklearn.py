@@ -48,6 +48,11 @@ SUPPORTED_TEXT = (
     "LinearRegression, Ridge, RidgeCV, Lasso, LassoCV, ElasticNet, ElasticNetCV, "
     "LogisticRegression, PoissonRegressor"
 )
+# The whole of it, with the scalers (mutation testing, v0.2.0, #86).
+SUPPORTED_WHOLE = (
+    f"scikit-learn's {SUPPORTED_TEXT} (LogisticRegression binary), alone or last in a Pipeline "
+    "after StandardScaler, MinMaxScaler, MaxAbsScaler, RobustScaler"
+)
 
 
 def _close(ours, theirs, tol=1e-10):
@@ -594,7 +599,7 @@ def test_an_unsupported_class_is_refused_naming_the_supported_ones():
     for what, obj in cases.items():
         with pytest.raises(UnsupportedError) as caught:
             dm.from_sklearn(obj, name="m")
-        assert SUPPORTED_TEXT in str(caught.value), what
+        assert SUPPORTED_WHOLE in str(caught.value), what
         assert type(obj).__name__ in str(caught.value), what
     last = make_pipeline(StandardScaler(), lm.SGDRegressor()).fit(X, y)
     with pytest.raises(UnsupportedError, match="ends with step 'sgdregressor'"):
@@ -1108,6 +1113,41 @@ def test_parity_with_predict_is_measured_on_the_scale_of_the_sum_issue_102(path,
             assert "with column 'a' 1 and the rest 0" in message
         else:
             assert "the fitted values rebuilt from data" in message and "row 0" in message
+            # Mutation testing (v0.2.0, #86): what scikit-learn's fitted values are.
+            fitted = "predict_proba()[:, 1]" if "logit" in path else "predict()"
+            assert f", where scikit-learn's {fitted} are " in message
+
+
+@pytest.mark.core
+def test_parity_scale_past_the_largest_double_warns_of_nothing():
+    # Mutation testing (v0.2.0, #86): the fitted mean e^700 times the size of its sum, 2e5,
+    # is past the largest double: the scale is inf, with no RuntimeWarning (an error here).
+    est = _fake_glm("PoissonRegressor", [1.0, -1.0], 0.0, lambda X: 0.0)
+    data = {"a": [1e5 + 700.0, 2.0, 3.0], "b": [1e5, 0.5, 0.25]}
+
+    model = dm.from_sklearn(est, target="y", features=["a", "b"], data=data)
+
+    assert [t["estimate"] for t in model.spec["terms"]] == [0.0, 1.0, -1.0]
+
+
+@pytest.mark.core
+def test_probe_of_a_sum_past_the_largest_double_warns_of_nothing():
+    # Mutation testing (v0.2.0, #86): intercept_ + coef_ is past the largest double at the
+    # probe's unit row; the probe refuses it, with no RuntimeWarning (an error here).
+    coef, intercept = np.array([1e308]), 1e308
+
+    def predict(X):
+        with np.errstate(over="ignore"):
+            return np.asarray(X, dtype=float) @ coef + intercept
+
+    est = _fake_ridge(coef, intercept)
+    est.predict = predict
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(est, name="m", features=["x"])
+
+    ((pointer, message),) = caught.value.problems
+    assert pointer == "/spec/terms" and "with column 'x' 1 and the rest 0" in message
 
 
 # --- the probe on the link scale, where the estimator sees its columns at 0 and 1 (#85) --------
@@ -1154,6 +1194,8 @@ _REACHES = {
     "-699.9": (-699.0, 0.9, False),
     "-700": (-699.0, 1.0, False),
     "-700.1": (-699.0, 1.1, True),
+    # Mutation testing (v0.2.0, #86): within 1 of the edge at the origin itself, 699.5.
+    "699.6": (699.5, 0.1, False),
 }
 
 
@@ -1478,6 +1520,45 @@ def test_a_constant_poisson_fit_whose_mean_overflows_is_refused_issue_85():
     # not a disagreement: no coefficient moves the probe to where predict is finite (#109)
     assert "coef_ is all 0, so the linear predictor is 800.0 at every row" in message
     assert "does not predict as its coef_" not in message
+
+
+_WHY = "the estimator does not predict as its coef_ and intercept_ (and its scalers) say"
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("name", "coef", "intercept", "shift", "message"),
+    [
+        ("Ridge", [1.0, 2.0], 0.5, 1.0,
+         "the exported coefficients give 2.5 with column 'b' 1 and the rest 0, where "
+         f"scikit-learn's predict gives 3.5: {_WHY}"),
+        ("PoissonRegressor", [1.0, 2.0], 0.5, 1.0,
+         "the exported coefficients give the linear predictor 2.5 with column 'b' 1 and the rest "
+         f"0, where the log of scikit-learn's predict gives 3.5: {_WHY}"),
+        # at 700 exactly, the exp range's edge, a difference is the usual one (#109)
+        ("PoissonRegressor", [0.0, 0.0], 700.0, 1e-6,
+         "the exported coefficients give the linear predictor 700.0 with every column 0, where "
+         f"the log of scikit-learn's predict gives 700.000001: {_WHY}"),
+        ("PoissonRegressor", [0.0, 0.0], 800.0, 0.0,
+         "the exported coefficients give the linear predictor 800.0 with every column 0, where "
+         "the log of scikit-learn's predict gives inf: coef_ is all 0, so the linear predictor "
+         "is 800.0 at every row, past ±700, where exp overflows or underflows and its log does "
+         "not give it back: no coefficient moves the probe to where predict can be checked"),
+    ],
+)  # fmt: skip
+def test_probe_says_what_it_compared_and_why_they_differ(name, coef, intercept, shift, message):
+    # Mutation testing (v0.2.0, #86): the whole message, at the last row of the probe
+    # ('b' at 1) or its first, under the identity and the log link.
+    moved = lambda X: np.where(_at((0.0, 1.0))(X), shift, 0.0) if coef[0] else shift  # noqa: E731
+    if name == "Ridge":
+        est = _fake_ridge(coef, intercept, shift=moved)
+    else:
+        est = _fake_glm_link(name, coef, intercept, moved)
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_sklearn(est, target="y", features=["a", "b"])
+
+    assert caught.value.problems == (("/spec/terms", message),)
 
 
 @pytest.mark.core
