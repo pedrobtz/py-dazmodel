@@ -1362,13 +1362,14 @@ if hypothesis is not None:
         return a == b  # numbers: 1 is 1.0, and a missing value (NaN) is equal to nothing
 
     def _routed(table, routes, with_fallback, frame):
-        """The model each row goes to by `_json_equal`, or None when it has no route."""
+        """The route each row takes by `_json_equal` ("fallback", or None when it has none)."""
         out = []
         for segment, band, _ in table:
             band = float("nan") if band is None and frame else band
-            hits = [m for (s, b), m in routes.items()
-                    if band is not None and _json_equal(s, segment) and _json_equal(b, band)]  # fmt: skip
-            out.append(hits[0] if hits else (_LTV_ONLY if with_fallback else None))
+            hits = [key for key in routes
+                    if band is not None and _json_equal(key[0], segment)
+                    and _json_equal(key[1], band)]  # fmt: skip
+            out.append(hits[0] if hits else ("fallback" if with_fallback else None))
         return out
 
     # Models that read no key column, each its own coefficients.
@@ -1408,8 +1409,8 @@ if hypothesis is not None:
             import pandas as pd
 
             data = pd.DataFrame(data)
-        models = _routed(table, routes, with_fallback, frame or as_floats)
-        if None in models:
+        taken = _routed(table, routes, with_fallback, frame or as_floats)
+        if None in taken:
             with pytest.raises(InputError, match="has no route"):
                 seg.predict(data)
             return
@@ -1418,8 +1419,9 @@ if hypothesis is not None:
 
         ltv = np.array([r[2] for r in table], dtype=np.float64)
         want = np.full(len(table), np.nan)
-        for m in {id(m): m for m in models}.values():  # each model once, on its rows alone
-            mask = np.array([n is m for n in models])
+        for route in dict.fromkeys(taken):  # one call per route, on its rows alone (§8.7)
+            mask = np.array([t == route for t in taken])
+            m = _LTV_ONLY if route == "fallback" else routes[route]
             want[mask] = m.predict({"ltv": ltv[mask]}).mean
         np.testing.assert_array_equal(got.mean, want)
 
