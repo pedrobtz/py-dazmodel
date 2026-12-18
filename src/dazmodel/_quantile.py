@@ -38,7 +38,8 @@ times a series in 1/(df/2 - 1/4)² whose terms fall like
 evaluation. `tests/test_tquantile.py` compares them with `scipy.stats.t.sf`
 to a relative 1e-12 over df 0.1 to 10^7, wherever scipy's tail is a normal
 double, and with mpmath past t = 1e150, where t² overflows and scipy's tail
-does not hold. The normal tail is `math.erfc`.
+does not hold. Where t times the density at 0 is half an ulp of 1/2 or less, the tail is
+1/2, and a tail either method rounds past 1/2 is 1/2 (#106). The normal tail is `math.erfc`.
 """
 
 import functools
@@ -330,8 +331,9 @@ def t_sf(t: float, df: float) -> float:
     Returns
     -------
     float
-        ``t_sf(-t, df) == 1 - t_sf(t, df)``; 0 where the tail is below the
-        smallest double.
+        ``t_sf(-t, df) == 1 - t_sf(t, df)``; between 0 and 1/2 for t > 0,
+        0 where the tail is below the smallest double and 1/2 where |t| is
+        too small to move it.
 
     Raises
     ------
@@ -352,14 +354,19 @@ def t_sf(t: float, df: float) -> float:
     if df == math.inf:
         return normal_sf(t)  # reflected for t < 0 there, as below
     x = abs(t)
-    if x == 0.0:
+    log_beta = 0.5 * math.log(math.pi) - _log_gamma_ratio(0.5 * df)
+    # The density falls from 0, so the tail is within x · density(0) of 1/2: where that is half
+    # an ulp of 1/2 or less, the tail is 1/2 (and t / sqrt(df) squared may underflow, #106).
+    if 0.5 - x * _t_density(0.0, df, log_beta) == 0.5:
         return 0.5
     if x == math.inf:
         tail = 0.0
     elif df >= _TAIL_EXPANSION_FROM:
         tail = _t_tail_expansion(x, df)
     else:
-        tail = _t_tail(x, df, 0.5 * math.log(math.pi) - _log_gamma_ratio(0.5 * df))
+        tail = _t_tail(x, df, log_beta)
+    # Each method may round past 1/2 near t = 0 (the expansion's factor does from 1,264 df).
+    tail = min(max(tail, 0.0), 0.5)
     return tail if t > 0.0 else 1.0 - tail
 
 

@@ -681,6 +681,29 @@ def test_show_estimates_writes_the_design_examples_table_issue_84(capsys):
 
 
 @pytest.mark.core
+def test_show_estimates_of_a_statistic_near_zero_gives_a_p_value_of_one_issue_106(capsys, tmp_path):
+    # The tail's log(0) was a traceback here, below 1,000 degrees of freedom.
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [{"name": "const", "type": "const", "estimate": 1e-200}],
+        "uncertainty": {"covariance": {"type": "nonrobust", "matrix": [[1.0]]}, "dist": "t",
+                        "df": 30},
+    }  # fmt: skip
+    file = tmp_path / "tiny.json"
+    dm.Model("tiny", spec).save(file)
+
+    code, out, err = _run(capsys, "show", file, "--estimates")
+
+    assert (code, err) == (0, "")
+    (table,) = _estimates_tables(out)[1]
+    assert table == [
+        {"term": "const", "estimate": "1e-200", "std_error": "1", "statistic": "1e-200",
+         "p_value": "1", "conf_low": "-2.04227", "conf_high": "2.04227"}
+    ]  # fmt: skip
+
+
+@pytest.mark.core
 def test_the_help_offers_show_estimates_issue_84(capsys):
     with pytest.raises(SystemExit):
         main(["show", "--help"])

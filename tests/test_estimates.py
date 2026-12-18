@@ -257,6 +257,19 @@ def test_a_statistic_past_the_largest_double_has_a_p_value_of_zero():
 
 
 @pytest.mark.core
+@pytest.mark.parametrize("df", [10.0, 30.0, 1e6, 1e9])
+@pytest.mark.parametrize("estimate", [1e-200, -1e-200, 1e-20])
+def test_a_statistic_near_zero_has_a_p_value_of_one_issue_106(tmp_path, estimate, df):
+    # The tail raised a ValueError (log(0)) below 1,000 df and gave p above 1 from 1,264 df.
+    _model("y", [estimate], [[1.0]], df=df).save(tmp_path / "tiny.json")
+    m = dm.load(tmp_path / "tiny.json")[0]
+
+    (row,) = m.estimates()
+
+    assert (row["statistic"], row["p_value"]) == (estimate, 1.0)
+
+
+@pytest.mark.core
 @pytest.mark.parametrize("dist", ["t", "normal"])
 def test_the_interval_is_the_one_predict_gives_a_model_of_that_term_alone(dist):
     # The same quantile as §8.5's intervals: a const-only model without residual_sd.

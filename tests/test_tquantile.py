@@ -382,6 +382,43 @@ def test_a_tail_below_the_smallest_double_is_zero_issue_84():
     assert normal_sf(40) == 0.0 and normal_sf(-40) == 1.0
 
 
+# Both sides of 1,000 degrees of freedom, and 1,264, from where the expansion's factor rounded
+# above 1/2 for a statistic near 0 (#106).
+TINY_DFS = [0.5, 3, 30, 999, 1000, 1264, 1e6, 1e9]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", TINY_DFS)
+@pytest.mark.parametrize("t", [1e-200, 5e-324])
+def test_a_statistic_too_small_to_move_the_tail_gives_one_half_issue_106(t, df):
+    # The tail is 1/2 - t · density(0) to far below an ulp of 1/2: u = t / sqrt(df) squared
+    # underflowed to 0 below 1,000 df (a ValueError from log(0)), and from 1,264 df the
+    # expansion's factor rounded to 1/2 · (1 + 2ε).
+    assert t_sf(t, df) == 0.5
+    assert t_sf(-t, df) == 0.5
+
+
+# From the smallest subnormal past where t² overflows, through where u² underflows (1e-162),
+# where t · density(0) is an ulp of 1/2 (1e-16) and the far tail.
+SWEEP_TS = [0.0, 5e-324, 1e-320, 1e-310, 1e-300, 1e-200, 1e-162, 1e-150, 1e-100, 1e-50, 1e-20,
+            1e-17, 1e-16, 3e-16, 1e-15, 1e-12, 1e-8, 1e-4, 0.01, 0.3, 1, 3, 10, 40, 1e3, 1e10,
+            1e100, 1e300]  # fmt: skip
+SWEEP_DFS = [0.5, 1, 3, 10, 30, 100, 999, 999.5, 1000, 1264, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", SWEEP_DFS)
+def test_the_tail_stays_within_zero_and_one_half_and_falls_issue_106(df):
+    tails = [t_sf(t, df) for t in SWEEP_TS]
+
+    assert all(0.0 <= tail <= 0.5 for tail in tails), tails
+    assert tails == sorted(tails, reverse=True)
+    lower = [t_sf(-t, df) for t in SWEEP_TS]
+    assert lower == [1.0 - tail for tail in tails]
+    assert all(0.5 <= p <= 1.0 for p in lower)
+    assert all(0.0 <= 2.0 * tail <= 1.0 for tail in tails)  # the two-sided p-value
+
+
 @pytest.mark.core
 def test_a_tail_of_nan_or_without_positive_df_is_refused_issue_84():
     with pytest.raises(ValueError, match=r"^the t tail of NaN is not defined$"):

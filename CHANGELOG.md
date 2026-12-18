@@ -71,6 +71,13 @@
   origin is exactly 1 under a `logit` link raises the `ValidationError` at
   `/state/gap` that a target of 0 raises, not a `ZeroDivisionError`
   (#94).
+- `Model.estimates()` and `dazmodel show FILE --estimates` give a
+  p-value of 1 for a statistic near 0: below 1,000 degrees of freedom a
+  statistic under about 1e-162 · sqrt(df) (an estimate of 1e-200, say)
+  raised a `ValueError` (a traceback from the command), and from 1,264
+  the t tail rounded past 1/2, so p-values reached 1.0000000000000018.
+  The tail is now 1/2 where the statistic is too small to move it, and
+  never past 1/2 (#106).
 
 ### Conformance
 

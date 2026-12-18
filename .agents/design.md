@@ -2280,6 +2280,9 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   itself; the p-values' t tail is pure Python (D13), with an asymptotic
   expansion from 1,000 degrees of freedom where the continued fraction
   loses digits (§9).
+  Amended 2026-12-18 (#106): the tail of a t > 0 is in [0, 1/2], and
+  1/2 where t · density(0) is half an ulp of 1/2 or less, so a p-value
+  is in [0, 1] and a statistic near 0 is never a refusal.
 - **D23, a typed card** (2026-12-18, #93): `card` keeps an annotation's
   rules (outside the id, unknown keys ignored and kept) with types for
   `purpose`, `owner`, `limitations`, `approval` and `review_date`, and its
