@@ -514,7 +514,8 @@ def _probe_rows(link: str, coef: np.ndarray, intercept: float, a: np.ndarray,
     """
     p = coef.size
     t0, steps = np.zeros(p), np.ones(p)
-    reach = np.abs(intercept + np.concatenate([[0.0], coef]))
+    with np.errstate(over="ignore"):  # past the largest double: inf, past the range too
+        reach = np.abs(intercept + np.concatenate([[0.0], coef]))
     if link == "log" and reach.max() > _EXP_RANGE and coef.any():
         t0 = -intercept * coef / float(coef @ coef)
         steps = 1.0 / np.maximum(1.0, np.abs(coef))
@@ -545,7 +546,13 @@ def _probe(library: Any, link: str, X: np.ndarray, estimates: np.ndarray, consta
             at = ", ".join(f"{n}={float(v)!r}" for n, v in zip(names, X[i], strict=True))
         what = "" if link == "identity" else "the linear predictor "
         why = "the estimator does not predict as its coef_ and intercept_ (and its scalers) say"
-        if _first_differing(ours[i : i + 1], theirs[i : i + 1], own[i : i + 1]) is None:
+        if link == "log" and not estimates[int(constant) :].any() and abs(ours[i]) > _EXP_RANGE:
+            why = (
+                f"coef_ is all 0, so the linear predictor is {float(ours[i])!r} at every row, "
+                f"past ±{_EXP_RANGE:g}, where exp overflows or underflows and its log does not "
+                "give it back: no coefficient moves the probe to where predict can be checked"
+            )
+        elif _first_differing(ours[i : i + 1], theirs[i : i + 1], own[i : i + 1]) is None:
             why = (
                 f"on the scale of the columns given, the folded coefficients sum terms of "
                 f"{float(own[i]):.3g} there, where the pipeline sums {float(scale[i]):.3g}, "

@@ -120,8 +120,12 @@ def test_an_id_prefix_that_matches_two_models_is_refused_naming_both():
 def test_the_bare_id_prefix_is_ambiguous_with_two_models_and_not_with_one():
     ms = ModelSet.from_dict(example("design-example"))
 
-    with pytest.raises(AmbiguousModelError, match="'default_rate', 'churn'"):
+    with pytest.raises(AmbiguousModelError) as caught:
         ms["sha256:"]
+    # Mutation testing (v0.2.0, #86): the whole message.
+    assert str(caught.value) == (
+        "the id prefix 'sha256:' matches 2 models, 'default_rate', 'churn': give more of the id"
+    )
     assert ModelSet([ms[1]])["sha256:"].name == "churn"
 
 
@@ -143,6 +147,8 @@ def test_in_takes_a_model_a_name_or_an_id_prefix():
     assert "gdp" not in ms
     assert "sha256:ff" not in ms
     assert 3 not in ms
+    # Mutation testing (v0.2.0, #86): a model that is not one of the set's.
+    assert Model("other", ms[1].spec) not in ms  # churn's spec, not churn
 
 
 # --- the default model and predict (D15) ------------------------------------------------------
@@ -180,6 +186,10 @@ def test_predict_on_one_model_is_that_models_prediction():
 
     assert type(got) is Prediction
     assert got.to_dict() == churn.predict(ROWS).to_dict()
+    # Mutation testing (v0.2.0, #86): `what` is passed on; churn's logit makes it matter.
+    link = ModelSet([churn]).predict(ROWS, what="link")
+    assert link.to_dict() == churn.predict(ROWS, what="link").to_dict()
+    assert link.mean.tolist() != got.mean.tolist()
 
 
 def test_predict_on_a_selected_model_is_its_prediction_with_every_argument():
@@ -207,6 +217,9 @@ def test_predict_on_a_selected_time_series_model_passes_history():
     got = ms.predict(scenario, history=history, levels=())
 
     assert got.to_dict() == ms[0].predict(scenario, history=history, levels=()).to_dict()
+    # Mutation testing (v0.2.0, #86): the history is read, so one that disagrees is refused.
+    with pytest.raises(dm.InputError, match="disagree"):
+        ms.predict(scenario, history={"hpi": [*history["hpi"][:-1], 999.0]}, levels=())
 
 
 # --- select -----------------------------------------------------------------------------------
@@ -376,8 +389,12 @@ def test_add_refuses_a_second_model_of_one_name_or_one_id():
         ms.add(_const("a", 2.0))
     with pytest.raises(ValidationError) as by_id:
         ms.add(_const("b", 1.0))
-    with pytest.raises(TypeError, match="not a Model"):
+    with pytest.raises(TypeError) as not_a_model:
         ms.add({"name": "c"})
+    # Mutation testing (v0.2.0, #86): the whole message.
+    assert str(not_a_model.value) == (
+        "models[1] is a dict, not a Model; read a model entry with Model.from_dict"
+    )
 
     assert [p for p, _ in by_name.value.problems] == ["/models/1/name"]
     assert [p for p, _ in by_id.value.problems] == ["/models/1/id"]
@@ -414,6 +431,19 @@ def test_table_lists_every_numeric_fit_statistic_in_first_seen_order():
     assert [r["deviance"] for r in rows] == [1803.2, None, None]
     assert [r["estimator"] for r in rows] == ["statsmodels.GLM", None, None]
     assert json.loads(json.dumps(rows)) == [dict(r, terms=list(r["terms"])) for r in rows]
+
+
+def test_table_keeps_a_models_name_id_and_terms_over_fit_numbers_so_named():
+    # Mutation testing (v0.2.0, #86): `fit` may hold any key (§7.2), a number named like a
+    # column of the table among them; the column stays the model's, and is not listed twice.
+    doc = example("design-example")
+    doc["models"][0]["fit"].update(name=1.0, id=2.0, terms=3.0, aic=4.0)
+
+    rows = ModelSet.from_dict(doc).table()
+
+    assert [list(r) for r in rows] == [["name", "id", "estimator", "terms", "aic", "r2"]] * 2
+    assert rows[0]["name"] == "default_rate" and rows[0]["id"] == DEFAULT_RATE
+    assert rows[0]["terms"] == ("const", "d_unemp", "hpi_g4_l2") and rows[0]["aic"] == 4.0
 
 
 # --- extraction -------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-18)
 
 ### New features
 
@@ -20,9 +20,11 @@
 - The `card` annotation is typed (design §5.5): `purpose` and `owner`
   strings, `limitations` a list of strings, `approval` a `reviewer` and a
   `date`, and `review_date`, dates in ISO form (`2027-06-30`) and days of
-  the calendar. Every field is optional and other keys are still kept;
-  the card stays outside the id. `dazmodel show` prints a model's card
-  under its equation (#93).
+  the calendar from year 1: `2027-02-29`, `1900-02-29` and `0000-01-01`
+  are refused, and so is a date with a trailing newline, as not of the
+  form `YYYY-MM-DD`. Every field is optional, but an `approval` needs
+  both its `reviewer` and its `date`; other keys are still kept; the card stays outside the id. `dazmodel show` prints a model's
+  card under its equation (#93, #110).
 - A segmented set's prediction names the model that scored each row:
   `Prediction.model`, one name per row (the fallback's for a row no
   route takes), None for any other prediction. `to_dict()` has a `model`
@@ -41,6 +43,22 @@
 - A `card` with a wrongly typed `purpose`, `owner`, `limitations`,
   `approval` or `review_date` is now refused by `load` and `Model(card=)`
   at its pointer (`/models/0/card/owner`); 0.1 accepted any object (#93).
+  So is an `approval` without its `reviewer` or its `date`, and a date
+  that is not a day of the calendar (`2023-02-29`, `2024-04-31`,
+  `1900-02-29`, `0000-01-01`) or not of the form `YYYY-MM-DD` (#110).
+- `dazmodel show` prints a model's card, when it has one, under its
+  equation; output for a model without a card is unchanged (#93).
+- `Prediction.to_dict()` has a `model` key for every prediction: the
+  names on a segmented set, None otherwise (#87).
+- `from_sklearn` refuses a StandardScaler fold on a column far from 0 for
+  its spread, which 0.1 exported without `data` (see Bug fixes, #85).
+  Without `data` its probe can still miss a fold just past the tolerance
+  (at about 1e6 spreads from 0), which `data` refuses (#118).
+- `from_sklearn` now exports, with `data`, a MinMaxScaler or MaxAbsScaler
+  pipeline on a column far from 0 that 0.1 refused: its predictions are
+  then as close to the stored parameters' exact arithmetic as
+  scikit-learn's own (about 1e-7 at an offset of 1e8, 8e-4 at 1e12),
+  under the size of the sum of #102.
 
 - On a segmented set, `Prediction.frame()` and `dazmodel predict`'s CSV
   start with a new `model` column, before `mean`; a script reading that
@@ -54,15 +72,22 @@
   in levels with offsetting coefficients): the fitted values, and
   `from_sklearn`'s probe, are compared to 1e-10 of the size of the sum,
   max(1, |value|, Σ|x||b| on the mean's scale), where rounding alone
-  reached past 1e-10 · max(1, |value|). A wrong column, lag or column
-  order is still refused (#102).
+  reached past 1e-10 · max(1, |value|). For `from_statsmodels`, a wrong
+  column, lag or column order is still refused; `from_sklearn`, which
+  keeps no design, cannot see a wrong lag or swapped series in `features`
+  (as in 0.1, #113) (#102).
 - `from_sklearn` compares the folded coefficients with the estimator's
   linear predictor (`decision_function` for LogisticRegression, the log
   of `predict` for PoissonRegressor), where the estimator sees its columns
   at 0 and 1: the scalers' centre, not the raw origin. A PoissonRegressor
-  whose intercept is past 709 (`predict` inf at the origin) is exported,
-  and a logit that saturates at the origin (`predict_proba` 0 there) is
-  checked. A StandardScaler fold on a column far from 0 for its spread,
+  whose linear predictor is past ±700 at one of those rows is probed along
+  `coef_`, where it is 0, so one whose intercept is past 709 (`predict`
+  inf at the origin) is exported when its `coef_` is not all 0; with
+  `coef_` all 0 the linear predictor is the intercept at every row, and
+  one the log of `predict` does not give back (an intercept of 800, −800
+  or −730) is refused saying so, not as an estimator whose `predict`
+  disagrees with its coefficients (#109). A logit that saturates at the
+  origin (`predict_proba` 0 there) is checked. A StandardScaler fold on a column far from 0 for its spread,
   whose coefficients on the column's scale cannot reproduce the
   pipeline's predictions to 1e-10 (5e-5 off at 1.7e9, 1.0 off at 1e15),
   is now refused with or without `data`, saying to centre the column
@@ -71,6 +96,17 @@
   origin is exactly 1 under a `logit` link raises the `ValidationError` at
   `/state/gap` that a target of 0 raises, not a `ZeroDivisionError`
   (#94).
+- `Model.estimates()` and `dazmodel show FILE --estimates` give a
+  p-value of 1 for a statistic near 0: below 1,000 degrees of freedom a
+  statistic under about 1e-162 · sqrt(df) (an estimate of 1e-200, say)
+  raised a `ValueError` (a traceback from the command), and from 1,264
+  the t tail rounded past 1/2, so p-values reached 1.0000000000000018.
+  The tail is now 1/2 where the statistic is too small to move it, and
+  never past 1/2 (#106).
+- A covariance row of the wrong length is refused as having "3 entries",
+  not "3 entrys", and `from_sklearn` on a PoissonRegressor whose
+  intercept and coefficients sum past the largest double no longer warns
+  of an overflow (#86).
 
 ### Conformance
 
@@ -80,11 +116,14 @@
   (a choice, names, the order of a segmented set's routes, models and
   `by` columns), against the ids the test suite stores (#89).
 - A case's `data` column may be typed, `{"type": ..., "values": [...]}`
-  (`number`, `integer`, `string` or `boolean`), and new cases show that a
+  (`number`, `integer`, `string` or `boolean`), so a runner written to
+  0.1's case format must read that form to run the new cases; new cases show that a
   boolean key column matches no integer key: the fallback scores its rows,
   or the prediction is refused without one (#89).
 - A segmented case states the model of each row (`expect.model`), which
   the runner compares when a case has it; no expected number moved (#87).
+- New cases refuse card dates that are not days of the calendar, a rule
+  every reader applies beyond the schema (#110).
 
 ## 0.1.0 (2026-12-18)
 

@@ -416,6 +416,44 @@ def test_a_wrong_terms_mapping_is_refused_naming_the_column(terms, pointer, colu
 
 
 @pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.parametrize(
+    ("terms", "described"),
+    [
+        ({"log_x2": {"series": "x2"}}, "series 'x2', chain '', lag 0"),
+        ({"log_x2": {"series": "x2", "chain": "boxcox(lmbda=0.5)"}},
+         "series 'x2', chain 'boxcox(lmbda=0.5)', lag 0"),
+        ({"log_x2": {"type": "const"}}, "the constant"),
+    ],
+)  # fmt: skip
+def test_described_names_what_a_wrongly_mapped_column_was_rebuilt_as(terms, described):
+    # Mutation testing (v0.2.0, #86): the message's description of the column, whole.
+    res, train, _new = _fit("OLS")
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, terms=terms, data=train)
+
+    ((_, message),) = caught.value.problems
+    assert message.startswith(f"column 'log_x2', rebuilt from data as {described}, is ")
+    assert " at row 0, where the fitted design has " in message
+
+
+@pytest.mark.oracle("statsmodels", "dazflow", "pandas")
+def test_described_names_a_trend_by_its_start_and_where_names_the_period():
+    # Mutation testing (v0.2.0, #86): a frame indexed by period names the row by its label.
+    res, levels, _ = _ts_fit()
+    terms = {**DRIVER_TERMS, "trend": {"type": "trend", "start": "2013Q1"}}
+
+    with pytest.raises(ValidationError) as caught:
+        dm.from_statsmodels(res, terms=terms, data=levels)
+
+    ((_, message),) = caught.value.problems
+    assert message.startswith(
+        "column 'trend', rebuilt from data as a trend from 2013Q1, is 5.0 at 2014Q1, where the "
+        "fitted design has 9.0: "
+    )
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
 def test_an_unmapped_transformed_column_is_looked_for_in_data_by_its_name():
     res, train, _new = _fit("OLS")
 
@@ -1087,6 +1125,12 @@ def test_a_chain_lag_or_trend_without_data_indexed_by_period_is_refused(with_dat
     messages = [m for _, m in caught.value.problems]
     assert all("time layer" in m for m in messages)
     assert "column 'hpi'" in messages[1] and "column 'trend' is a trend" in messages[2]
+    # Mutation testing (v0.2.0, #86): what to do, which depends on whether data was given.
+    how = "index data by period (a PeriodIndex)" if with_data else "pass data, the raw frame indexed by period"  # fmt: skip
+    assert messages[2] == (
+        f"column 'trend' is a trend, which counts periods: {how}, which gives the model a time "
+        "layer"
+    )
 
 
 @pytest.mark.oracle("statsmodels", "dazflow", "pandas")
@@ -1494,13 +1538,17 @@ def test_a_regularized_fit_is_unsupported_issue_49_item_5():
 @pytest.mark.oracle("statsmodels", "pandas")
 @pytest.mark.parametrize(
     ("offset", "where"),
-    [(4 * 2012 + 8, "before the year 0000"), (-31960, "after 9999Q4"), (0, None)],
-)
+    [(4 * 2012 + 8, "before the year 0000"), (-31960, "after 9999Q4"), (0, "2012Q1"),
+     # Mutation testing (v0.2.0, #86): each end straddled, 0000Q1 and 9999Q4 counted.
+     (4 * 2012, "0000Q1"), (4 * 2012 + 1, "before the year 0000"),
+     (4 * 2012 - 39999, "9999Q4"), (4 * 2012 - 40000, "after 9999Q4")],
+)  # fmt: skip
 def test_a_trend_that_counts_1_outside_the_years_0_to_9999_is_refused_issue_49_item_5(
     offset, where
 ):
     # 2012Q1 is the period 8048 (4 · 2012); a count of 8057 there counts 1 in the year -1,
-    # one of -31959 in 10000Q1, neither of which a four-digit label names (design §5.4).
+    # one of -31959 in 10000Q1, neither of which a four-digit label names (design §5.4);
+    # 0000Q1 is the period 0, 9999Q4 the period 39999.
     import statsmodels.api as sm
 
     levels = _quarterly()
@@ -1508,9 +1556,9 @@ def test_a_trend_that_counts_1_outside_the_years_0_to_9999_is_refused_issue_49_i
     X = sm.add_constant(levels[["unemployment"]].assign(trend=count))
     res = sm.OLS(levels["rate"], X).fit()
 
-    if where is None:  # counts 1 at 2012Q1: the start is the sample's
+    if not where.startswith(("before", "after")):  # counts 1 at a period a label names
         model = dm.from_statsmodels(res, terms={"trend": {"type": "trend"}}, data=levels)
-        assert model.spec["terms"][2]["start"] == "2012Q1"
+        assert model.spec["terms"][2]["start"] == where
         return
     with pytest.raises(ValidationError) as caught:
         dm.from_statsmodels(res, terms={"trend": {"type": "trend"}}, data=levels)

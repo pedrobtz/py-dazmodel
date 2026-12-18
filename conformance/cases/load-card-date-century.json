@@ -1,0 +1,21 @@
+{
+ "case": "load-card-date-century",
+ "description": "a card date on a leap day (2000 is a leap year) loads",
+ "file": "files/load-card-date-century.json",
+ "expect": {
+  "models": [
+   [
+    "m",
+    "sha256:d2c8ab4cef7713b2c51772168449c673186e5270e817669ec915439850eec1ef"
+   ]
+  ],
+  "set_id": null
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

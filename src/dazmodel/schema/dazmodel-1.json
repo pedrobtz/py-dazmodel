@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/pedrobtz/py-dazmodel/main/src/dazmodel/schema/dazmodel-1.json",
   "title": "dazmodel/1",
-  "description": "A file of one or more fitted linear models (dazmodel design §5). Unknown keys are refused inside spec and state and ignored elsewhere (§7.2). What a schema cannot state is checked by every reader as well: each id is the hash of its spec (§7.1); model names, model ids, and term names within a spec, are unique; the covariance matrix is square with one row per term and symmetric (§5.3); periods are of the model's frequency; time.correction is the one §8.4 assigns to the target chain, a log target smears by a factor and a boxcox target over residuals, and closed_form, quadrature and simulation need uncertainty; set entries and the selected id name models of the file, and a segmented set's routes and fallback do, its keys have exactly the set.by columns, one route per key and one type per key column, and every model is routed to (§5.6, §7.3); each check rescores, with predict, to its mean within 1e-10 times max(1, |mean|), a time-series check from the state at its origin (§8.6).",
+  "description": "A file of one or more fitted linear models (dazmodel design §5). Unknown keys are refused inside spec and state and ignored elsewhere (§7.2). What a schema cannot state is checked by every reader as well: each id is the hash of its spec (§7.1); model names, model ids, and term names within a spec, are unique; the covariance matrix is square with one row per term and symmetric (§5.3); periods are of the model's frequency; time.correction is the one §8.4 assigns to the target chain, a log target smears by a factor and a boxcox target over residuals, and closed_form, quadrature and simulation need uncertainty; set entries and the selected id name models of the file, and a segmented set's routes and fallback do, its keys have exactly the set.by columns, one route per key and one type per key column, and every model is routed to (§5.6, §7.3); each check rescores, with predict, to its mean within 1e-10 times max(1, |mean|), a time-series check from the state at its origin (§8.6); a card's review_date and approval.date are the whole string YYYY-MM-DD and a day of the proleptic Gregorian calendar from year 1, so 2027-02-29, 1900-02-29 and 0000-01-01 are refused (§5.5, D23).",
   "type": "object",
   "required": ["schema", "models"],
   "properties": {
@@ -446,7 +446,7 @@
       ]
     },
     "date": {
-      "description": "An ISO 8601 calendar date, 2026-12-18; readers refuse a day the month does not have (§5.5).",
+      "description": "An ISO 8601 calendar date, 2026-12-18; readers refuse a day the month does not have, year 0000, and a trailing newline the pattern's $ may allow (§5.5).",
       "type": "string",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
     },

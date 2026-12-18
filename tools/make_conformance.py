@@ -1356,6 +1356,29 @@ def refusals(corpus: Corpus) -> None:
     corpus.case("load-unknown-annotations", "unknown keys outside spec and state are ignored",
                 corpus.file("load-unknown-annotations", doc), expect=loads(doc))  # fmt: skip
 
+    # A card's dates are days of the calendar, which the schema's pattern cannot state; the
+    # card is outside the id (design §5.5, D23, #110). The calendar is Python's, from year 1.
+    for name, description, card, pointer in [
+        ("refuse-card-date-not-leap", "a card date the calendar has not (2027 is no leap year)",
+         {"review_date": "2027-02-29"}, "review_date"),
+        ("refuse-card-date-century", "a card date the calendar has not (1900 is no leap year)",
+         {"approval": {"reviewer": "pb", "date": "1900-02-29"}}, "approval/date"),
+        ("refuse-card-date-year-0", "a card date in year 0000, before the calendar's year 1",
+         {"review_date": "0000-01-01"}, "review_date"),
+        ("refuse-card-date-newline", "a card date with a trailing newline, not YYYY-MM-DD",
+         {"review_date": "2024-01-01\n"}, "review_date"),
+        ("load-card-date-leap", "a card date on a leap day (2024 is a leap year) loads",
+         {"review_date": "2024-02-29"}, None),
+        ("load-card-date-century", "a card date on a leap day (2000 is a leap year) loads",
+         {"approval": {"reviewer": "pb", "date": "2000-02-29"}}, None),
+    ]:  # fmt: skip
+        doc = edited(lambda d, card=card: d["models"][0].update(card=card), refit=False)
+        if pointer is None:
+            corpus.case(name, description, corpus.file(name, doc), expect=loads(doc))
+        else:
+            refuse(name, description, doc, "ValidationError", [f"/models/0/card/{pointer}"],
+                   schema=True)  # fmt: skip
+
     def unknown_op(doc):
         doc["models"][0]["spec"]["terms"][1]["chain"][0] = {"op": "ewma", "lag": 1}
 

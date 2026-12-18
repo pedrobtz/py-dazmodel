@@ -1,0 +1,18 @@
+{
+ "case": "refuse-card-date-newline",
+ "description": "a card date with a trailing newline, not YYYY-MM-DD",
+ "file": "files/refuse-card-date-newline.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/card/review_date"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

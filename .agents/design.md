@@ -382,12 +382,13 @@ strings, `limitations` an array of strings, `approval` an object with a
 string `reviewer` and a `date`, both required (the names `selected` uses,
 §5.6), and `review_date` a `date`: `YYYY-MM-DD` by the schema's pattern,
 and a day of the calendar, which readers check (`2027-02-29` is refused at
-its pointer). Every field is optional; any other key, in the card or in
-`approval`, is ignored and kept, and `save` writes it after the named
-fields in code point order, as for every annotation (§7.2). `selected`'s
-`date` stays any string, since 0.1 files wrote one. `dazmodel show` prints
-a card's fields under the model's equation (§9). The card stays outside
-the id (§5.2).
+its pointer, as are `1900-02-29` and year `0000`, and a trailing newline
+as not of the form `YYYY-MM-DD`; #110). Every field is optional; any
+other key, in the card or in `approval`, is ignored and kept, and `save`
+writes it after the named fields in code point order, as for every
+annotation (§7.2). `selected`'s `date` stays any string, since 0.1 files
+wrote one. `dazmodel show` prints a card's fields under the model's
+equation (§9). The card stays outside the id (§5.2).
 
 ### 5.6 `set`
 
@@ -1829,7 +1830,9 @@ values (scikit-learn keeps none of them) and a `predict` function, and
   (D20), else a `ValidationError` at `/spec/terms` naming the probe row.
   For a log link whose linear predictor at those rows is past ±700, where
   `predict` overflows or underflows, the rows move along `coef_` to where
-  it is 0, each step 1 / max(1, |`coef_`ⱼ|). The pipeline sums
+  it is 0, each step 1 / max(1, |`coef_`ⱼ|); a `coef_` all 0 cannot move
+  them, and one that fails the probe past ±700 is refused saying so (D24,
+  #109). The pipeline sums
   `intercept_` and `coef_` times each scaled column t, so the size of its
   sum is |`intercept_`| + Σⱼ|`coef_`ⱼ|·(|tⱼ| + eⱼ), eⱼ what its scalers'
   arithmetic can round tⱼ by, each operation rounding on its result: 0 for
@@ -2280,12 +2283,21 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   itself; the p-values' t tail is pure Python (D13), with an asymptotic
   expansion from 1,000 degrees of freedom where the continued fraction
   loses digits (§9).
+  Amended 2026-12-18 (#106): the tail of a t > 0 is in [0, 1/2], and
+  1/2 where t · density(0) is half an ulp of 1/2 or less, so a p-value
+  is in [0, 1] and a statistic near 0 is never a refusal.
 - **D23, a typed card** (2026-12-18, #93): `card` keeps an annotation's
   rules (outside the id, unknown keys ignored and kept) with types for
   `purpose`, `owner`, `limitations`, `approval` and `review_date`, and its
   dates are days of the calendar, checked by readers since a pattern
   cannot; a model card is a record reviewers act on, so a wrong type is a
   refusal rather than a value no one reads (§5.5).
+  Amended 2026-12-18 (#110): a card date is the whole string `YYYY-MM-DD`
+  (a trailing newline, which a pattern's `$` may let through, is refused
+  as not of that form) and a day of the proleptic Gregorian calendar from
+  year 1, so `0000-01-01`, which RFC 3339 allows, is refused as not a day,
+  as `2027-02-29` and `1900-02-29` are; the schema's description lists the
+  rule among those every reader checks, and the corpus holds it.
 - **D24, the probe on the link scale** (2026-12-18, #85):
   `from_sklearn`'s probe compares the linear predictor
   (`decision_function`, the log of `predict`) where the estimator sees its
@@ -2294,6 +2306,13 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   the scale on `data`; so a saturating logit or an overflowing exp hides
   nothing, and a fold the file cannot hold to 1e-10 is refused with or
   without `data` (§10.1).
+  2026-12-18 (#109): a PoissonRegressor whose `coef_` is all 0 has the
+  linear predictor `intercept_` at every row, so no row moves the probe;
+  past ±700, where the log of `predict` does not give it back (inf at 800,
+  0 at −800, a subnormal's few digits at −730), nothing checks
+  `intercept_` against `predict`, and it is refused saying so, not as an
+  estimator that disagrees with its coefficients; within e^±709 the log
+  gives it back and it is exported, as any `coef_` not all 0 is.
 - **D25, re-anchoring** (2026-12-18, #94): `m.reanchor(history, *,
   origin=None)` computes the new `state` from the caller's levels by the
   code an export takes it from the fit's data with (the anchor windows,

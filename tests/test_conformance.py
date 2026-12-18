@@ -472,4 +472,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 61
+    assert len(checked) == 63

@@ -427,6 +427,26 @@ def test_a_string_buffer_that_does_not_translate_newlines_gets_the_text_issue_62
         assert dm.load(io.StringIO(buffer.getvalue())) == _cafe()
 
 
+@pytest.mark.core
+def test_refuse_changing_takes_a_text_writer_without_an_encoding():
+    # Mutation testing (v0.2.0, #86): a duck-typed writer of characters, with no `encoding`
+    # attribute, gets the text.
+    class Writer:
+        def __init__(self):
+            self.parts = []
+
+        def write(self, s):
+            if not isinstance(s, str):
+                raise TypeError("characters only")
+            self.parts.append(s)
+            return len(s)
+
+    writer = Writer()
+    _cafe().save(writer)
+
+    assert "".join(writer.parts).encode("utf-8") == _saved(_cafe())
+
+
 class _Latin1Sink(io.TextIOBase):
     """A text stream with no binary buffer under it, in latin-1."""
 

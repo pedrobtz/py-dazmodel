@@ -311,7 +311,9 @@ if hypothesis is not None:
 # P(T > t) at the double t and df, computed with mpmath at 50 digits (the regularized incomplete
 # beta function, I_x(df/2, 1/2) / 2 at x = df / (df + t²)). The first three are past where t²
 # overflows a double, where scipy's tail is 1 - its true value; the next straddle 1,000 degrees
-# of freedom; the last four are in the far tail, at z from 640 to 703.
+# of freedom; the last six are in the far tail, at z = (df/2 - 1/4) ln(1 + t²/df) from 641 to
+# 703, two of them at z = 675.9 and 676.1, either side of s = √z = 26, from where
+# exp(z) erfc(√z) is its asymptotic series (`_ERFCX_SERIES_FROM`, #107).
 SF_MPMATH = [
     (1e300, 0.01, 0.00048526328575586997),
     (1e300, 0.5, 3.207009754142229e-151),
@@ -329,6 +331,8 @@ SF_MPMATH = [
     (8.0, 1e8, 6.22102625411477e-16),
     (37.0, 1e4, 2.811315617639758e-281),
     (40.16882878609544, 3284.69799552275, 1.1580167821785751e-287),
+    (38.04609799241696, 1e4, 3.1284342387143795e-296),  # z = 675.9: exp(z) erfc(√z) directly
+    (38.05211564061439, 1e4, 2.5609664315503733e-296),  # z = 676.1: its series
     (38.77, 1e4, 9.23870751888591e-307),  # z near 700: exp(z) erfc(√z) is its series
     (37.5, 1e6, 7.552234466797271e-308),
 ]
@@ -375,11 +379,88 @@ def test_the_tail_is_a_half_at_zero_and_symmetric_and_falls_issue_84(df):
         assert t_sf(-t, df) == 1.0 - tail
 
 
+def _t_at(z, df):
+    """The t whose z = (df/2 - 1/4) ln(1 + t²/df), as `_t_tail_expansion` computes it, is `z`."""
+    return math.sqrt(df * math.expm1(z / (df / 2 - 0.25)))
+
+
+# Past z = 709.78, exp(z) overflows a double, so only the series of exp(z) erfc(√z) gives the
+# tail; mpmath's (50 digits, the incomplete beta function at the double t, as SF_MPMATH) is
+# subnormal at 712 and 730 and below the smallest double at 745 (2.9e-326) and 749.9 (2.2e-328).
+FAR_TAIL = [(712, 6.397282594523e-312), (730, 9.622e-320), (745, 0.0), (749.9, 0.0)]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(("z", "expected"), FAR_TAIL)
+def test_the_tail_where_exp_z_overflows_is_its_series_issue_107(z, expected):
+    t = _t_at(z, 1e4)
+
+    tail = t_sf(t, 1e4)  # math.exp(s * s) raised OverflowError without the series
+
+    assert 0.0 <= tail <= 2.3e-308
+    assert tail == pytest.approx(expected, rel=5e-16 * z, abs=5e-324)
+    assert t_sf(-t, 1e4) == 1.0 - tail
+    assert t_sf(_t_at(750.1, 1e4), 1e4) == 0.0  # past z = 750 the tail is no double
+
+
 @pytest.mark.core
 def test_a_tail_below_the_smallest_double_is_zero_issue_84():
     assert t_sf(1e4, 1e4) == 0.0  # the expansion: z past 750
     assert t_sf(1e200, 3) == 0.0  # the continued fraction's factor underflows
     assert normal_sf(40) == 0.0 and normal_sf(-40) == 1.0
+
+
+# Both sides of 1,000 degrees of freedom, and 1,264, from where the expansion's factor rounded
+# above 1/2 for a statistic near 0 (#106).
+TINY_DFS = [0.5, 3, 30, 999, 1000, 1264, 1e6, 1e9]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", TINY_DFS)
+@pytest.mark.parametrize("t", [1e-200, 5e-324])
+def test_a_statistic_too_small_to_move_the_tail_gives_one_half_issue_106(t, df):
+    # The tail is 1/2 - t · density(0) to far below an ulp of 1/2: u = t / sqrt(df) squared
+    # underflowed to 0 below 1,000 df (a ValueError from log(0)), and from 1,264 df the
+    # expansion's factor rounded to 1/2 · (1 + 2ε).
+    assert t_sf(t, df) == 0.5
+    assert t_sf(-t, df) == 0.5
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", [3, 10, 1e4])
+@pytest.mark.parametrize("c", [0.9, 1.1, 1.5, 1.9])
+def test_t_sf_returns_one_half_exactly_where_t_times_the_density_at_0_is_half_an_ulp(c, df):
+    # Mutation testing (v0.2.0, #86): the early return's test straddled. The tail is
+    # 1/2 - t · f(0) + O(t³), with f(0) computed apart; c · 2^-55 is that difference, and half
+    # an ulp of 1/2 (2^-54 below it) is 2^-55, so 1/2 - c · 2^-55 rounds to 1/2 for c < 1 and
+    # to the double below it for 1 < c < 3.
+    f0 = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+    t = c * 2.0**-55 / f0
+
+    expected = 0.5 if c < 1 else math.nextafter(0.5, 0.0)
+    assert t_sf(t, df) == expected
+    assert t_sf(-t, df) == 1.0 - expected
+
+
+# From the smallest subnormal past where t² overflows, through where u² underflows (1e-162),
+# where t · density(0) is an ulp of 1/2 (1e-16) and the far tail.
+SWEEP_TS = [0.0, 5e-324, 1e-320, 1e-310, 1e-300, 1e-200, 1e-162, 1e-150, 1e-100, 1e-50, 1e-20,
+            1e-17, 1e-16, 3e-16, 1e-15, 1e-12, 1e-8, 1e-4, 0.01, 0.3, 1, 3, 10, 40, 1e3, 1e10,
+            1e100, 1e300]  # fmt: skip
+SWEEP_DFS = [0.5, 1, 3, 10, 30, 100, 999, 999.5, 1000, 1264, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9]
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("df", SWEEP_DFS)
+def test_the_tail_stays_within_zero_and_one_half_and_falls_issue_106(df):
+    tails = [t_sf(t, df) for t in SWEEP_TS]
+
+    assert all(0.0 <= tail <= 0.5 for tail in tails), tails
+    assert tails == sorted(tails, reverse=True)
+    lower = [t_sf(-t, df) for t in SWEEP_TS]
+    assert lower == [1.0 - tail for tail in tails]
+    assert all(0.5 <= p <= 1.0 for p in lower)
+    assert all(0.0 <= 2.0 * tail <= 1.0 for tail in tails)  # the two-sided p-value
 
 
 @pytest.mark.core

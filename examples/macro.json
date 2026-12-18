@@ -108,7 +108,7 @@
         "scale": 0.06295684302159199
       },
       "provenance": {
-        "producer": "dazmodel 0.1.0"
+        "producer": "dazmodel 0.2.0"
       },
       "checks": [
         {
@@ -264,7 +264,7 @@
         "scale": 3.442177209114092e-05
       },
       "provenance": {
-        "producer": "dazmodel 0.1.0"
+        "producer": "dazmodel 0.2.0"
       },
       "checks": [
         {

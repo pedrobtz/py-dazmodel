@@ -1,0 +1,18 @@
+{
+ "case": "refuse-card-date-year-0",
+ "description": "a card date in year 0000, before the calendar's year 1",
+ "file": "files/refuse-card-date-year-0.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/card/review_date"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}
