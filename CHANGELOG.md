@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### New features
+
+- A segmented set's prediction names the model that scored each row:
+  `Prediction.model`, one name per row (the fallback's for a row no
+  route takes), None for any other prediction. `to_dict()` has a `model`
+  key, and `Prediction(model=...)` checks one name per row (#87).
+
+### Changes
+
+- On a segmented set, `Prediction.frame()` and `dazmodel predict`'s CSV
+  start with a new `model` column, before `mean`; a script reading that
+  CSV by position must skip it. Every other prediction's frame and CSV
+  are unchanged, character for character (#87).
+
 ### Bug fixes
 
 - `from_statsmodels` and `from_sklearn` no longer refuse correct fits
@@ -23,6 +37,8 @@
   (`number`, `integer`, `string` or `boolean`), and new cases show that a
   boolean key column matches no integer key: the fallback scores its rows,
   or the prediction is refused without one (#89).
+- A segmented case states the model of each row (`expect.model`), which
+  the runner compares when a case has it; no expected number moved (#87).
 
 ## 0.1.0 (2026-12-18)
 

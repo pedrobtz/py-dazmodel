@@ -82,7 +82,13 @@
      1.449256041081586
     ]
    ]
-  }
+  },
+  "model": [
+   "retail",
+   "sme",
+   "retail",
+   "sme"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

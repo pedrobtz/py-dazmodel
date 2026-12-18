@@ -103,7 +103,16 @@
      0.15597746468953333
     ]
    ]
-  }
+  },
+  "model": [
+   "north_1",
+   "south_1",
+   "band_2",
+   "band_2",
+   "north_1",
+   "band_2",
+   "band_2"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

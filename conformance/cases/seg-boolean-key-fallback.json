@@ -82,7 +82,13 @@
      0.9655236592240675
     ]
    ]
-  }
+  },
+  "model": [
+   "pooled",
+   "pooled",
+   "pooled",
+   "pooled"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

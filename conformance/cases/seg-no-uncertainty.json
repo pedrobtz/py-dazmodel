@@ -52,7 +52,15 @@
     1.0964349545669325
    ],
    "levels": []
-  }
+  },
+  "model": [
+   "sme_plain",
+   "retail",
+   "retail",
+   "sme_plain",
+   "retail",
+   "sme_plain"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

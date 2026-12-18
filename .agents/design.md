@@ -1059,7 +1059,9 @@ Settled 2026-12-18 (review's suggestions, #49, #73, #75):
   1 (#49 item 7). Every refusal is an `InputError`.
 - **`Prediction(...)`** checks what it is given (#73): levels as above,
   and an index with one label per row; it cannot be deleted from (#75
-  item 6).
+  item 6). Settled 2026-12-18 (#87): `model=None` too, a sequence of one
+  model name per row, each a string (a `str` subclass kept as its value,
+  as `scenario` is), else an `InputError`; a string itself is refused.
 - **The t quantile below 1 degree of freedom** (#49 item 4) uses the
   tail's logarithmic form once t/sqrt(df) passes 1e100, where t² would
   overflow, and is infinite where the quantile passes the largest
@@ -1181,6 +1183,18 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   `Model.predict` refuses it, naming both columns.
 - The prediction's `origin`, `scenario` and `period` are None; a frame's
   index is kept, so `frame()` is indexed like `data`.
+- **The model of each row.** Settled 2026-12-18 (#87, D21):
+  `Prediction.model` is a tuple of model names, one per row, in
+  `data`'s order: the name of the route's model, or the fallback's for a
+  row no route takes. It is None for every other prediction (`Model.predict`,
+  a set of another kind, `ms[name].predict` on a segmented set). One name
+  per output row: a segmented set has no time-series member (D17), so
+  today a time-series prediction's `model` is None; should one come, its
+  rows are its scenarios' periods (§9), and each gets a name. `frame()`
+  and `to_dict()` carry it (§9). Reason: with a fallback, the numbers
+  alone do not say which rows a segment's model scored, and the notes
+  name keys, not rows; a name is what `show` and `ms[name]` use, and it is
+  unique in a set, where an id may serve several routes alike.
 
 ## 9. API
 
@@ -1214,7 +1228,8 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   history=None, what="mean")`, `equation()` (text and LaTeX), `save`,
   `to_dict`, `from_dict`.
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
-  `origin`, `notes`, `frame()`, `to_dict()`.
+  `origin`, `notes`, `model` (a segmented set's, §8.7), `frame()`,
+  `to_dict()`.
 - `identity(spec_or_model) -> str`, `canonical(obj) -> bytes`,
   `parse_chain(text) -> Chain` (a tuple; settled below).
 - Errors: `DazmodelError`, with `ValidationError` (every problem, by
@@ -1290,6 +1305,12 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   `period`, on a `RangeIndex`; `to_dict()` adds the keys `scenario` and
   `period` after `notes`. A time-series model scores without pandas when
   its scenarios and history are mappings.
+  Settled 2026-12-18 (#87, D21): `Prediction` gains `model`, one model
+  name per row for a segmented set's prediction (§8.7), else None. Only
+  then does `frame()` have a `model` column, after `scenario` and
+  `period` and before `mean` (a label first, as those are, then the
+  numbers); `to_dict()` adds the key `model` after `period`, None outside
+  a segmented set. Every other prediction's `frame()` is as before.
 
 - Settled 2026-12-17 (Stage 6), the loading interface:
   - **Lookup.** `ms[key]`: an integer is a position (`IndexError` past
@@ -1484,6 +1505,10 @@ CSV is long, with a `scenario` column for time-series models.
     line, as for one model. `show` says `segmented by <columns>` in its
     heading and prints the routes after the table, one `key -> model`
     line each, then `otherwise -> <model>` or `otherwise: refused`.
+    Settled 2026-12-18 (#87, D21): routed, the output starts with a
+    `model` column, the name of each row's model, as `frame()` has it;
+    with `--model`, and for a file of another kind, the output is as
+    before, character for character.
 
 ## 10. Producers
 
@@ -1866,6 +1891,10 @@ Settled 2026-12-17 (Stage 9), the conformance cases:
   [...]}`, so a boolean key column is a case. Each `expect` field is
   compared only when the case has it, so a later field (`expect.model`,
   #87) is added without touching the cases before it.
+  Settled 2026-12-18 (#87, D21): a segmented case that predicts states
+  `expect.model`, the name of each row's model (`null` when it names a
+  `model` to score every row), which the generator writes from the
+  routes it scores apart, and the runner compares when it is there.
 - **Tolerance.** Numbers agree when |got − expected| ≤ 1e-12 ·
   |expected| + 1e-14. The absolute part covers values near 0, such as a
   bound found by cancellation; on the corpus, `dazmodel`'s worst relative
@@ -2091,6 +2120,11 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   1e-10 of max(1, |value|, |g⁻¹′| · Σ|x||b|), since a sum's rounding is
   on the scale of its terms and correct fits of offsetting terms were
   refused; columns and the target keep max(1, |value|) (§10.1).
+- **D21, the model of each row** (2026-12-18, #87): a segmented set's
+  `Prediction.model` names each row's model, fallback included, and
+  `frame()`, `to_dict()`, `dazmodel predict` and the conformance cases
+  carry it (a `model` column before `mean`); single-model output is
+  unchanged, so no existing reader of it breaks (§8.7, §9, §12).
 
 ## 16. Roadmap
 

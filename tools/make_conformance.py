@@ -19,7 +19,8 @@ blocks the import):
 - ids: this script's own canonical form (design §7.1), checked against the
   ids design §11 stores;
 - segmented sets: each route's rows scored on their own by the oracle of
-  its model (statsmodels or scikit-learn), put back in the rows' order;
+  its model (statsmodels or scikit-learn), put back in the rows' order,
+  with the name of the model each row's route (or the fallback) gives;
 - verdicts: each file that should load is valid under the published JSON
   Schema by ``jsonschema``, and each refusal that the schema states is
   invalid under it, each one it cannot state valid.
@@ -1659,20 +1660,27 @@ def _rows(data: dict, positions) -> dict:
 
 
 def _routed(n: int, parts, levels) -> dict:
-    """Each segment's prediction, from its oracle on its rows alone, put back at their rows."""
+    """Each segment's prediction, from its oracle on its rows alone, put back at their rows,
+    and the name of the model that scored each row (`expect.model`, #87).
+
+    `parts` holds ``(positions, prediction, name)``: a segment's rows, its oracle's
+    prediction of them and its model's name.
+    """
     out = {"mean": [None] * n, "levels": list(levels)}
+    names = [None] * n
     if levels:
         out["lower"] = [[None] * n for _ in levels]
         out["upper"] = [[None] * n for _ in levels]
-    for positions, pred in parts:
+    for positions, pred, name in parts:
         for j, i in enumerate(positions):
+            names[i] = name
             out["mean"][i] = pred["mean"][j]
             for k in range(len(levels)):
                 out["lower"][k][i] = pred["lower"][k][j]
                 out["upper"][k][i] = pred["upper"][k][j]
     if any(v is None for v in out["mean"]):
         raise AssertionError("a row no segment scored")
-    return out
+    return {"prediction": out, "model": names}
 
 
 def _positions(column, value) -> list[int]:
@@ -1710,10 +1718,12 @@ def segmented(corpus: Corpus) -> None:
     sme, sme_res = ols("sme", [0.9, -0.08, 0.04], 0.05, 21.0)
     pooled, pooled_res = ols("pooled", [0.6, 0.01, 0.0], 0.04, 120.0)
 
-    def part(res, data, value, column="segment", *, kind="OLS", which="mean", exog=seg_exog):
+    def part(name, res, data, value, column="segment", *, kind="OLS", which="mean",
+             exog=seg_exog):  # fmt: skip
         positions = _positions(data[column], value)
         rows = _rows(data, positions)
-        return positions, _statsmodels_prediction(res, exog(rows), levels, kind=kind, which=which)
+        pred = _statsmodels_prediction(res, exog(rows), levels, kind=kind, which=which)
+        return positions, pred, name
 
     # One key column: each segment's rows scored by its own OLS, put back in order.
     doc = document(retail, sme, set_=_seg_set(["segment"], [(("retail",), retail),
@@ -1725,8 +1735,8 @@ def segmented(corpus: Corpus) -> None:
         "a segmented set by one column: each row scored by its segment's OLS, in the rows' order",
         path,
         predict={"data": SEG_DATA},
-        expect={**loads(doc), "prediction": _routed(n, [part(retail_res, SEG_DATA, "retail"),
-                                                        part(sme_res, SEG_DATA, "sme")], levels)},
+        expect={**loads(doc), **_routed(n, [part("retail", retail_res, SEG_DATA, "retail"),
+                                            part("sme", sme_res, SEG_DATA, "sme")], levels)},
         oracles=oracles,
     )  # fmt: skip
     corpus.case(
@@ -1736,7 +1746,7 @@ def segmented(corpus: Corpus) -> None:
         model="sme",
         predict={"data": SEG_DATA},
         expect={**loads(doc), "prediction": _statsmodels_prediction(
-            sme_res, seg_exog(SEG_DATA), levels, kind="OLS")},
+            sme_res, seg_exog(SEG_DATA), levels, kind="OLS"), "model": None},
         oracles=oracles,
     )  # fmt: skip
     for name, segment, series, what in [
@@ -1768,10 +1778,10 @@ def segmented(corpus: Corpus) -> None:
         "a fallback model scores the rows whose key no route has, or is missing",
         path,
         predict={"data": data},
-        expect={**loads(doc), "prediction": _routed(len(data["x"]), [
-            part(retail_res, data, "retail"), part(sme_res, data, "sme"),
+        expect={**loads(doc), **_routed(len(data["x"]), [
+            part("retail", retail_res, data, "retail"), part("sme", sme_res, data, "sme"),
             (rest, _statsmodels_prediction(pooled_res, seg_exog(_rows(data, rest)), levels,
-                                           kind="OLS"))], levels)},
+                                           kind="OLS"), "pooled")], levels)},
         oracles=oracles,
     )  # fmt: skip
 
@@ -1802,12 +1812,14 @@ def segmented(corpus: Corpus) -> None:
     keys = list(zip(SEG2_DATA["region"], SEG2_DATA["band"], strict=True))
     for suffix, which in [("", "mean"), ("-link", "linear")]:
         parts = []
-        for key, res in [(("north", 1), north_res), (("south", 1), south_res),
-                         (("north", 2), band2_res), (("south", 2), band2_res)]:  # fmt: skip
+        for key, res, name in [(("north", 1), north_res, "north_1"),
+                               (("south", 1), south_res, "south_1"),
+                               (("north", 2), band2_res, "band_2"),
+                               (("south", 2), band2_res, "band_2")]:  # fmt: skip
             positions = [i for i, k in enumerate(keys) if k == key]
             rows = _rows(SEG2_DATA, positions)
             parts.append((positions, _statsmodels_prediction(
-                res, band_exog(rows), levels, kind="GLM", which=which)))  # fmt: skip
+                res, band_exog(rows), levels, kind="GLM", which=which), name))  # fmt: skip
         corpus.case(
             f"seg-two-columns{suffix}",
             "a segmented set by two columns, one an integer that the models also read, one "
@@ -1816,7 +1828,7 @@ def segmented(corpus: Corpus) -> None:
             "on their own",
             path,
             predict={"data": SEG2_DATA, **({"what": "link"} if which == "linear" else {})},
-            expect={**loads(doc), "prediction": _routed(len(keys), parts, levels)},
+            expect={**loads(doc), **_routed(len(keys), parts, levels)},
             oracles=oracles,
         )  # fmt: skip
     corpus.case(
@@ -1844,7 +1856,7 @@ def segmented(corpus: Corpus) -> None:
                                                               (("sme",), plain)]))  # fmt: skip
     path = corpus.file("seg-no-uncertainty", doc)
     sme_rows = _positions(SEG_DATA["segment"], "sme")
-    retail_rows, retail_mean = part(retail_res, SEG_DATA, "retail")
+    retail_rows, retail_mean, _ = part("retail", retail_res, SEG_DATA, "retail")
     mean = [None] * n
     for j, i in enumerate(retail_rows):
         mean[i] = retail_mean["mean"][j]
@@ -1856,7 +1868,11 @@ def segmented(corpus: Corpus) -> None:
         "scikit-learn's",
         path,
         predict={"data": SEG_DATA},
-        expect={**loads(doc), "prediction": {"mean": mean, "levels": []}},
+        expect={
+            **loads(doc),
+            "prediction": {"mean": mean, "levels": []},
+            "model": ["sme_plain" if i in sme_rows else "retail" for i in range(n)],
+        },
         oracles=("statsmodels", "scikit-learn", "scipy"),
     )
     corpus.case(
@@ -1883,7 +1899,7 @@ def segmented(corpus: Corpus) -> None:
         path,
         predict={"data": booleans},
         expect={**loads(doc), "prediction": _statsmodels_prediction(
-            pooled_res, seg_exog(flags), levels, kind="OLS")},
+            pooled_res, seg_exog(flags), levels, kind="OLS"), "model": ["pooled"] * 4},
         oracles=oracles,
     )  # fmt: skip
     band = [1, 0, 1, 0]
@@ -1892,9 +1908,9 @@ def segmented(corpus: Corpus) -> None:
         "an integer key column routes 1 and 0 to their models, which a boolean one does not",
         path,
         predict={"data": integers},
-        expect={**loads(doc), "prediction": _routed(4, [
-            part(retail_res, {**flags, "band": band}, 1, "band"),
-            part(sme_res, {**flags, "band": band}, 0, "band")], levels)},
+        expect={**loads(doc), **_routed(4, [
+            part("retail", retail_res, {**flags, "band": band}, 1, "band"),
+            part("sme", sme_res, {**flags, "band": band}, 0, "band")], levels)},
         oracles=oracles,
     )  # fmt: skip
     doc = document(retail, sme, set_=_seg_set(["band"], by_band))

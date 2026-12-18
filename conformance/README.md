@@ -53,6 +53,10 @@ compared only by the cases that have it.
   (one array per level, absent without levels), and for a time-series model
   `origin`, `scenario` and `period` (one label per row, scenario after
   scenario). A prediction's notes are not compared.
+- `model`: with `prediction`, the name of the model that scored each row,
+  one per row (a segmented set's route, or its fallback for a row no
+  route takes), or `null` when one model scored the prediction (a file
+  of another kind, or a segmented file with `model` named).
 
 A case with `predict` expects `models` and `set_id` and then either
 `prediction` or `error`. A case without it expects either `models` and

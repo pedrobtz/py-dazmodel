@@ -197,9 +197,11 @@ set.routes has no route for the key of 1 row: segment = 'corporate' (1 row, at p
 ("1 row has no route and is scored by the fallback model 'churn': segment = 'corporate' (1 row, at position 1)",)
 ```
 
-Saved, the set is one file with its routes; `dazmodel predict` routes a
-CSV's rows the same way, with no `--model`, and writes the fallback's
-note to stderr.
+The prediction's `model` names the model that scored each row, the
+fallback's included, and `frame()` shows it in a `model` column. Saved,
+the set is one file with its routes; `dazmodel predict` routes a CSV's
+rows the same way, with no `--model`, writes that `model` column first
+and the fallback's note to stderr.
 
 ## Ids that survive re-anchoring
 

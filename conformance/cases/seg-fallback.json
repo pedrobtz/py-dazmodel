@@ -95,7 +95,15 @@
      0.9782656151494578
     ]
    ]
-  }
+  },
+  "model": [
+   "sme",
+   "pooled",
+   "retail",
+   "pooled",
+   "sme",
+   "pooled"
+  ]
  },
  "tolerance": {
   "relative": 1e-12,

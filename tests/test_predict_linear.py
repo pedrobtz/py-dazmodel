@@ -736,12 +736,13 @@ def test_to_dict_is_plain_json():
 
     assert json.loads(json.dumps(out)) == out
     assert list(out) == [
-        "mean", "levels", "lower", "upper", "origin", "notes", "scenario", "period",
+        "mean", "levels", "lower", "upper", "origin", "notes", "scenario", "period", "model",
     ]  # fmt: skip
     assert out["mean"] == fc.mean.tolist()
     assert out["lower"] == fc.lower.tolist() and out["levels"] == [0.8, 0.95]
     assert out["origin"] is None and out["notes"] == []
     assert out["scenario"] is None and out["period"] is None
+    assert out["model"] is None and fc.model is None  # outside a segmented set (#87)
     no_bounds = Model.from_dict(example("design-example")["models"][1]).predict({"tenure": 3})
     assert no_bounds.to_dict()["lower"] is None
 
@@ -922,6 +923,56 @@ def test_a_prediction_built_by_hand_needs_one_index_label_per_row_issue_73():
         assert str(caught.value) == f"index needs one label per row (2), and it has {have}"
     with pytest.raises(InputError, match="index is a sequence of row labels, not a int"):
         Prediction([1.0, 2.0], index=3)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("model", "message"),
+    [
+        (["a"], "model needs one name per row (2), and it has 1"),
+        (["a", "b", "c"], "model needs one name per row (2), and it has 3"),
+        ("ab", "model is a sequence of model names, one per row, not 'ab'"),
+        (b"ab", "model is a sequence of model names, one per row, not b'ab'"),
+        (3, "model is a sequence of model names, one per row, not 3"),
+        (["a", 1], "model holds model names, which are strings, not 1"),
+        (["a", None], "model holds model names, which are strings, not None"),
+        ([b"a", "b"], "model holds model names, which are strings, not b'a'"),
+    ],
+)
+def test_a_prediction_built_by_hand_checks_its_model_names_issue_87(model, message):
+    with pytest.raises(InputError) as caught:
+        Prediction([1.0, 2.0], model=model)
+
+    assert str(caught.value) == message
+
+
+@pytest.mark.core
+def test_a_prediction_keeps_one_plain_model_name_per_row_through_pickle_issue_87():
+    import enum
+    import pickle
+
+    class Name(str, enum.Enum):  # noqa: UP042 - str() is not its value (#54)
+        SME = "sme"
+
+    fc = Prediction([1.0, 2.0], model=iter([Name.SME, np.str_("retail")]))
+
+    assert fc.model == ("sme", "retail") and all(type(n) is str for n in fc.model)
+    assert pickle.loads(pickle.dumps(fc)).model == ("sme", "retail")
+    assert fc.to_dict()["model"] == ["sme", "retail"]
+    assert Prediction([], model=[]).model == ()
+    with pytest.raises(AttributeError, match="immutable"):
+        fc.model = None
+
+
+@pytest.mark.oracle("pandas")
+def test_a_prediction_with_model_names_frames_them_before_the_mean_issue_87():
+    fc = Prediction([1.0, 2.0], levels=[0.9], lower=[[0.5, 1.5]], upper=[[1.5, 2.5]],
+                    model=["sme", "retail"], scenario=["s", "s"], period=["2026Q1", "2026Q2"])  # fmt: skip
+
+    out = fc.frame()
+
+    assert list(out.columns) == ["scenario", "period", "model", "mean", "lower_0.9", "upper_0.9"]
+    assert out["model"].tolist() == ["sme", "retail"]
 
 
 @pytest.mark.oracle("pandas")

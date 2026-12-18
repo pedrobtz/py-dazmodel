@@ -5,10 +5,12 @@ and ``cases/``, one JSON object per case, which `tools/make_conformance.py`
 in the repository writes from the oracles of design §12.1. A case names a
 file, optionally a model and a prediction to make (with no model, the set's:
 its default model, or a segmented set's routes), and what to expect: the
-models the file loads (names and ids, in order) and its set id, or the error that
-refuses it, and then the prediction or the error that refuses it. An error is its
-class and, for a `ValidationError`, the JSON pointers of its problems (all
-of them, in any order); for an `InputError`, its ``series`` and ``period``.
+models the file loads (names and ids, in order) and its set id, or the error
+that refuses it, and then the prediction (with the name of the model that
+scored each row, when the case states it) or the error that refuses it. An
+error is its class and, for a `ValidationError`, the JSON pointers of its
+problems (all of them, in any order); for an `InputError`, its ``series``
+and ``period``.
 Numbers agree when ``|got - expected| <= relative * |expected| + absolute``,
 the case's ``tolerance`` (1e-12 and 1e-14), plus ``k`` times the case's
 Monte Carlo standard error for a simulated ``growth`` target. A prediction's notes are not
@@ -142,6 +144,10 @@ def run_case(root: Any, path: Any) -> Result:
         problems.append(f"predict succeeds, where {expect['error']} was expected")
     else:
         problems += _prediction(pred, expect["prediction"], case["tolerance"])
+    if "model" in expect:  # compared only when the case states it (#87, D19)
+        got = None if pred.model is None else list(pred.model)
+        if got != expect["model"]:
+            problems.append(f"the model of each row is {got!r}, not {expect['model']!r}")
     return Result(path.stem, tuple(problems))
 
 

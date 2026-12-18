@@ -502,6 +502,7 @@ def predict(
     mean = np.empty(n)
     lower = np.empty((len(resolved), n)) if resolved else None
     upper = np.empty((len(resolved), n)) if resolved else None
+    names: list[str] = [""] * n  # each row's model, by name (#87)
     notes: list[str] = []
     order = np.argsort(route_of, kind="stable")  # each group's positions stay ascending
     groups = np.split(order, np.flatnonzero(np.diff(route_of[order])) + 1) if n else []
@@ -521,6 +522,8 @@ def predict(
         except InputError as err:
             raise InputError(prefix + str(err), series=err.series, period=err.period) from None
         mean[positions] = got.mean
+        for i in positions.tolist():
+            names[i] = model.name
         if resolved:
             lower[:, positions] = got.lower
             upper[:, positions] = got.upper
@@ -539,4 +542,5 @@ def predict(
         upper=upper,
         notes=notes,
         index=data.index if frame else None,
+        model=names,
     )

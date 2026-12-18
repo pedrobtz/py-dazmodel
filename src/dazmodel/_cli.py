@@ -6,7 +6,8 @@ written with it, each number in shortest round-trip form, as pandas'
 ``to_csv`` writes ``Prediction.frame()``. pandas is never imported.
 
 A segmented file's rows are routed as `ModelSet.predict` routes them
-(design §8.7), each key column read as its routes' values are written.
+(design §8.7), each key column read as its routes' values are written, and
+the output starts with a ``model`` column naming each row's model.
 
 Every refusal of the library (a `DazmodelError`), a file that cannot be
 opened, a model the file does not have and a CSV that is not a table of
@@ -40,6 +41,9 @@ _POSITION = re.compile(r"[0-9]+", re.ASCII)
 # The column that names a row's scenario, and the optional one that names its period.
 SCENARIO = "scenario"
 PERIOD = "period"
+
+# The column of a segmented set's output that names each row's model (#87).
+MODEL = "model"
 
 
 class _Refusal(Exception):
@@ -293,6 +297,9 @@ def _write(prediction: Any, out: TextIO) -> None:
     if prediction.scenario is not None:
         header += [SCENARIO, PERIOD]
         columns += [list(prediction.scenario), list(prediction.period)]
+    if prediction.model is not None:  # a segmented set's: each row's model (#87)
+        header.append(MODEL)
+        columns.append(list(prediction.model))
     header.append("mean")
     columns.append([repr(v) for v in prediction.mean.tolist()])
     for i, level in enumerate(prediction.levels):

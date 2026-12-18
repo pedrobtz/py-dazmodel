@@ -56,6 +56,21 @@ def checked_levels(items: Iterable[Any]) -> tuple[float, ...]:
     return tuple(out)
 
 
+def _names(model: Any, rows: int) -> tuple[str, ...] | None:
+    """`model` as one model name per row, each a plain `str` (#87); None stays None."""
+    if model is None:
+        return None
+    if isinstance(model, str | bytes) or not isinstance(model, Iterable):
+        raise InputError(f"model is a sequence of model names, one per row, not {model!r}")
+    names = tuple(model)
+    for name in names:
+        if not isinstance(name, str):
+            raise InputError(f"model holds model names, which are strings, not {name!r}")
+    if len(names) != rows:
+        raise InputError(f"model needs one name per row ({rows}), and it has {len(names)}")
+    return tuple(text(name) for name in names)
+
+
 class Prediction:
     """A model's predictions, with intervals where the model has uncertainty.
 
@@ -86,6 +101,10 @@ class Prediction:
         For a time-series prediction, one scenario name and one period per
         row: the rows are each scenario's periods after the origin, in
         order, scenario after scenario. Both or neither.
+    model
+        For a segmented set's prediction, the name of the model that
+        scored each row, one per row (the fallback's for the rows no
+        route takes); None for any other prediction.
 
     Attributes
     ----------
@@ -95,6 +114,7 @@ class Prediction:
     origin : str or None
     notes : tuple of str
     scenario, period : tuple of str or None
+    model : tuple of str or None
 
     Every array is read-only, and the attributes cannot be set or deleted.
 
@@ -103,8 +123,9 @@ class Prediction:
     InputError
         Levels that `Model.predict` would refuse (each a binary64 number
         strictly between 0 and 1, none repeated), bounds that are not of
-        shape ``(len(levels), len(mean))``, or `index`, `scenario` or
-        `period` without one label per row.
+        shape ``(len(levels), len(mean))``, `index`, `scenario` or
+        `period` without one label per row, or a `model` that is not one
+        name (a string) per row.
     """
 
     __slots__ = (
@@ -112,6 +133,7 @@ class Prediction:
         "_levels",
         "_lower",
         "_mean",
+        "_model",
         "_notes",
         "_origin",
         "_period",
@@ -131,6 +153,7 @@ class Prediction:
         index: Any = None,
         scenario: Iterable[str] | None = None,
         period: Iterable[str] | None = None,
+        model: Iterable[str] | None = None,
     ) -> None:
         put = object.__setattr__
         mean = _frozen(mean, 1)
@@ -170,6 +193,7 @@ class Prediction:
                 raise InputError(f"scenario and period need one label per row ({mean.shape[0]})")
         put(self, "_scenario", scenario)
         put(self, "_period", period)
+        put(self, "_model", _names(model, mean.shape[0]))
 
     @property
     def mean(self) -> np.ndarray:
@@ -211,6 +235,11 @@ class Prediction:
         """One period label per row, for a time-series prediction; None otherwise."""
         return self._period
 
+    @property
+    def model(self) -> tuple[str, ...] | None:
+        """The name of the model that scored each row, for a segmented set; None otherwise."""
+        return self._model
+
     def frame(self) -> Any:
         """The prediction as a pandas DataFrame: ``mean``, then ``lower_<level>`` and ``upper_<level>``.
 
@@ -219,6 +248,8 @@ class Prediction:
         named by the level as Python prints it (``lower_0.95``). A
         time-series prediction starts with the columns ``scenario`` and
         ``period`` (the period as text, ``2026Q1``), indexed ``0, 1, ...``.
+        A segmented set's prediction has a ``model`` column before
+        ``mean``, the name of the model that scored each row.
 
         Returns
         -------
@@ -240,6 +271,8 @@ class Prediction:
         if self._scenario is not None:
             columns["scenario"] = list(self._scenario)
             columns["period"] = list(self._period)
+        if self._model is not None:
+            columns["model"] = list(self._model)
         columns["mean"] = self._mean
         for i, level in enumerate(self._levels):
             columns[f"lower_{level!r}"] = self._lower[i]
@@ -251,7 +284,8 @@ class Prediction:
         """The prediction as plain JSON values: lists of numbers, None for absent bounds.
 
         Keys ``mean``, ``levels``, ``lower``, ``upper``, ``origin``, ``notes``,
-        ``scenario`` and ``period`` (None without a time layer).
+        ``scenario`` and ``period`` (None without a time layer), and ``model``
+        (None outside a segmented set).
         """
         return {
             "mean": self._mean.tolist(),
@@ -262,6 +296,7 @@ class Prediction:
             "notes": list(self._notes),
             "scenario": None if self._scenario is None else list(self._scenario),
             "period": None if self._period is None else list(self._period),
+            "model": None if self._model is None else list(self._model),
         }
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -272,7 +307,7 @@ class Prediction:
 
     def __reduce__(self) -> tuple:
         state = (self._mean, self._levels, self._lower, self._upper)
-        labels = (self._scenario, self._period)
+        labels = (self._scenario, self._period, self._model)
         return (_rebuilt, (*state, self._origin, self._notes, self._index, *labels))
 
     def __repr__(self) -> str:
@@ -280,7 +315,7 @@ class Prediction:
 
 
 def _rebuilt(
-    mean, levels, lower, upper, origin, notes, index, scenario=None, period=None
+    mean, levels, lower, upper, origin, notes, index, scenario=None, period=None, model=None
 ) -> Prediction:
     return Prediction(
         mean,
@@ -292,4 +327,5 @@ def _rebuilt(
         index=index,
         scenario=scenario,
         period=period,
+        model=model,
     )

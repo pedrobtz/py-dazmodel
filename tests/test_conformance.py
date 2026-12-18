@@ -137,6 +137,8 @@ def test_a_case_tampered_past_its_tolerance_fails_and_within_it_passes(tmp_path,
         "xs-ols-hc3": lambda c: c["expect"]["prediction"]["mean"].pop(),
         "load-set-id-search": lambda c: c["expect"].update(set_id="sha256:" + "0" * 64),
         "design-example-churn": lambda c: c["expect"].update(set_id=None),
+        "seg-fallback": lambda c: c["expect"]["model"].__setitem__(1, "sme"),  # #87
+        "seg-one-column-model": lambda c: c["expect"].update(model=["sme"] * 6),
     }
     root = _tampered(tmp_path, edits)
 
@@ -161,6 +163,8 @@ def test_a_case_tampered_past_its_tolerance_fails_and_within_it_passes(tmp_path,
     assert "mean has shape (3,), not (3,)" not in out and "mean has shape (4,), not (3,)" in out
     assert "the set id is 'sha256:685e004f" in out and f"not 'sha256:{'0' * 64}'" in out
     assert "the set id is 'sha256:b7027399" in out and "not None" in out
+    assert "the model of each row is ['sme', 'pooled', 'retail'" in out
+    assert "the model of each row is None, not ['sme'" in out
 
 
 @pytest.mark.core
@@ -316,6 +320,9 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
             continue
         expect = case["expect"]
         outcome = expect.get("error") or ("levels" if expect["prediction"]["levels"] else "mean")
+        if "prediction" in expect:  # each row's model, one name per row (#87)
+            assert len(expect["model"]) == len(expect["prediction"]["mean"]), path.stem
+            seen.add("model")
         fallback = the_set.get("fallback") is not None
         seen.add((len(the_set["by"]), fallback, case["predict"].get("what", "mean"), outcome))
         data = case["predict"]["data"]
@@ -342,7 +349,10 @@ def test_the_segmented_cases_route_by_one_and_two_columns_with_and_without_a_fal
         "missing integer key",
         ("boolean key", True, "levels"),
         ("boolean key", False, "InputError"),
+        "model",
     }
+    # A model named scores every row and names none (#87).
+    assert _case("seg-one-column-model")["expect"]["model"] is None
 
 
 # Cases that state one set id twice: what does not reach the id (design §5.6, #89).

@@ -330,8 +330,41 @@ def test_predict_on_a_segmented_file_writes_the_librarys_numbers_bit_for_bit(cap
     code, out, _ = _run(capsys, "predict", SEGMENTED, path)
 
     header, *lines = _rows(out)
-    assert (code, header) == (0, ["mean"])
-    assert [float(line[0]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+    # A segmented file's output names each row's model first (#87), as `frame()` does.
+    assert (code, header) == (0, ["model", "mean"])
+    assert [line[0] for line in lines] == list(p.model)
+    assert [float(line[1]).hex() for line in lines] == [v.hex() for v in p.mean.tolist()]
+
+
+@pytest.mark.oracle("pandas")
+def test_a_segmented_files_model_column_is_written_as_pandas_writes_it_issue_87(capsys, tmp_path):
+    # Names that need quoting (a comma, a quote, a line break) or are not ASCII, against
+    # `frame()` written by pandas' to_csv, character for character.
+    file = tmp_path / "names.json"
+    dm.segmented({"a": _flat("one, two", 1.0), "b": _flat('say "hi"', 2.0),
+                  "c": _flat("línea\nnueva", 3.0)}, by="segment",
+                 fallback=_flat("rest", 4.0)).save(file)  # fmt: skip
+    path = _csv(tmp_path, "segment,ltv\nc,0.1\na,0.2\nz,0.3\nb,0.4\na,0.5\n")
+    expected = dm.load(file).predict(_read_csv(path, ("ltv",)).astype({"segment": object}))
+
+    code, out, _ = _run(capsys, "predict", file, path)
+
+    assert expected.model == ("línea\nnueva", "one, two", "rest", 'say "hi"', "one, two")
+    assert (code, out) == (0, _frame_csv(expected))
+
+
+@pytest.mark.core
+def test_a_segmented_files_output_needs_no_pandas_issue_87(capsys, tmp_path):
+    path = _csv(tmp_path, ROWS)
+    code = (
+        "import sys; sys.modules['pandas'] = None; from dazmodel._cli import main; "
+        f"sys.exit(main(['predict', {SEGMENTED!r}, {path!r}]))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+
+    assert run.returncode == 0
+    assert run.stdout == _run(capsys, "predict", SEGMENTED, path)[1]
+    assert run.stdout.startswith("model,mean\n")
 
 
 def _fallback_file(tmp_path) -> Path:
@@ -348,7 +381,7 @@ def test_predict_writes_the_fallbacks_note_to_stderr_and_exits_0_issue_53(capsys
 
     code, out, err = _run(capsys, "predict", file, path)
 
-    assert (code, out) == (0, "mean\n1.0\n9.0\n9.0\n")
+    assert (code, out) == (0, "model,mean\nretail,1.0\npooled,9.0\npooled,9.0\n")
     assert err == (
         "dazmodel: note: 2 rows have no route and are scored by the fallback model 'pooled': "
         "segment = 'SME' (1 row, at position 1), segment = 'corporate' (1 row, at position 2)\n"
@@ -362,7 +395,7 @@ def test_predict_writes_nothing_to_stderr_when_every_key_is_routed_issue_53(caps
     file = _fallback_file(tmp_path)
     path = _csv(tmp_path, "segment,x\nretail,0\nsme,0\n")
 
-    assert _run(capsys, "predict", file, path) == (0, "mean\n1.0\n2.0\n", "")
+    assert _run(capsys, "predict", file, path) == (0, "model,mean\nretail,1.0\nsme,2.0\n", "")
 
 
 @pytest.mark.core
@@ -408,7 +441,7 @@ def test_key_cells_are_read_as_the_routes_values_are_written(capsys, tmp_path):
     )
     _refused(capsys, message, "predict", file, path)
     ok = _csv(tmp_path, "segment,band,ltv\na, 1 ,0.5\nb,2.0,\na,1e0,1\n", "ok.csv")
-    assert _run(capsys, "predict", file, ok) == (0, "mean\n1.25\n2.0\n1.5\n", "")
+    assert _run(capsys, "predict", file, ok) == (0, "model,mean\none,1.25\ntwo,2.0\none,1.5\n", "")
 
 
 @pytest.mark.core
