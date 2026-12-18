@@ -1,5 +1,8 @@
 """The command line (design §9): ``dazmodel show``, ``validate`` and ``predict``.
 
+``show --estimates`` adds each model's coefficient table (`Model.estimates`,
+at the level 0.95) under its equation, aligned as the models' table is.
+
 NumPy only: the scenarios are read with the standard library's `csv` into
 the mapping form `Model.predict` takes (design §8.1), and the prediction is
 written with it, each number in shortest round-trip form, as pandas'
@@ -26,7 +29,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any, TextIO
 
-from dazmodel import _inputs, _periods, _segmented
+from dazmodel import _estimates, _inputs, _periods, _segmented
 from dazmodel._container import Model, ModelSet, load
 from dazmodel._errors import AmbiguousModelError, DazmodelError, InputError
 
@@ -65,6 +68,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     show = commands.add_parser("show", help="print a file's models and their equations")
     show.add_argument("file", help="a dazmodel/1 file")
+    show.add_argument(
+        "--estimates",
+        action="store_true",
+        help="print each model's coefficient table under its equation: estimate, standard "
+        "error, statistic, two-sided p-value and 95%% confidence interval",
+    )
     validate = commands.add_parser("validate", help="check a file as load does")
     validate.add_argument("file", help="a dazmodel/1 file")
     predict = commands.add_parser("predict", help="score a model on the rows of a CSV")
@@ -105,21 +114,24 @@ def _cell(value: Any) -> str:
     return str(value)
 
 
-def _table(ms: ModelSet) -> list[str]:
-    """``ms.table()`` as aligned text: the id cut to a prefix, the terms counted."""
-    rows = ms.table()
-    header = list(rows[0])
-    cells = [header]
-    for row in rows:
-        values = dict(row, id=row["id"][:19], terms=len(row["terms"]))
-        cells.append([_cell(values[key]) for key in header])
+def _aligned(header: list[str], rows: list[dict[str, Any]], indent: str = "") -> list[str]:
+    """`rows` under `header` as text columns, two spaces apart, each cell as `_cell` writes it."""
+    cells = [header] + [[_cell(row[key]) for key in header] for row in rows]
     widths = [max(len(line[k]) for line in cells) for k in range(len(header))]
     return [
-        "  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip() for line in cells
+        indent + "  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip()
+        for line in cells
     ]
 
 
-def _show(path: str) -> str:
+def _table(ms: ModelSet) -> list[str]:
+    """``ms.table()`` as aligned text: the id cut to a prefix, the terms counted."""
+    rows = ms.table()
+    values = [dict(row, id=row["id"][:19], terms=len(row["terms"])) for row in rows]
+    return _aligned(list(rows[0]), values)
+
+
+def _show(path: str, estimates: bool = False) -> str:
     ms = load(path)
     chosen = _selected(ms)
     heading = f"{path}: {_count(len(ms))}"
@@ -133,6 +145,8 @@ def _show(path: str) -> str:
         lines += ["", *_routes(ms)]
     for m in ms:
         lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}"]
+        if estimates:  # #84: the coefficient table, at the level 0.95
+            lines += ["", *_aligned(list(_estimates.COLUMNS), m.estimates(), "  ")]
     return "\n".join(lines) + "\n"
 
 
@@ -384,8 +398,8 @@ def _emit(stream: TextIO, text: str, errors: str = "surrogateescape") -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line on `argv` (``sys.argv[1:]`` by default); return the exit status.
 
-    ``dazmodel show FILE`` prints the table of `ModelSet.table` and each
-    model's equation; ``dazmodel validate FILE`` loads the file as `load`
+    ``dazmodel show FILE [--estimates]`` prints the table of `ModelSet.table`
+    and each model's equation (and its `Model.estimates`); ``dazmodel validate FILE`` loads the file as `load`
     does and says it is valid; ``dazmodel predict FILE CSV [--model MODEL]``
     writes the prediction as CSV on stdout, routing a segmented file's rows
     (design §9).
@@ -395,7 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     notes: tuple[str, ...] = ()
     try:
         if args.command == "show":
-            text = _show(args.file)
+            text = _show(args.file, args.estimates)
         elif args.command == "validate":
             text = _validate(args.file)
         else:

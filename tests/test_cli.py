@@ -27,6 +27,7 @@ from _documents import FILES, example
 
 import dazmodel as dm
 from dazmodel._cli import main
+from dazmodel._estimates import COLUMNS
 
 DESIGN = str(FILES / "design-example.json")
 SCENARIOS = """scenario,period,unemployment,hpi
@@ -561,6 +562,88 @@ def test_show_prints_the_table_and_each_models_equation(capsys):
     )
     for row in ms.table():
         assert row["id"][:19] in out and row["estimator"] in out
+
+
+def _estimates_tables(text: str) -> tuple[str, list[list[dict[str, str]]]]:
+    """`show --estimates`' output without its tables, and each table's cells by column name.
+
+    Each table follows a blank line after an equation: a header line indented by two spaces,
+    then a row per term; a cell is read from where its column's name starts in the header.
+    """
+    lines = text.split("\n")
+    rest, tables, k = [], [], 0
+    while k < len(lines):
+        if lines[k] == "" and lines[k + 1 : k + 2] and lines[k + 1].startswith("  term "):
+            header = lines[k + 1]
+            starts = [header.index(name) for name in COLUMNS]
+            k += 2
+            table = []
+            while k < len(lines) and lines[k].startswith("  ") and not lines[k].startswith("   "):
+                line = lines[k]
+                bounds = zip(starts, [*starts[1:], len(line) + 1], strict=True)
+                table.append(
+                    {c: line[a:b].strip() for c, (a, b) in zip(COLUMNS, bounds, strict=True)}
+                )
+                k += 1
+            tables.append(table)
+        else:
+            rest.append(lines[k])
+            k += 1
+    return "\n".join(rest), tables
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("name", ["design-example", "cross-section", "search"])
+def test_show_estimates_prints_each_models_table_under_its_equation_issue_84(capsys, name):
+    file = str(FILES / f"{name}.json")
+    ms = dm.load(file)
+    _, plain, _ = _run(capsys, "show", file)
+
+    code, out, err = _run(capsys, "show", file, "--estimates")
+
+    assert (code, err) == (0, "")
+    rest, tables = _estimates_tables(out)
+    assert rest == plain
+    assert len(tables) == len(ms)
+    for m, table in zip(ms, tables, strict=True):
+        expected = [
+            {
+                c: "" if row[c] is None else row[c] if c == "term" else f"{row[c]:.6g}"
+                for c in COLUMNS
+            }
+            for row in m.estimates(0.95)
+        ]
+        assert table == expected
+
+
+@pytest.mark.core
+def test_show_estimates_writes_the_design_examples_table_issue_84(capsys):
+    code, out, _ = _run(capsys, "show", DESIGN, "--estimates")
+
+    assert code == 0
+    assert (
+        "  diff(logit(default_rate), lag=1)[t] = 0.0021 + 0.231*diff(unemployment, lag=1)[t] "
+        "- 1.874*growth(hpi, lag=4)[t-2]\n"
+        "\n"
+        "  term       estimate  std_error  statistic  p_value      conf_low     conf_high\n"
+        "  const      0.0021    0.004      0.525      0.599583     -0.00573986  0.00993986\n"
+        "  d_unemp    0.231     0.0409878  5.63582    1.74224e-08  0.150665     0.311335\n"
+        "  hpi_g4_l2  -1.874    0.511859   -3.66116   0.000251074  -2.87723     -0.870774\n"
+        "\n"
+    ) in out
+    assert out.endswith(
+        "  term    estimate  std_error  statistic  p_value  conf_low  conf_high\n"
+        "  const   -1.12\n"
+        "  tenure  -0.034\n"
+    )
+
+
+@pytest.mark.core
+def test_the_help_offers_show_estimates_issue_84(capsys):
+    with pytest.raises(SystemExit):
+        main(["show", "--help"])
+
+    assert "--estimates" in capsys.readouterr().out
 
 
 @pytest.mark.core
