@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-17)
+## 0.1.0 (2026-12-18)
 
 The first release. `dazmodel` stores fitted linear models as JSON and
 scores them. One `dazmodel/1` file holds one or more models, and

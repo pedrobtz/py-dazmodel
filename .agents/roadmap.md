@@ -65,7 +65,7 @@ checks something the stage introduces and later stages build on.
 | 12 | [Full CI](#stage-12--full-ci) | full | [#14](https://github.com/pedrobtz/py-dazmodel/issues/14) | [#38](https://github.com/pedrobtz/py-dazmodel/pull/38) | 2026-12-17 |
 | 13 | [v0.1.0 readiness](#stage-13--v010-readiness) | full | [#15](https://github.com/pedrobtz/py-dazmodel/issues/15) | [#39](https://github.com/pedrobtz/py-dazmodel/pull/39) | 2026-12-17 |
 | 14 | [Segmented models](#stage-14--segmented-models) | full | [#40](https://github.com/pedrobtz/py-dazmodel/issues/40) | [#50](https://github.com/pedrobtz/py-dazmodel/pull/50) | 2026-12-17 |
-| 15 | [Review](#stage-15--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | [#57](https://github.com/pedrobtz/py-dazmodel/pull/57), [#58](https://github.com/pedrobtz/py-dazmodel/pull/58) | 2026-12-17 |
+| 15 | [Review](#stage-15--review) | full | [#16](https://github.com/pedrobtz/py-dazmodel/issues/16) | [#57](https://github.com/pedrobtz/py-dazmodel/pull/57), [#58](https://github.com/pedrobtz/py-dazmodel/pull/58), [#82](https://github.com/pedrobtz/py-dazmodel/pull/82), [#90](https://github.com/pedrobtz/py-dazmodel/pull/90) | 2026-12-18 |
 
 The two `full` feature stages:
 
