@@ -120,6 +120,38 @@ else:
     unknown_keys = st.text(alphabet="abc", min_size=1, max_size=3).map(lambda s: "x_" + s)
     # Days of the calendar with four-digit years, as the card writes them (§5.5).
     dates = st.dates(min_value=datetime.date(1000, 1, 1)).map(datetime.date.isoformat)
+    # Strings the schema's date pattern accepts, days the calendar has not among them: the 29th
+    # to 31st of every month, Feb 29 of centuries, year 0000, and a trailing newline the
+    # pattern's `$` lets through. jsonschema accepts every one; the reader refuses those that
+    # are not days (D23, #110). `documents()` draws `dates`, since its files must load.
+    pattern_dates = (
+        st.tuples(
+            st.sampled_from([0, 1, 1900, 2000, 2024, 2027, 2100, 9999])
+            | st.integers(min_value=0, max_value=9999),
+            st.integers(min_value=1, max_value=12),
+            st.sampled_from([28, 29, 30, 31]) | st.integers(min_value=1, max_value=31),
+            st.sampled_from(["", "", "", "\n"]),
+        ).map(lambda t: f"{t[0]:04d}-{t[1]:02d}-{t[2]:02d}{t[3]}")
+        | st.sampled_from(
+            [
+                "2027-02-29",
+                "1900-02-29",
+                "2100-02-29",
+                "2000-02-29",
+                "2024-02-29",
+                "2026-04-31",
+                "2026-06-31",
+                "2026-09-31",
+                "2026-11-31",
+                "2026-02-30",
+                "0000-01-01",
+                "0001-01-01",
+                "9999-12-31",
+                "2024-01-01\n",
+            ]
+        )
+        | dates
+    )
 
     @st.composite
     def periods(draw, frequency: str) -> str:

@@ -357,8 +357,12 @@ def test_a_wrongly_typed_card_field_is_refused_at_its_pointer(edit, where):
     ("edit", "where"),
     [
         ({"review_date": "2027-02-29"}, "/review_date"),
+        # Year 0, which RFC 3339 allows: the calendar starts at year 1 (D23, #110).
         ({"review_date": "0000-01-01"}, "/review_date"),
         ({"approval": {"reviewer": "A", "date": "2026-11-31"}}, "/approval/date"),
+        # A century is a leap year only when divisible by 400 (#110).
+        ({"review_date": "1900-02-29"}, "/review_date"),
+        ({"approval": {"reviewer": "A", "date": "2100-02-29"}}, "/approval/date"),
     ],
 )
 def test_a_card_date_the_calendar_has_not_is_refused(edit, where):
@@ -370,6 +374,45 @@ def test_a_card_date_the_calendar_has_not_is_refused(edit, where):
 
     assert problem[0] == f"/models/1/card{where}"
     assert "is not a day of the calendar" in problem[1]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"review_date": "2000-02-29"},
+        {"approval": {"reviewer": "A", "date": "2024-02-29"}},
+        {"review_date": "0001-01-01", "approval": {"reviewer": "A", "date": "9999-12-31"}},
+    ],
+)
+def test_a_card_date_on_a_leap_day_or_the_calendars_ends_loads_issue_110(edit):
+    doc = example("cross-section")
+    doc["models"][1]["card"].update(edit)
+
+    card = ModelSet.from_dict(doc)[1].card
+    loaded = dm.load(io.BytesIO(json.dumps(doc).encode("utf-8")))[1].card
+
+    for key in edit:
+        assert card[key] == loaded[key] == edit[key]
+
+
+@pytest.mark.parametrize("where", ["review_date", "approval"])
+def test_a_card_date_with_a_trailing_newline_is_refused_naming_the_form_issue_110(where):
+    # Python's `$` matches before a final newline, so the schema's pattern lets it through
+    # (as jsonschema does); the reader refuses it as not of the form, not as not a day.
+    doc = example("cross-section")
+    date = "2024-01-01\n"
+    card = (
+        {"review_date": date}
+        if where == "review_date"
+        else {"approval": {"reviewer": "A", "date": date}}
+    )
+    doc["models"][1]["card"].update(card)
+    pointer = "/models/1/card/" + ("review_date" if where == "review_date" else "approval/date")
+
+    assert _problems(doc) == [
+        (pointer, "'2024-01-01\\n' is not a date of the form YYYY-MM-DD (§5.5)")
+    ]
+    assert _pointers(json.dumps(doc)) == [pointer]
 
 
 def test_a_card_on_a_model_with_a_broken_spec_is_still_checked():

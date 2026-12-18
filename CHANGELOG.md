@@ -20,9 +20,11 @@
 - The `card` annotation is typed (design §5.5): `purpose` and `owner`
   strings, `limitations` a list of strings, `approval` a `reviewer` and a
   `date`, and `review_date`, dates in ISO form (`2027-06-30`) and days of
-  the calendar. Every field is optional and other keys are still kept;
-  the card stays outside the id. `dazmodel show` prints a model's card
-  under its equation (#93).
+  the calendar from year 1: `2027-02-29`, `1900-02-29` and `0000-01-01`
+  are refused, and so is a date with a trailing newline, as not of the
+  form `YYYY-MM-DD`. Every field is optional and other keys are still
+  kept; the card stays outside the id. `dazmodel show` prints a model's
+  card under its equation (#93, #110).
 - A segmented set's prediction names the model that scored each row:
   `Prediction.model`, one name per row (the fallback's for a row no
   route takes), None for any other prediction. `to_dict()` has a `model`

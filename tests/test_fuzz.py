@@ -12,6 +12,7 @@ says it is invalid, and never raise anything else.
 """
 
 import contextlib
+import copy
 import io
 import json
 import math
@@ -149,7 +150,7 @@ def test_parse_agrees_with_pythons_json_under_the_rules_on_listed_text(text):
 
 
 if hypothesis is not None:
-    from _documents import documents, json_values, paths, replaced
+    from _documents import documents, json_values, paths, pattern_dates, replaced
     from hypothesis import given
     from hypothesis import strategies as st
 
@@ -235,6 +236,43 @@ if hypothesis is not None:
             assert valid, "a file jsonschema refuses was loaded"
         # Both ways in give one verdict (#81): the same error class, or equal sets.
         assert verdicts[0] == verdicts[1]
+
+    def _a_day(text: str) -> bool:
+        """The oracle of D23, apart from the package: YYYY-MM-DD whole, a day from year 1."""
+        if len(text) != 10 or text[4] != "-" or text[7] != "-":
+            return False
+        year, month, day = int(text[:4]), int(text[5:7]), int(text[8:])
+        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return year >= 1 and 1 <= month <= 12 and 1 <= day <= days[month - 1]
+
+    @pytest.mark.oracle("jsonschema")
+    @given(documents(), st.data())
+    def test_a_card_date_jsonschema_accepts_loads_exactly_when_it_is_a_day_issue_110(doc, data):
+        # The reader-only rule of D23: jsonschema accepts every date the pattern matches, and
+        # load refuses exactly those that are not days, at their pointers.
+        import jsonschema
+
+        schema = json.loads((files("dazmodel") / "schema" / "dazmodel-1.json").read_text("utf-8"))
+        i = data.draw(st.integers(min_value=0, max_value=len(doc["models"]) - 1))
+        review, approval = data.draw(pattern_dates), data.draw(pattern_dates)
+        doc = copy.deepcopy(doc)
+        doc["models"][i]["card"] = {"review_date": review,
+                                    "approval": {"reviewer": "r", "date": approval}}  # fmt: skip
+        assert jsonschema.Draft202012Validator(schema).is_valid(doc)
+        expected = [f"/models/{i}/card/{key}"
+                    for key, date in (("review_date", review), ("approval/date", approval))
+                    if not _a_day(date)]  # fmt: skip
+        for read in (
+            lambda: ModelSet.from_dict(doc),
+            lambda: dm.load(io.BytesIO(json.dumps(doc).encode("utf-8"))),
+        ):
+            try:
+                read()
+            except ValidationError as err:
+                assert sorted(p for p, _ in err.problems) == sorted(expected)
+            else:
+                assert expected == []
 
     def _verdict(read):
         try:

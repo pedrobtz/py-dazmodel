@@ -168,8 +168,16 @@ def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
     return []
 
 
+# The card's date form, matched whole: the schema's `$` lets "2026-12-18\n" through (#110).
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
 def _card_problems(card: Any, base: str, found: _schema.Found) -> list[Problem]:
-    """The card's dates name days of the calendar: the schema's pattern allows 2026-02-30."""
+    """The card's dates name days of the calendar: the schema's pattern allows 2026-02-30.
+
+    A day is one of the proleptic Gregorian calendar from year 1, so 0000-01-01,
+    which RFC 3339 allows, is refused (D23, #110).
+    """
     approval = card.get("approval") if isinstance(card, Mapping) else None
     dates = (
         ("review_date", card.get("review_date") if isinstance(card, Mapping) else None),
@@ -178,7 +186,11 @@ def _card_problems(card: Any, base: str, found: _schema.Found) -> list[Problem]:
     out: list[Problem] = []
     for key, value in dates:
         where = f"{base}/card/{key}"
-        if isinstance(value, str) and where not in found:
+        if not isinstance(value, str) or where in found:
+            continue
+        if not _DATE.fullmatch(value):
+            out.append((where, f"{value!r} is not a date of the form YYYY-MM-DD (§5.5)"))
+        else:
             try:
                 datetime.date.fromisoformat(value)
             except ValueError:

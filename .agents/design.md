@@ -382,12 +382,13 @@ strings, `limitations` an array of strings, `approval` an object with a
 string `reviewer` and a `date`, both required (the names `selected` uses,
 §5.6), and `review_date` a `date`: `YYYY-MM-DD` by the schema's pattern,
 and a day of the calendar, which readers check (`2027-02-29` is refused at
-its pointer). Every field is optional; any other key, in the card or in
-`approval`, is ignored and kept, and `save` writes it after the named
-fields in code point order, as for every annotation (§7.2). `selected`'s
-`date` stays any string, since 0.1 files wrote one. `dazmodel show` prints
-a card's fields under the model's equation (§9). The card stays outside
-the id (§5.2).
+its pointer, as are `1900-02-29` and year `0000`, and a trailing newline
+as not of the form `YYYY-MM-DD`; #110). Every field is optional; any
+other key, in the card or in `approval`, is ignored and kept, and `save`
+writes it after the named fields in code point order, as for every
+annotation (§7.2). `selected`'s `date` stays any string, since 0.1 files
+wrote one. `dazmodel show` prints a card's fields under the model's
+equation (§9). The card stays outside the id (§5.2).
 
 ### 5.6 `set`
 
@@ -2291,6 +2292,12 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   dates are days of the calendar, checked by readers since a pattern
   cannot; a model card is a record reviewers act on, so a wrong type is a
   refusal rather than a value no one reads (§5.5).
+  Amended 2026-12-18 (#110): a card date is the whole string `YYYY-MM-DD`
+  (a trailing newline, which a pattern's `$` may let through, is refused
+  as not of that form) and a day of the proleptic Gregorian calendar from
+  year 1, so `0000-01-01`, which RFC 3339 allows, is refused as not a day,
+  as `2027-02-29` and `1900-02-29` are; the schema's description lists the
+  rule among those every reader checks, and the corpus holds it.
 - **D24, the probe on the link scale** (2026-12-18, #85):
   `from_sklearn`'s probe compares the linear predictor
   (`decision_function`, the log of `predict`) where the estimator sees its
