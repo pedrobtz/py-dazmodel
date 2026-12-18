@@ -151,17 +151,18 @@ def _plain(x: Any, pointer: str, depth: int, parsed: bool, out: list[Problem]) -
     return None
 
 
-def plain(obj: Any, pointer: str = "", *, parsed: bool = False) -> Any:
+def plain(obj: Any, pointer: str = "", *, parsed: bool = False, depth: int = 1) -> Any:
     """A fresh copy of `obj` as plain JSON values, or a `ValidationError` listing every problem.
 
     Dicts with string keys, lists (tuples become lists), strings, finite
     floats, integers below 2^53 in magnitude, booleans and None; NumPy
     scalars become the Python values they hold. Nesting deeper than
     `MAX_DEPTH` is refused at the first container past it, without
-    recursing further.
+    recursing further. `depth` is `obj`'s depth in the file, the root
+    counting as 1: 3 for a model entry, 2 for the ``set`` block (#63).
     """
     out: list[Problem] = []
-    value = _plain(obj, pointer, 1, parsed, out)
+    value = _plain(obj, pointer, depth, parsed, out)
     if out:
         raise ValidationError(out)
     return value

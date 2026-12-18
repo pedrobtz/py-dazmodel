@@ -39,3 +39,18 @@ def test_the_package_is_marked_as_typed():
     from importlib.resources import files
 
     assert (files("dazmodel") / "py.typed").is_file()
+
+
+@pytest.mark.core
+def test_importing_the_main_module_runs_nothing_issue_79(capsys):
+    from dazmodel._cli import main
+
+    # Left imported, `python -m dazmodel` in a later test would warn that it is in sys.modules.
+    assert "dazmodel.__main__" not in sys.modules
+    try:
+        module = importlib.import_module("dazmodel.__main__")
+    finally:
+        sys.modules.pop("dazmodel.__main__", None)
+
+    assert module.main is main
+    assert capsys.readouterr() == ("", "")

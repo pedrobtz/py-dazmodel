@@ -768,3 +768,30 @@ def test_a_period_index_before_the_year_1000_reads_alike_on_every_pandas():
 
     assert fc.period == ("0998Q1", "0998Q2", "0998Q3", "0998Q4", "0999Q1")
     assert fc.to_dict() == model.predict({"base": SCENARIOS["base"]}).to_dict()
+
+
+@pytest.mark.oracle("pandas")
+def test_history_as_a_frame_without_rows_leaves_the_anchor_issue_79():
+    import pandas as pd
+
+    model = _model("diff(lag=1)")
+    empty = pd.DataFrame(
+        {"unemployment": [], "hpi": []}, index=pd.PeriodIndex([], freq="Q"), dtype=float
+    )
+
+    assert model.predict(SCENARIOS, history=empty).to_dict() == model.predict(SCENARIOS).to_dict()
+
+
+@pytest.mark.core
+def test_a_period_of_a_year_before_1000_reads_alike_from_every_pandas_issue_79():
+    """pandas before 3.1 prints Period("0998Q1") as 998Q1; `_text` pads it as 3.1 does."""
+    from dazmodel._inputs import _text
+
+    class Period:  # named as pandas' class, printed as pandas before 3.1 prints it
+        year = 998
+
+        def __str__(self):
+            return "998Q1"
+
+    assert _text(Period()) == "0998Q1"
+    assert _text("998Q1") == "998Q1"  # text is read as it is written

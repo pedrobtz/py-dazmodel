@@ -90,3 +90,72 @@ def test_input_error_keeps_its_series_and_period_through_pickle():
     err = pickle.loads(pickle.dumps(InputError("bad", series="gdp", period="2020Q3")))
 
     assert (str(err), err.series, err.period) == ("bad", "gdp", "2020Q3")
+
+
+# --- pickle (#68) -----------------------------------------------------------------------------
+
+
+def _every_error() -> list[DazmodelError]:
+    return [
+        DazmodelError("a refusal"),
+        ValidationError([("/models/0/spec/kind", "unknown kind"), ("", "not a container")]),
+        ValidationError([("/a", "bad")]),
+        UnsupportedError("this file is dazmodel/2"),
+        InputError("log is not defined for -1.0", series="gdp", period="2020Q3"),
+        InputError("a missing input"),
+        AmbiguousModelError("two models start with 'sha256:a9'"),
+    ]
+
+
+def _same(a: DazmodelError, b: DazmodelError) -> bool:
+    return (
+        type(a) is type(b)
+        and str(a) == str(b)
+        and a.args == b.args
+        and getattr(a, "problems", None) == getattr(b, "problems", None)
+        and getattr(a, "series", None) == getattr(b, "series", None)
+        and getattr(a, "period", None) == getattr(b, "period", None)
+    )
+
+
+@pytest.mark.parametrize("err", _every_error(), ids=lambda e: type(e).__name__)
+def test_every_error_keeps_its_message_and_attributes_through_pickle_issue_68(err):
+    import pickle
+
+    back = pickle.loads(pickle.dumps(err))
+
+    assert _same(back, err)
+
+
+def _refuse(err: DazmodelError) -> None:
+    raise err
+
+
+def test_every_error_crosses_a_process_pool_issue_68():
+    """A refusal raised in a worker reaches the caller as itself, and the pool stays usable."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(1) as pool:
+        for err in _every_error():
+            with pytest.raises(type(err)) as caught:
+                pool.submit(_refuse, err).result()
+            assert _same(caught.value, err)
+        assert pool.submit(len, "ok").result() == 2
+
+
+def _load_text(text: str):
+    import io
+
+    return dm.load(io.StringIO(text))
+
+
+def test_a_refused_load_crosses_a_process_pool_issue_68():
+    from concurrent.futures import ProcessPoolExecutor
+
+    with pytest.raises(ValidationError) as here:
+        _load_text("{}")
+    with ProcessPoolExecutor(1) as pool, pytest.raises(ValidationError) as there:
+        pool.submit(_load_text, "{}").result()
+
+    assert there.value.problems == here.value.problems
+    assert str(there.value) == str(here.value)

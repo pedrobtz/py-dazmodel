@@ -14,7 +14,9 @@ A segmented set (`segmented`, design §5.6, D17) routes each row to its
 model instead (`_segmented`).
 """
 
+import codecs
 import datetime
+import io
 import math
 import operator
 import re
@@ -25,7 +27,6 @@ from typing import Any, Self, SupportsIndex, overload
 from dazmodel import (
     _corrections,
     _equation,
-    _inputs,
     _json,
     _periods,
     _predict,
@@ -34,7 +35,7 @@ from dazmodel import (
 )
 from dazmodel._errors import AmbiguousModelError, InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical, identity, set_identity
-from dazmodel._limits import CHECK, MAX_BYTES, MAX_MODELS, MAX_SIMULATED, SYMMETRY
+from dazmodel._limits import CHECK, MAX_BYTES, MAX_MODELS, MAX_RESCORED, SYMMETRY
 from dazmodel._prediction import Prediction
 from dazmodel._transforms import Chain
 
@@ -48,6 +49,11 @@ _PARTS = ("name", "id", "spec", "state")
 
 # What starts an id, and so a key that `ModelSet` reads as an id prefix (design §9).
 _ID_PREFIX = "sha256:"
+
+# Where a model entry and the set block sit in a file, the root counting as 1: the constructors
+# count nesting from there, as `load` does (design §7.3, #63).
+_ENTRY_DEPTH = 3
+_SET_DEPTH = 2
 
 # The name of the one scenario a time-series check holds, in messages (design §8.6).
 _CHECK_SCENARIO = "check"
@@ -78,10 +84,6 @@ def _thaw(x: Any) -> Any:
 
 def _count(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
-
-
-def _under(pointer: str, problems: Iterable[Problem]) -> bool:
-    return any(p == pointer or p.startswith(pointer + "/") for p, _ in problems)
 
 
 # --- what a schema cannot state ---------------------------------------------------------------
@@ -164,17 +166,17 @@ def _correction_problems(spec: Mapping[str, Any], base: str) -> list[Problem]:
     return []
 
 
-def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem]:
+def _model_problems(entry: Any, base: str, found: _schema.Found) -> list[Problem]:
     """The checks of one model entry that its schema cannot state (design §7.3).
 
-    `found` are the schema's problems: the id is compared only when the spec
+    `found` indexes the schema's problems: the id is compared only when the spec
     and the id passed the schema, since the hash of a broken spec says nothing.
     """
     out: list[Problem] = []
     if not isinstance(entry, Mapping) or not isinstance(entry.get("spec"), Mapping):
         return out
     spec = entry["spec"]
-    checkable = not _under(f"{base}/spec", found) and not _under(f"{base}/id", found)
+    checkable = f"{base}/spec" not in found and f"{base}/id" not in found
     if checkable and isinstance(entry.get("id"), str):
         expected = identity(spec)
         if entry["id"] != expected:
@@ -230,12 +232,12 @@ def _model_problems(entry: Any, base: str, found: list[Problem]) -> list[Problem
                         f"has {_count(len(row), 'entry')}; the spec has {_count(n, 'term')}",
                     )
                 )
-        if not _under(where, found) and not _under(where, out):
+        if where not in found and where not in _schema.Found(out):
             out += _symmetry_problems(matrix, where)
 
     time = spec.get("time")
     if isinstance(time, Mapping) and not (
-        _under(f"{base}/spec/time", found) or _under(f"{base}/spec/target", found)
+        f"{base}/spec/time" in found or f"{base}/spec/target" in found
     ):
         out += _correction_problems(spec, f"{base}/spec")
     frequency = time.get("frequency") if isinstance(time, Mapping) else None
@@ -314,18 +316,48 @@ def _number(x: Any) -> bool:
     return isinstance(x, int | float) and not isinstance(x, bool)
 
 
-def _simulated(model: "Model", data: Mapping[str, Any]) -> tuple[int, int] | None:
-    """The draws and periods rescoring a check simulates, or None for no simulation (§7.3).
+def _rescored(model: "Model", data: Mapping[str, Any]) -> tuple[int, str]:
+    """The most values rescoring a check allocates at once, and what they are (§7.3, #66).
 
-    The periods are the scenario's, as `_inputs.columns` counts them: the
-    series the terms read, or every column when they read none.
+    The rows (or periods) are the check's, as `_inputs.columns` counts them: the
+    series the terms read, or every column when they read none. Each product is
+    one array `predict` builds: the term matrix, rows by terms; a simulation's
+    draws by periods; a Box-Cox smearing's residuals by periods; the quadrature's
+    40 nodes by periods; and the linear part of a tail of two or more differences,
+    periods by periods, which an integrating correction needs (#65).
     """
-    time = model.spec.get("time")
-    if time is None or time["correction"] != "simulation":
-        return None
-    read = {t["series"] for t in model.spec["terms"] if t["type"] == "series"}
+    spec = model.spec
+    terms = spec["terms"]
+    read = {t["series"] for t in terms if t["type"] == "series"}
     columns = [v for k, v in data.items() if k in read] if read else list(data.values())
-    return int(time["draws"]), max((_inputs._rows(v) for v in columns), default=1)
+    rows = max((len(v) if isinstance(v, list | tuple) else 1 for v in columns), default=1)
+    time = spec.get("time")
+    unit = "periods" if time is not None else "rows"
+    products = [(rows * len(terms), f"the check's {rows} {unit} of {len(terms)} terms are")]
+    if time is not None:
+        correction = time["correction"]
+        if correction == "simulation":
+            draws = int(time["draws"])
+            products.append((draws * rows, f"the check simulates {draws} draws of {rows} periods,"))
+        elif correction == "smearing" and "residuals" in time["smearing"]:
+            e = len(time["smearing"]["residuals"])
+            products.append((e * rows, f"the check smears {e} residuals over {rows} periods,"))
+        elif correction == "quadrature":
+            n = len(_corrections.NODES)
+            products.append(
+                (n * rows, f"the check integrates {n} nodes at each of {rows} periods,")
+            )
+        if correction in ("closed_form", "quadrature"):
+            differences = len(_corrections.split(Chain(spec["target"].get("chain", ())))[1])
+            if differences > 1:
+                products.append(
+                    (
+                        rows * rows,
+                        f"the check integrates {rows} periods through {differences} differences, "
+                        f"{rows} by {rows},",
+                    )
+                )
+    return max(products, key=lambda p: p[0])
 
 
 def _check_problems(model: "Model", base: str) -> list[Problem]:
@@ -353,17 +385,16 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
     for k, check in enumerate(checks):
         where = f"{base}/checks/{k}"
         data = _thaw(check["input"])
-        simulated = _simulated(model, data)
-        if simulated is not None and simulated[0] * simulated[1] > MAX_SIMULATED:
-            draws, periods = simulated
+        values, what = _rescored(model, data)
+        if values > MAX_RESCORED:
             out.append(
                 (
                     f"{where}/input",
-                    f"model {name!r}: the check simulates {draws} draws of {periods} periods, "
-                    f"{draws * periods} values; a reader rescores at most {MAX_SIMULATED} (§7.3)",
+                    f"model {name!r}: {what} {values} values; a reader rescores at most "
+                    f"{MAX_RESCORED} (§7.3)",
                 )
             )
-            continue  # refused before anything is drawn: memory grows with draws times periods
+            continue  # refused before anything is built: memory grows with the product
         if model.state is not None:
             data = {_CHECK_SCENARIO: data}
         try:
@@ -427,7 +458,7 @@ def _set_problems(the_set: Any, ids: set[str]) -> list[Problem]:
 
 def _entry_problems(entry: Any, base: str) -> list[Problem]:
     found = _schema.problems(entry, "#/$defs/model", base)
-    return found + _model_problems(entry, base, found)
+    return found + _model_problems(entry, base, _schema.Found(found))
 
 
 def _document_problems(doc: Any) -> list[Problem]:
@@ -437,13 +468,15 @@ def _document_problems(doc: Any) -> list[Problem]:
     models = doc.get("models")
     models = models if isinstance(models, list) else []
     out = list(found)
+    index = _schema.Found(found)  # once: asked once per model (#67)
     for i, entry in enumerate(models):
-        out += _model_problems(entry, f"/models/{i}", found)
+        out += _model_problems(entry, f"/models/{i}", index)
     names = [m.get("name") if isinstance(m, Mapping) else None for m in models]
     out += _name_problems(names)
     # Only ids that are right for their spec: a wrong one has its own problem.
+    wrong = _schema.Found(out)
     ids = [
-        m.get("id") if isinstance(m, Mapping) and not _under(f"/models/{i}/id", out) else None
+        m.get("id") if isinstance(m, Mapping) and f"/models/{i}/id" not in wrong else None
         for i, m in enumerate(models)
     ]
     out += _id_problems(ids, names)
@@ -558,7 +591,7 @@ class Model:
             "checks": checks,
         }
         entry.update({k: v for k, v in annotations.items() if v is not None})
-        entry = _json.plain(entry)
+        entry = _json.plain(entry, depth=_ENTRY_DEPTH)
         if isinstance(entry["spec"], Mapping):
             entry["id"] = identity(entry["spec"])
         problems = _entry_problems(entry, "")
@@ -618,7 +651,7 @@ class Model:
             Listing every problem, by JSON pointer into `entry`, a check
             that does not rescore included.
         """
-        entry = _json.plain(entry)
+        entry = _json.plain(entry, depth=_ENTRY_DEPTH)
         problems = _entry_problems(entry, "")
         if problems:
             raise ValidationError(problems)
@@ -854,13 +887,16 @@ class Model:
         Parameters
         ----------
         path_or_file
-            A path, or a file object open for writing (binary or text).
+            A path, or a file object open for writing (binary or text). A
+            text file gets the same UTF-8 bytes, written to its buffer.
 
         Raises
         ------
         ValidationError
             When the file would be larger than `load` reads (64 MiB, design
             §7.3), before anything is written.
+        UnsupportedError
+            As `ModelSet.save` raises it for a text stream.
         """
         if self._set_id is None:
             ModelSet([self]).save(path_or_file)
@@ -988,7 +1024,7 @@ class ModelSet(Sequence[Model]):
         the_set = None
         if set is not None:
             try:
-                the_set = _json.plain(set, "/set")
+                the_set = _json.plain(set, "/set", depth=_SET_DEPTH)
             except ValidationError as exc:
                 problems += exc.problems
             else:
@@ -1047,8 +1083,9 @@ class ModelSet(Sequence[Model]):
         problems = _document_problems(doc)
         entries = doc.get("models") if isinstance(doc, Mapping) else None
         models: list[Model] = []
+        refused = _schema.Found(problems)  # the checks below add problems under model i only
         for i, entry in enumerate(entries if isinstance(entries, list) else []):
-            if _under(f"/models/{i}", problems):
+            if f"/models/{i}" in refused:
                 continue  # a model with a problem cannot be scored: its own problem says why
             model = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
             models.append(model)
@@ -1354,13 +1391,20 @@ class ModelSet(Sequence[Model]):
         Parameters
         ----------
         path_or_file
-            A path, or a file object open for writing (binary or text).
+            A path, or a file object open for writing (binary or text). A
+            text file with a binary buffer (any ``open(path, "w")``) gets the
+            same UTF-8 bytes, with LF, written to that buffer whatever its
+            encoding and newlines (design §9).
 
         Raises
         ------
         ValidationError
             When the set has no model: a file holds at least one; or when the
             file would be larger than `load` reads (64 MiB, design §7.3), before
+            anything is written.
+        UnsupportedError
+            For a text stream with no binary buffer whose encoding is not
+            UTF-8, or a `io.StringIO` that translates newlines, before
             anything is written.
         """
         if not self._models:
@@ -1380,10 +1424,16 @@ class ModelSet(Sequence[Model]):
             with open(path_or_file, "wb") as f:
                 f.write(data)
             return
-        try:
+        if not _is_text(path_or_file):
             path_or_file.write(data)
-        except TypeError:  # a text file
-            path_or_file.write(data.decode("utf-8"))
+            return
+        buffer = getattr(path_or_file, "buffer", None)
+        if buffer is not None:  # a text file: the bytes go under its encoding and newlines
+            path_or_file.flush()
+            buffer.write(data)
+            return
+        _refuse_changing(path_or_file)
+        path_or_file.write(data.decode("utf-8"))
 
     def _canonical(self) -> bytes:
         if self._key is None:
@@ -1415,6 +1465,41 @@ class ModelSet(Sequence[Model]):
 
     def __repr__(self) -> str:
         return f"ModelSet({[m.name for m in self._models]!r})"
+
+
+def _is_text(stream: Any) -> bool:
+    """Whether `stream` takes characters, not bytes, before anything is written to it."""
+    if isinstance(stream, io.TextIOBase):
+        return True
+    if isinstance(stream, io.RawIOBase | io.BufferedIOBase):
+        return False
+    try:
+        stream.write(b"")
+    except TypeError:
+        return True
+    return False
+
+
+def _refuse_changing(stream: Any) -> None:
+    """Refuse a text stream with no binary buffer that would not write `save`'s bytes (§9, #62).
+
+    Its characters are the file only when it is in UTF-8 (or holds characters, as a
+    `io.StringIO`, with no encoding) and does not translate "\n".
+    """
+    why = None
+    encoding = getattr(stream, "encoding", None)
+    if isinstance(encoding, str) and codecs.lookup(encoding).name != "utf-8":
+        why = f"is in {encoding!r}"
+    elif isinstance(stream, io.StringIO):
+        newline = stream.__getstate__()[1]  # the newline the buffer was opened with
+        if newline in ("\r", "\r\n"):
+            why = f"translates newlines to {newline!r}"
+    if why is not None:
+        raise UnsupportedError(
+            f"save writes UTF-8 with LF line endings, and this text stream, which has no binary "
+            f"buffer, {why}: open the file in binary mode ('wb'), or as text with "
+            "encoding='utf-8' and newline='\\n' (§9)"
+        )
 
 
 def load(path_or_file: Any) -> ModelSet:

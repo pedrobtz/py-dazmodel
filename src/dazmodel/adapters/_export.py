@@ -104,7 +104,7 @@ class Fitted:
         Entries for the top of ``fit``: fit statistics (``r2``, ``aic``),
         a classifier's ``classes``, a pipeline's steps.
     params
-        ``fit.params``, or None.
+        ``fit.params``: the options the library fitted with (every adapter has some).
     predict
         Without `exog`: the library's predictions on the mean scale from a
         design (one column per term, in `columns` order), compared with
@@ -128,7 +128,7 @@ class Fitted:
     target: Any
     rows: Any = None
     statistics: dict = field(default_factory=dict)
-    params: dict | None = None
+    params: dict = field(default_factory=dict)
     predict: Callable[[np.ndarray], np.ndarray] | None = None
     constant: str | None = None
 
@@ -701,8 +701,7 @@ def export(
     if fitted.exog is not None:
         fit["sample"] = {"n": fitted.exog.shape[0]}
     fit.update(fitted.statistics)
-    if fitted.params is not None:
-        fit["params"] = fitted.params
+    fit["params"] = fitted.params
     provenance = {"producer": f"dazmodel {_version()}"}
 
     def spec_of(cols: list[Column], time_layer: dict | None = None) -> dict[str, Any]:

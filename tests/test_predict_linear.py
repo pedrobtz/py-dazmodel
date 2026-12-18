@@ -589,7 +589,7 @@ def test_a_prediction_holds_read_only_arrays_and_no_origin():
         assert isinstance(array, np.ndarray) and array.dtype == np.float64
         with pytest.raises(ValueError, match="read-only"):
             array[0] = 1.0
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a Prediction is immutable; 'mean' cannot be set$"):
         fc.mean = np.zeros(2)
 
 
@@ -699,3 +699,23 @@ def test_a_prediction_with_one_bound_of_the_wrong_shape_is_refused_issue_48(wron
 
     with pytest.raises(ValueError, match=r"lower and upper must have shape \(1, 2\)"):
         Prediction([1.0, 2.0], levels=[0.9], **bounds)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize(
+    ("column", "dtype"),
+    [
+        (np.ma.masked_array(["a", "b"], mask=[False, True]), "<U1"),
+        (np.ma.masked_array(np.array([1, "a"], dtype=object), mask=[True, False]), "object"),
+    ],
+    ids=["text", "objects"],
+)
+def test_a_masked_column_that_does_not_hold_numbers_is_refused_as_such_issue_79(column, dtype):
+    """Its fill values are kept, and refused as text, not as missing entries (#43, #79)."""
+    model = Model("m", _spec(TERMS[:2], [1.0, 2.0]))
+
+    with pytest.raises(InputError) as caught:
+        model.predict({"x1": column})
+
+    assert str(caught.value) == f"column 'x1' does not hold numbers (found dtype {dtype})"
+    assert (caught.value.series, caught.value.period) == ("x1", None)

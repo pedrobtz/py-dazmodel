@@ -106,15 +106,15 @@ def test_to_dict_gives_the_entry_back_as_plain_json():
 def test_a_model_is_frozen():
     m = Model.from_dict(_entry("default_rate"))
 
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a Model is immutable; 'name' cannot be set$"):
         m.name = "other"
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a Model is immutable; 'extra' cannot be set$"):
         m.extra = 1
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="'mappingproxy' object does not support item assignment"):
         m.spec["kind"] = "other"
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match="'tuple' object has no attribute 'append'"):
         m.spec["terms"].append({})
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="'tuple' object does not support item assignment"):
         m.state["anchor"]["hpi"][0] = 0.0
 
 
@@ -270,9 +270,9 @@ def test_attributes_cannot_be_deleted():
     m = Model.from_dict(_entry("churn"))
     ms = ModelSet([m])
 
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a Model is immutable; 'name' cannot be deleted$"):
         del m.name
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a ModelSet is immutable; 'set' cannot be deleted$"):
         del ms.set
 
 
@@ -297,11 +297,11 @@ def test_a_model_set_is_a_read_only_sequence_of_models():
     assert ms[0:1] == (models[0],)
     assert ms != models
     assert ms.set == {"kind": "collection", "selected": None}
-    with pytest.raises(IndexError):
+    with pytest.raises(IndexError, match="index out of range"):
         ms[2]
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match=r"^a ModelSet is immutable; 'extra' cannot be set$"):
         ms.extra = 1
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="'mappingproxy' object does not support item assignment"):
         ms.set["kind"] = "search"
 
 

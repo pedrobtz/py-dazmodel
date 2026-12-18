@@ -39,7 +39,7 @@ def test_the_example_holds_section_11s_two_models():
 
     assert ms.names == ("default_rate", "churn")
     assert ms.set is None  # a plain collection, none selected, as §11's "set" says
-    with pytest.raises(dm.AmbiguousModelError):
+    with pytest.raises(dm.AmbiguousModelError, match=r"^the set has 2 models and none is selected"):
         _ = ms.default
     for m in ms:
         assert m.id == dm.identity(m.spec)

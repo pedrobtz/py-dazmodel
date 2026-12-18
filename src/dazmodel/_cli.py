@@ -18,12 +18,11 @@ line each, and the exit status stays 0.
 """
 
 import argparse
-import contextlib
 import csv
 import io
 import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import Any, TextIO
 
 from dazmodel import _inputs, _periods, _segmented
@@ -112,7 +111,7 @@ def _table(ms: ModelSet) -> list[str]:
     ]
 
 
-def _show(path: str, out: TextIO) -> None:
+def _show(path: str) -> str:
     ms = load(path)
     chosen = _selected(ms)
     heading = f"{path}: {_count(len(ms))}"
@@ -126,7 +125,7 @@ def _show(path: str, out: TextIO) -> None:
         lines += ["", *_routes(ms)]
     for m in ms:
         lines += ["", f"{m.name}  {m.id}", f"  {m.equation()}"]
-    out.write("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
 
 
 def _routes(ms: ModelSet) -> list[str]:
@@ -141,9 +140,9 @@ def _routes(ms: ModelSet) -> list[str]:
     return lines
 
 
-def _validate(path: str, out: TextIO) -> None:
+def _validate(path: str) -> str:
     ms = load(path)
-    out.write(f"{path}: valid, {_count(len(ms))} ({', '.join(ms.names)})\n")
+    return f"{path}: valid, {_count(len(ms))} ({', '.join(ms.names)})\n"
 
 
 # --- predict ----------------------------------------------------------------------------------
@@ -303,8 +302,8 @@ def _model(ms: ModelSet, path: str, key: str | None) -> Model:
         ) from None
 
 
-def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> tuple[str, ...]:
-    """Write the prediction to `out` and return its notes, which `main` writes to stderr."""
+def _predict(path: str, csv_path: str, key: str | None) -> tuple[str, tuple[str, ...]]:
+    """The prediction as CSV, and its notes, which `main` writes to stderr."""
     ms = load(path)
     if key is None and _segmented.is_segmented(ms.set):
         header, rows = _read_csv(csv_path)
@@ -317,30 +316,29 @@ def _predict(path: str, csv_path: str, key: str | None, out: TextIO) -> tuple[st
         else:
             data = _columns(csv_path, header, rows, list(range(2, len(rows) + 2)), model)
         prediction = model.predict(data)
+    out = io.StringIO(newline="")
     _write(prediction, out)
-    return tuple(prediction.notes)
+    return out.getvalue(), tuple(prediction.notes)
 
 
-@contextlib.contextmanager
-def _untranslated(out: TextIO) -> Iterator[TextIO]:
-    """`out`, writing "\\n" as it is: predict's CSV ends its lines in LF on every platform.
+def _emit(stream: TextIO, text: str, errors: str = "surrogateescape") -> None:
+    """`text` on `stream` as UTF-8 bytes with LF line endings, whatever its locale (design §9).
 
-    A text stream over a binary buffer (``sys.stdout``) translates "\\n" to its
-    platform's line ending, "\\r\\n" on Windows; this writes to that buffer through
-    a stream that does not, in `out`'s encoding, and leaves `out` as it was. A stream
-    with no buffer (a `StringIO`) translates nothing and is used as it is (design §9).
+    A text stream over a binary buffer (``sys.stdout``) would encode in the
+    locale's encoding (ASCII, cp1252) and translate "\\n" to "\\r\\n" on Windows;
+    the bytes go to its buffer instead, after what it holds. A stream with no
+    buffer (a `StringIO`) takes the text. The whole text is encoded before the
+    first byte is written, so an output cannot stop half-way. `surrogateescape`
+    writes a path's undecodable bytes back as they were given.
     """
-    buffer = getattr(out, "buffer", None)
+    data = text.encode("utf-8", errors)
+    buffer = getattr(stream, "buffer", None)
     if buffer is None:
-        yield out
+        stream.write(text)
         return
-    out.flush()
-    stream = io.TextIOWrapper(buffer, encoding=out.encoding, errors=out.errors, newline="")
-    try:
-        yield stream
-    finally:
-        stream.flush()
-        stream.detach()
+    stream.flush()
+    buffer.write(data)
+    buffer.flush()
 
 
 # --- main -------------------------------------------------------------------------------------
@@ -360,17 +358,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     notes: tuple[str, ...] = ()
     try:
         if args.command == "show":
-            _show(args.file, out)
+            text = _show(args.file)
         elif args.command == "validate":
-            _validate(args.file, out)
+            text = _validate(args.file)
         else:
-            with _untranslated(out) as csv_out:
-                notes = _predict(args.file, args.csv, args.model, csv_out)
-    except (DazmodelError, _Refusal, OSError) as exc:
-        err.write(f"dazmodel: error: {exc}\n")
+            text, notes = _predict(args.file, args.csv, args.model)
+        _emit(out, text)
+    except (DazmodelError, _Refusal, OSError, UnicodeError) as exc:
+        _emit(err, f"dazmodel: error: {exc}\n", "backslashreplace")
         return 1
-    for note in notes:  # after the CSV: a fallback's rows, a value outside its range (§9)
-        err.write(f"dazmodel: note: {note}\n")
+    # After the CSV: a fallback's rows, a value outside its range (§9).
+    _emit(err, "".join(f"dazmodel: note: {note}\n" for note in notes), "backslashreplace")
     return 0
 
 

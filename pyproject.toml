@@ -74,7 +74,7 @@ dev = [
 # runs the oracle tests of the mutated modules in file order, under hypothesis'
 # derandomised `mutation` profile, against every mutant. test_parse.py holds the
 # canonical form's depth limit and §8.4's table of target chains; test_modelset.py
-# the set id.
+# the set id; test_segmented.py a segmented set's id (#76).
 [tool.mutmut]
 source_paths = ["src"]
 only_mutate = [
@@ -94,6 +94,7 @@ pytest_add_cli_args_test_selection = [
     "tests/test_predict_linear.py",
     "tests/test_parse.py",
     "tests/test_modelset.py",
+    "tests/test_segmented.py",
 ]
 
 [tool.ruff]

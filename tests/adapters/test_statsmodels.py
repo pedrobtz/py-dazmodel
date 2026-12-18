@@ -1238,3 +1238,56 @@ def test_a_results_object_is_recognised_by_its_classes_module_and_name():
         UnsupportedError, match=r"not the results of statsmodels\.regression\.linear_model\.GLSAR"
     ):
         dm.from_statsmodels(res)
+
+
+# --- branches the suite had not reached (#79) -------------------------------------------------
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")  # statsmodels' own 0/0 statistics
+@pytest.mark.filterwarnings("ignore:Perfect separation")  # two points, two parameters
+def test_a_fit_with_no_residual_degrees_of_freedom_exports_a_normal_quantile_issue_79():
+    import pandas as pd
+    import statsmodels.api as sm
+
+    d = pd.DataFrame({"y": [1.0, 3.0], "x": [0.0, 1.0]})
+    res = sm.Poisson(d["y"], sm.add_constant(d[["x"]])).fit(disp=0)
+    assert res.df_resid == 0
+
+    model = dm.from_statsmodels(res, data=d)
+
+    assert "df" not in model.spec["uncertainty"] and model.spec["uncertainty"]["dist"] == "normal"
+    _close(model.predict({"x": [0.0, 1.0, 2.0]}, levels=()).mean, res.predict(
+        sm.add_constant(pd.DataFrame({"x": [0.0, 1.0, 2.0]}))))  # fmt: skip
+
+
+@pytest.mark.oracle("statsmodels", "pandas")
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")  # statsmodels' own 0/0 statistics
+def test_a_statistic_that_is_not_finite_is_left_out_of_fit_issue_79():
+    import pandas as pd
+    import statsmodels.api as sm
+
+    d = pd.DataFrame({"y": [2.0, 2.0, 2.0, 2.0], "x": [0.0, 1.0, 2.0, 4.0]})
+    res = sm.OLS(d["y"], sm.add_constant(d[["x"]])).fit()
+    assert not math.isfinite(res.rsquared)
+
+    model = dm.from_statsmodels(res, data=d)
+
+    assert "r2" not in model.fit and "r2_adj" not in model.fit
+    assert model.fit["llf"] == float(res.llf) and model.fit["aic"] == float(res.aic)
+
+
+@pytest.mark.oracle("statsmodels", "pandas", "dazflow")
+def test_a_fit_whose_rows_are_not_periods_matches_the_datas_last_periods_issue_79():
+    import statsmodels.api as sm
+
+    res, levels, design = _ts_fit()
+    y, X = design.frames(levels)
+    positional = sm.OLS(y.reset_index(drop=True), sm.add_constant(X).reset_index(drop=True)).fit()
+
+    by_position = dm.from_statsmodels(positional, terms=DRIVER_TERMS, data=levels)
+    by_period = dm.from_statsmodels(res, terms=DRIVER_TERMS, data=levels)
+
+    assert by_position.id == by_period.id and by_position.state == by_period.state
+    with pytest.raises(InputError, match="data has 10 periods and the fit 32 rows"):
+        dm.from_statsmodels(positional, terms=DRIVER_TERMS, data=levels.iloc[-10:])

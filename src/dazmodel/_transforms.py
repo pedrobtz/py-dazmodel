@@ -61,24 +61,31 @@ class _Where:
         return InputError(f"{problem} in {name} at {at}{tail}", series=self.series, period=period)
 
 
-def _labels(periods: Any, n: int, what: str) -> list[str] | None:
+def _labels(periods: Any, n: int, what: str, series: str | None = None) -> list[str] | None:
     if periods is None:
         return None
     labels = [text(p) for p in periods]
     if len(labels) != n:
-        raise InputError(f"{len(labels)} periods given for {n} values; periods label {what}")
+        raise InputError(
+            f"{len(labels)} periods given for {n} values; periods label {what}", series=series
+        )
     return labels
 
 
-def _array(x: Any, what: str) -> np.ndarray:
+def _array(x: Any, what: str, series: str | None = None) -> np.ndarray:
+    """`x` as floats, or an `InputError` naming `what` and carrying `series` (#80)."""
     try:
         a = np.asarray(unmasked(x))  # a masked entry is NaN, refused as not finite (#43)
     except ValueError:  # ragged nesting
-        raise InputError(f"{what} is not an array of numbers: its rows differ in length") from None
+        raise InputError(
+            f"{what} is not an array of numbers: its rows differ in length", series=series
+        ) from None
     if a.dtype.kind not in "biuf":
-        raise InputError(f"{what} is not an array of numbers (found dtype {a.dtype})")
+        raise InputError(
+            f"{what} is not an array of numbers (found dtype {a.dtype})", series=series
+        )
     if a.ndim == 0:
-        raise InputError(f"{what} is a single number, not a series")
+        raise InputError(f"{what} is a single number, not a series", series=series)
     return a.astype(np.float64)
 
 
@@ -233,6 +240,14 @@ class Operation(Mapping):
     def _forward(self, x: np.ndarray) -> np.ndarray:  # pragma: no cover - each operation has one
         raise NotImplementedError
 
+    def _anchor_domain(self, base: np.ndarray) -> tuple[np.ndarray, str] | None:
+        """Where the `consumed` levels the inverse continues from are outside the domain.
+
+        Each of them comes before a value of the inverse, so it is read as
+        the forward reads a value with a later one.
+        """
+        return self._domain(base)
+
     def _inverse_domain(self, y: np.ndarray) -> tuple[np.ndarray, str] | None:
         return None
 
@@ -383,6 +398,9 @@ class _Growth(_Lagged):
         bad[..., : before.shape[-1]] = before == 0
         return bad, "the earlier value must not be 0"
 
+    def _anchor_domain(self, base):
+        return base == 0, "the earlier value must not be 0"
+
     def _forward(self, x):
         now, before = _shift(x, self.consumed)
         return now / before - 1.0
@@ -529,9 +547,9 @@ class Chain(tuple):
             level at fault (its position without `periods`).
         """
         if isinstance(lag, bool) or not isinstance(lag, int | np.integer) or lag < 0:
-            raise InputError(f"a term's lag is an integer of 0 or more, not {lag!r}")
-        a = _array(x, "the series")
-        where = _Where(series, _labels(periods, a.shape[-1], "the values of the series"))
+            raise InputError(f"a term's lag is an integer of 0 or more, not {lag!r}", series=series)
+        a = _array(x, "the series" if series is None else f"series {series!r}", series)
+        where = _Where(series, _labels(periods, a.shape[-1], "the values of the series", series))
         a = self._forward(a, where, 0)
         n = a.shape[-1]
         return a[..., : max(n - int(lag), 0)]
@@ -582,12 +600,13 @@ class Chain(tuple):
             inverse of ``boxcox``) or a non-finite level, naming the series
             and the period.
         """
-        v = _array(y, "the values to invert")
-        base = _array(anchor, "the anchor")
+        v = _array(y, "the values to invert", series)
+        base = _array(anchor, "the anchor", series)
         if base.ndim != 1:
-            raise InputError("the anchor is one series of levels, oldest first")
+            raise InputError("the anchor is one series of levels, oldest first", series=series)
         where = _Where(
-            series, _labels(periods, len(base) + v.shape[-1], "the anchor, then the values")
+            series,
+            _labels(periods, len(base) + v.shape[-1], "the anchor, then the values", series),
         )
         need = self.consumed
         if len(base) < need:
@@ -600,11 +619,19 @@ class Chain(tuple):
         base = base[start:]
         # Each operation's anchor is the levels through the operations before it.
         anchors = [base]
-        offset = start
-        _finite(base, where, offset, "an anchor value is not finite")
+        offsets = [start]
+        _finite(base, where, start, "an anchor value is not finite")
         for o in self[:-1]:
-            anchors.append(Chain([o])._forward(anchors[-1], where, offset))
-            offset += o.consumed
+            anchors.append(Chain([o])._forward(anchors[-1], where, offsets[-1]))
+            offsets.append(offsets[-1] + o.consumed)
+        # The levels each inverse continues from are in its domain, the last operation's too:
+        # `logdiff` refuses the anchors `log, diff` refuses (#69).
+        for o, a, offset in zip(self, anchors, offsets, strict=False):
+            read = a[len(a) - o.consumed :]
+            domain = o._anchor_domain(read)
+            if domain is not None:
+                problem = o.op + " is not defined for {value!r}"
+                _refuse(read, domain[0], where, offset + len(a) - o.consumed, problem, domain[1])
         first = start + len(base)
         _finite(v, where, first, "a value to invert is not finite")
         for o, a in reversed(list(zip(self, anchors, strict=False))):

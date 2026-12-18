@@ -35,26 +35,35 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   chain takes, and, in a time-series model, a term on the target's own
   series. A model without a time layer may not have lags, differencing
   in a term's chain or a target chain. The limits are 64 MiB, 64 levels
-  of nesting, 1,000 models, 1,000,000 `draws`, 64 `set.by` columns and
-  4,000,000 values drawn to rescore one simulated check. Unknown keys
-  elsewhere are kept. A `dazmodel/2` file raises `UnsupportedError`.
+  of nesting (counted from the file's root by the constructors too),
+  1,000 models, 1,000,000 `draws`, 64 `set.by` columns and 4,000,000
+  values allocated to rescore one check (rows × terms, draws × periods,
+  residuals × periods, quadrature nodes × periods, and periods² through
+  two or more differences). A refusal keeps its first 100 problems and
+  counts the rest. Unknown keys elsewhere are kept. A `dazmodel/2` file
+  raises `UnsupportedError`.
 - `load` also rescores each model's stored `checks` and refuses a model
   whose mean differs by more than 1e-10 × max(1, |mean|).
 - `Model` and `ModelSet` are immutable, and are validated however they
   are made (constructors, `from_dict`, `load`). `to_dict()` and `save()`
   write the same bytes for the same values: keys in schema order,
   shortest round-trip numbers. `save` refuses, before writing anything,
-  a file larger than `load` reads.
+  a file larger than `load` reads. A text file gets the same UTF-8
+  bytes, with LF, whatever its encoding or newline translation; a text
+  stream with no binary buffer that would change them is refused.
 - The errors are `DazmodelError` and its subclasses `ValidationError`
   (with `problems`), `UnsupportedError`, `InputError` (with `series` and
-  `period`) and `AmbiguousModelError`.
+  `period`) and `AmbiguousModelError`. Each survives pickling with its
+  problems and attributes, so a refusal crosses a process pool.
 
 ### Transformations
 
 - Seven operations: `diff`, `seasonal_diff`, `log`, `logdiff`, `growth`,
   `logit` and `boxcox`. Each has `forward(x, lag=...)` and
   `inverse(y, anchor)` on NumPy arrays, and they match
-  `dazflow.transforms`.
+  `dazflow.transforms`, except that `inverse` refuses an anchor outside
+  the domain of the operation that continues from it (so `logdiff` and
+  `log, diff` refuse the same anchors).
 - `parse_chain(text)` reads `dazflow`'s text form (`"log, diff(lag=1)"`)
   into a `Chain` of operations, and `str` writes it back. An operation
   equals its object in a file (`{"op": "diff", "lag": 1}`).
@@ -146,7 +155,8 @@ needs Python 3.12 or later and NumPy alone; the `pandas` extra
   [--model NAME]` scores a long CSV with a `scenario` column (and a
   `period` column for a time-series model) and writes the CSV that
   `Prediction.frame()` gives, with `\n` line endings on every platform.
-  On a segmented file, `predict` routes the CSV's rows without
+  Every command writes UTF-8 whatever the locale's encoding, and a
+  failure to write is an error, not a traceback. On a segmented file, `predict` routes the CSV's rows without
   `--model`, and `show` lists the routes.
 - A refusal writes `dazmodel: error: <message>` on stderr and exits
   with 1. `predict` writes each of the prediction's notes (rows a

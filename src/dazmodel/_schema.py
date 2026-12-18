@@ -15,18 +15,49 @@ comments are the reasons the format gives for its conditional rules.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from functools import cache
 from importlib.resources import files
 from typing import Any
 
-__all__ = ["SCHEMA", "problems", "shaped"]
+__all__ = ["SCHEMA", "Found", "problems", "shaped"]
 
 SCHEMA: dict = json.loads(
     (files("dazmodel") / "schema" / "dazmodel-1.json").read_text(encoding="utf-8")
 )
 
 Problem = tuple[str, str]
+
+
+class Found:
+    """The pointers of some problems, indexed by every prefix: is a part under one? (#67).
+
+    ``pointer in found`` is True when a problem is at `pointer` or inside it,
+    in constant time, so a reader that asks it once per model or route stays
+    linear in the problems.
+    """
+
+    __slots__ = ("_prefixes",)
+
+    def __init__(self, problems: Iterable[Problem] = ()) -> None:
+        self._prefixes: set[str] = set()
+        self.add(problems)
+
+    def add(self, problems: Iterable[Problem]) -> None:
+        """Index more problems."""
+        prefixes = self._prefixes
+        for pointer, _ in problems:
+            p = pointer
+            while p not in prefixes:  # a prefix already there has had its own prefixes added
+                prefixes.add(p)
+                cut = p.rfind("/")
+                if cut < 0:
+                    break
+                p = p[:cut]
+
+    def __contains__(self, pointer: object) -> bool:
+        return pointer in self._prefixes
+
 
 # Integral floats in integer fields are written as integers, below this magnitude only:
 # from 2^53 on, an integer would no longer be accepted by the reader (design §7.1).

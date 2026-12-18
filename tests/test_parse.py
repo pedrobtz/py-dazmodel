@@ -16,7 +16,7 @@ import pytest
 from _documents import FILES, example
 
 import dazmodel as dm
-from dazmodel import ModelSet, UnsupportedError, ValidationError
+from dazmodel import Model, ModelSet, UnsupportedError, ValidationError
 from dazmodel._limits import MAX_BYTES, MAX_DEPTH, MAX_DRAWS, MAX_MODELS, SYMMETRY
 
 pytestmark = pytest.mark.core
@@ -93,13 +93,14 @@ def test_load_takes_a_path_string_a_binary_file_and_a_text_file(tmp_path):
 def test_load_refuses_bytes_and_other_objects():
     with pytest.raises(TypeError, match="BytesIO"):
         dm.load(_text("design-example").encode())
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=r"^load takes a path or a file, not a int$"):
         dm.load(42)
 
 
 def test_a_missing_file_is_the_os_error():
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError) as caught:
         dm.load("/nonexistent/models.json")
+    assert caught.value.filename == "/nonexistent/models.json"
 
 
 # --- duplicate keys ---------------------------------------------------------------------------
@@ -241,8 +242,12 @@ def test_a_newer_major_version_is_unsupported():
 
     with pytest.raises(UnsupportedError, match=r"dazmodel/2.*newer dazmodel"):
         _load_text(json.dumps(doc))
-    with pytest.raises(UnsupportedError):
+    with pytest.raises(UnsupportedError) as caught:
         ModelSet.from_dict(doc)
+    assert str(caught.value) == (
+        "this file is dazmodel/2; this dazmodel reads dazmodel/1, so the file needs a newer "
+        "dazmodel"
+    )
 
 
 @pytest.mark.parametrize("value", ["dazmodel/0", "dazmodel/1.1", "dazmodel", None])
@@ -674,6 +679,19 @@ def test_the_covariance_matrix_has_one_row_and_column_per_term():
     ]
 
 
+def test_a_covariance_matrix_with_fewer_rows_than_terms_is_refused_issue_78():
+    def missing_row(doc):
+        doc["models"][0]["spec"]["uncertainty"]["covariance"]["matrix"].pop()
+
+    doc = example("design-example")
+    missing_row(doc)
+    problems = _problems(_refit(doc))
+
+    assert problems == [
+        ("/models/0/spec/uncertainty/covariance/matrix", "has 2 rows; the spec has 3 terms")
+    ]
+
+
 @pytest.mark.parametrize("origin", ["2025-12", "2025", "2025Q4\n"])
 def test_periods_are_of_the_models_frequency(origin):
     def wrong(doc):
@@ -1075,6 +1093,166 @@ def test_canonical_counts_the_depth_of_objects_as_of_arrays():
     )
 
 
+# --- depth from the file's root in the constructors (design §7.3, #63) ----------------------
+
+SPEC = {
+    "kind": "linear",
+    "target": {"series": "y"},
+    "terms": [{"name": "const", "type": "const", "estimate": 1.0}],
+}
+
+
+def _card_at(depth: int) -> dict:
+    """A card whose deepest container is at `depth` of the file a model is saved in.
+
+    Root (1), models (2), the model (3), card (4), then nested lists.
+    """
+    return {"n": _deep_list(depth - 4)}
+
+
+def _note_at(depth: int) -> dict:
+    """A set block whose deepest container is at `depth` of the file: root (1), set (2)."""
+    return {"kind": "collection", "note": _deep_list(depth - 2)}
+
+
+def _saved_and_loaded(target) -> ModelSet:
+    buffer = io.BytesIO()
+    target.save(buffer)
+    return dm.load(io.BytesIO(buffer.getvalue()))
+
+
+def _entry_at(depth: int) -> dict:
+    return {"name": "m", "id": dm.identity(SPEC), "spec": SPEC, "card": _card_at(depth)}
+
+
+_DEPTH_WAYS = {
+    "Model": lambda depth: Model("m", SPEC, card=_card_at(depth)),
+    "Model.from_dict": lambda depth: Model.from_dict(_entry_at(depth)),
+    "ModelSet(set=)": lambda depth: ModelSet([Model("m", SPEC)], set=_note_at(depth)),
+}
+
+
+@pytest.mark.parametrize("depth", [MAX_DEPTH - 1, MAX_DEPTH], ids=["limit-1", "limit"])
+@pytest.mark.parametrize("way", list(_DEPTH_WAYS))
+def test_a_value_up_to_the_depth_limit_in_the_file_saves_and_loads_issue_63(way, depth):
+    built = _DEPTH_WAYS[way](depth)
+
+    back = _saved_and_loaded(built)
+
+    assert back == (built if isinstance(built, ModelSet) else ModelSet([built]))
+
+
+@pytest.mark.parametrize("way", list(_DEPTH_WAYS))
+def test_a_value_past_the_depth_limit_in_the_file_is_refused_by_its_constructor_issue_63(way):
+    with pytest.raises(ValidationError) as caught:
+        _DEPTH_WAYS[way](MAX_DEPTH + 1)
+
+    ((pointer, message),) = caught.value.problems
+    first = "/note" if way == "ModelSet(set=)" else "/card/n"
+    prefix = "/set" if way == "ModelSet(set=)" else ""
+    deepest = MAX_DEPTH + 1 - (2 if way == "ModelSet(set=)" else 4)  # lists below the value
+    assert pointer == prefix + first + "/0" * (deepest - 1)
+    assert message == f"nested deeper than {MAX_DEPTH} levels, the reader's limit"
+
+
+def test_the_depth_limit_counts_the_same_in_load_issue_63():
+    doc = ModelSet([Model("m", SPEC)]).to_dict()
+    doc["models"][0]["card"] = _card_at(MAX_DEPTH + 1)
+
+    ((pointer, _),) = _problems(json.dumps(doc))
+
+    assert pointer == "/models/0/card/n" + "/0" * (MAX_DEPTH + 1 - 5)
+
+
+# --- the problems a ValidationError keeps (design §7.3, #67) ----------------------------------
+
+PROBLEM_LIMIT = 100  # design §7.3, written out: `_limits.MAX_PROBLEMS` must say the same
+
+
+def test_the_problem_limit_is_the_designs_issue_67():
+    from dazmodel._limits import MAX_PROBLEMS
+
+    assert MAX_PROBLEMS == PROBLEM_LIMIT
+
+
+def _bad_check(n: int) -> list[dict]:
+    """One check whose input holds `n` strings: `n` problems, one an item."""
+    return [{"input": {"x": ["a"] * n}, "mean": 0}]
+
+
+def _bad_document(n: int) -> dict:
+    entry = {"name": "m", "id": dm.identity(SPEC), "spec": SPEC, "checks": _bad_check(n)}
+    return {"schema": "dazmodel/1", "models": [entry]}
+
+
+def _expected(n: int, base: str) -> list[tuple[str, str]]:
+    found = [
+        (f"{base}/checks/0/input/x/{i}", "expected a number, found a string") for i in range(n)
+    ]
+    if n <= PROBLEM_LIMIT:
+        return found
+    more = n - PROBLEM_LIMIT
+    return [*found[:PROBLEM_LIMIT], ("", f"and {more} more problem{'s' if more > 1 else ''}")]
+
+
+_PROBLEM_WAYS = {
+    "load": (lambda n: _load_text(json.dumps(_bad_document(n))), "/models/0"),
+    "ModelSet.from_dict": (lambda n: ModelSet.from_dict(_bad_document(n)), "/models/0"),
+    "Model.from_dict": (lambda n: Model.from_dict(_bad_document(n)["models"][0]), ""),
+    "Model": (lambda n: Model("m", SPEC, checks=_bad_check(n)), ""),
+}
+
+
+@pytest.mark.parametrize(
+    "n", [PROBLEM_LIMIT - 1, PROBLEM_LIMIT, PROBLEM_LIMIT + 1, 10_000],
+    ids=["limit-1", "limit", "limit+1", "many"],
+)  # fmt: skip
+@pytest.mark.parametrize("way", list(_PROBLEM_WAYS))
+def test_a_refusal_keeps_the_first_hundred_problems_and_counts_the_rest_issue_67(way, n):
+    build, base = _PROBLEM_WAYS[way]
+
+    with pytest.raises(ValidationError) as caught:
+        build(n)
+
+    assert list(caught.value.problems) == _expected(n, base)
+    lines = str(caught.value).splitlines()
+    assert lines[0] == f"{min(n, PROBLEM_LIMIT + 1)} problems:"
+    assert len(lines) == min(n, PROBLEM_LIMIT + 1) + 1
+
+
+@pytest.mark.parametrize(
+    "n", [PROBLEM_LIMIT - 1, PROBLEM_LIMIT, PROBLEM_LIMIT + 1], ids=["limit-1", "limit", "limit+1"]
+)
+def test_a_set_block_refusal_keeps_the_first_hundred_problems_issue_67(n):
+    entries = {"sha256:" + f"{i:064x}": {"note": ""} for i in range(n)}
+
+    with pytest.raises(ValidationError) as caught:
+        ModelSet([Model("m", SPEC)], set={"kind": "collection", "entries": entries})
+
+    problems = caught.value.problems
+    assert len(problems) == min(n, PROBLEM_LIMIT + 1)
+    assert all(p.startswith("/set/entries/") for p, _ in problems[:PROBLEM_LIMIT])
+    if n > PROBLEM_LIMIT:
+        assert problems[-1] == ("", "and 1 more problem")
+
+
+def test_many_models_with_many_problems_are_reported_in_linear_time_issue_67():
+    """400 models of 500 problems each: the index makes it 0.5 s; the scans took about 25 s."""
+    import time
+
+    entry = _bad_document(500)["models"][0]
+    doc = {"schema": "dazmodel/1", "models": [dict(entry, name=f"m{i}") for i in range(400)]}
+    text = json.dumps(doc)
+
+    start = time.perf_counter()
+    with pytest.raises(ValidationError) as caught:
+        _load_text(text)
+    elapsed = time.perf_counter() - start
+
+    assert caught.value.problems[-1] == ("", f"and {400 * 500 + 399 - PROBLEM_LIMIT} more problems")
+    assert elapsed < 8
+
+
 # --- set.by (design §5.6, §7.3, #52) ----------------------------------------------------------
 
 BY_LIMIT = 64  # design §7.3, written out: `_limits.MAX_BY` must say the same
@@ -1145,7 +1323,7 @@ def test_a_long_by_is_refused_in_linear_time_issue_52():
 
 # --- a simulated check's draws times periods (design §7.3, §8.6, #42) -------------------------
 
-SIMULATED_LIMIT = 4_000_000  # design §7.3, written out: `_limits.MAX_SIMULATED` must say the same
+SIMULATED_LIMIT = 4_000_000  # design §7.3, written out: `_limits.MAX_RESCORED` must say the same
 
 
 def _growth_entry(draws: int, periods: int, *, driver: bool = False, unread: int = 0) -> dict:
@@ -1186,7 +1364,7 @@ def _ways_in(entry: dict) -> list:
     return [
         ("/models/0", lambda: _load_text(json.dumps(doc))[0]),
         ("/models/0", lambda: ModelSet.from_dict(doc)[0]),
-        ("", lambda: dm.Model(entry["name"], entry["spec"], entry["state"], **parts)),
+        ("", lambda: dm.Model(entry["name"], entry["spec"], entry.get("state"), **parts)),
         ("", lambda: dm.Model.from_dict(entry)),
     ]
 
@@ -1194,7 +1372,7 @@ def _ways_in(entry: dict) -> list:
 def test_the_simulated_check_limit_is_the_designs_issue_42():
     from dazmodel import _limits
 
-    assert _limits.MAX_SIMULATED == SIMULATED_LIMIT
+    assert _limits.MAX_RESCORED == SIMULATED_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -1243,3 +1421,139 @@ def test_a_simulated_check_past_the_limit_is_refused_before_simulating_issue_42(
             ),
         )
         assert peak < 32 * 2**20, f"{peak / 2**20:.0f} MiB: the check was simulated"
+
+
+# --- every value a check's rescoring allocates (design §7.3, §8.6, #65, #66) ------------------
+
+RESCORED_LIMIT = SIMULATED_LIMIT  # one limit on every product (#66)
+_SD0 = {
+    "covariance": {"type": "nonrobust", "matrix": [[0.0]]},
+    "dist": "normal",
+    "residual_sd": 0.0,
+}
+
+
+def _wide_entry(terms: int, rows: int) -> dict:
+    """`terms` const terms of estimate 0, without a time layer: a check of `rows` zeros."""
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y"},
+        "terms": [{"name": f"c{i}", "type": "const", "estimate": 0.0} for i in range(terms)],
+    }
+    return {"name": "m", "id": dm.identity(spec), "spec": spec,
+            "checks": [{"input": {"z": [0.0] * rows}, "mean": [0.0] * rows}]}  # fmt: skip
+
+
+def _timed_entry(chain: list, time: dict, anchor: list, periods: int, mean: float) -> dict:
+    """A const-only time-series model of sigma 0 whose check holds `periods` levels `mean`."""
+    spec = {
+        "kind": "linear",
+        "target": {"series": "y", "chain": chain},
+        "terms": [{"name": "c", "type": "const", "estimate": 0.0 if mean != 2.25 else 1.0}],
+        "uncertainty": _SD0 if time["correction"] != "smearing" else None,
+        "time": {"frequency": "Y", "anchoring": {"rule": "none"}, **time},
+    }
+    return {"name": "m", "id": dm.identity(spec), "spec": spec,
+            "state": {"origin": "2025", "gap": 0.0, "anchor": {"y": anchor}},
+            "checks": [{"origin": "2025", "input": {"z": [0.0] * periods}, "mean": [mean] * periods}]}  # fmt: skip
+
+
+def _smeared(residuals: int, periods: int) -> dict:
+    # boxcox(0.5) of the const 1 is 2.25 whatever the zero residuals.
+    time = {"correction": "smearing", "smearing": {"residuals": [0.0] * residuals}}
+    return _timed_entry([{"op": "boxcox", "lmbda": 0.5}], time, [1.0], periods, 2.25)
+
+
+def _integrated(periods: int) -> dict:
+    # Two differences: the closed form needs the periods-by-periods linear part (#65).
+    chain = [{"op": "log"}, {"op": "diff", "lag": 1}, {"op": "diff", "lag": 1}]
+    return _timed_entry(chain, {"correction": "closed_form"}, [1.0, 1.0], periods, 1.0)
+
+
+def _nodes(periods: int) -> dict:
+    # logit of a zero mean of spread 0: each node gives 1/2, the weights sum to 1 (to 1e-16).
+    return _timed_entry([{"op": "logit"}], {"correction": "quadrature"}, [0.5], periods, 0.5)
+
+
+RESCORED = {
+    # (the entry, its values, what the refusal says)
+    "rows-by-terms": [
+        (lambda: _wide_entry(1999, 2001), 3_999_999, None),
+        (lambda: _wide_entry(2000, 2000), 4_000_000, None),
+        (lambda: _wide_entry(41, 97_561), 4_000_001, "the check's 97561 rows of 41 terms are"),
+    ],
+    "residuals-by-periods": [
+        (lambda: _smeared(1999, 2001), 3_999_999, None),
+        (lambda: _smeared(2000, 2000), 4_000_000, None),
+        (lambda: _smeared(97_561, 41), 4_000_001,
+         "the check smears 97561 residuals over 41 periods,"),
+    ],
+    "periods-by-periods": [  # a square: 1999², 2000² and 2001²
+        (lambda: _integrated(1999), 1999**2, None),
+        (lambda: _integrated(2000), 2000**2, None),
+        (lambda: _integrated(2001), 2001**2,
+         "the check integrates 2001 periods through 2 differences, 2001 by 2001,"),
+    ],
+    "nodes-by-periods": [  # 40 nodes: 40 x 99,999, 40 x 100,000 and 40 x 100,001
+        (lambda: _nodes(99_999), 3_999_960, None),
+        (lambda: _nodes(100_000), 4_000_000, None),
+        (lambda: _nodes(100_001), 4_000_040,
+         "the check integrates 40 nodes at each of 100001 periods,"),
+    ],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["limit-1", "limit"])
+@pytest.mark.parametrize("product", list(RESCORED))
+def test_a_check_up_to_the_rescoring_limit_is_rescored_by_every_way_in_issue_66(product, which):
+    build, values, _ = RESCORED[product][which]
+    assert values <= RESCORED_LIMIT
+    entry = build()
+    for _, way in _ways_in(entry):
+        assert way().checks[0]["mean"] == tuple(entry["checks"][0]["mean"])
+
+
+@pytest.mark.parametrize("product", list(RESCORED))
+def test_a_check_past_the_rescoring_limit_is_refused_before_scoring_issue_66(product, monkeypatch):
+    from dazmodel import _predict
+
+    def scored(*args, **kwargs):
+        raise AssertionError("the check was scored")
+
+    build, values, what = RESCORED[product][2]
+    assert values > RESCORED_LIMIT
+    entry = build()
+    monkeypatch.setattr(_predict, "predict", scored)  # what Model.predict calls
+    for base, way in _ways_in(entry):
+        with pytest.raises(ValidationError) as caught:
+            way()
+        assert caught.value.problems == (
+            (
+                f"{base}/checks/0/input",
+                f"model 'm': {what} {values} values; a reader rescores at most {RESCORED_LIMIT} "
+                "(§7.3)",
+            ),
+        )
+
+
+@pytest.mark.parametrize("periods", [16_000])
+def test_a_long_check_through_one_difference_rescores_in_linear_memory_issue_65(periods):
+    """#65's 65 KB check of 16,000 periods took 25 s and 3.2 GiB: S_h is now a cumulative sum."""
+    import tracemalloc
+
+    entry = _timed_entry(
+        [{"op": "log"}, {"op": "diff", "lag": 1}],
+        {"correction": "closed_form"},
+        [1.0],
+        periods,
+        1.0,
+    )
+    tracemalloc.start()
+    try:
+        model = dm.Model.from_dict(entry)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert model.checks[0]["mean"] == (1.0,) * periods
+    assert peak < 400 * periods + 32 * 2**20, f"{peak / 2**20:.0f} MiB"

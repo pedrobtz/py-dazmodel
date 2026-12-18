@@ -28,6 +28,7 @@ from dazmodel._errors import InputError, UnsupportedError, ValidationError
 from dazmodel._ids import canonical
 from dazmodel._json import text
 from dazmodel._prediction import Prediction
+from dazmodel._schema import Found
 
 __all__ = ["KIND", "block", "is_segmented", "predict", "problems", "refuse_time"]
 
@@ -49,10 +50,6 @@ def is_segmented(the_set: Any) -> bool:
 
 def _escape(key: str) -> str:
     return key.replace("~", "~0").replace("/", "~1")
-
-
-def _under(pointer: str, found: Sequence[Problem]) -> bool:
-    return any(p == pointer or p.startswith(pointer + "/") for p, _ in found)
 
 
 def _count(n: int, word: str) -> str:
@@ -229,10 +226,11 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
     """
     if not is_segmented(the_set):
         return []
+    refused = Found(found)  # once: asked once per route (#67)
     out: list[Problem] = []
     known = {i for i in ids if isinstance(i, str)}
     by = the_set.get("by")
-    if _under("/set/by", found) or not isinstance(by, list):
+    if "/set/by" in refused or not isinstance(by, list):
         by = None  # the schema has refused the columns: the keys are not checked against them
     columns = frozenset(by or ())  # membership in linear time (#52)
     routes = the_set.get("routes")
@@ -244,7 +242,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
         if not isinstance(route, Mapping):
             continue
         model_id = route.get("id")
-        if isinstance(model_id, str) and not _under(f"{here}/id", found) and model_id not in known:
+        if isinstance(model_id, str) and f"{here}/id" not in refused and model_id not in known:
             out.append((f"{here}/id", "no model of the file has this id"))
         key = route.get("key")
         if by is None or not isinstance(key, Mapping):
@@ -275,7 +273,7 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
                         f"{first[0]}: one key column's values are all strings or all integers",
                     )
                 )
-        if key.keys() == columns and not _under(f"{here}/key", found):
+        if key.keys() == columns and f"{here}/key" not in refused:
             try:
                 text = canonical(dict(key))
             except ValidationError:  # pragma: no cover - the schema has refused such a value
@@ -291,9 +289,9 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
             else:
                 seen[text] = k
     fallback = the_set.get("fallback")
-    if isinstance(fallback, str) and not _under("/set/fallback", found) and fallback not in known:
+    if isinstance(fallback, str) and "/set/fallback" not in refused and fallback not in known:
         out.append(("/set/fallback", "no model of the file has this id"))
-    if not out and not _under("/set", found):
+    if not out and "/set" not in refused:
         reached = {r.get("id") for r in routes if isinstance(r, Mapping)} | {fallback}
         for i, model_id in enumerate(ids):
             if isinstance(model_id, str) and model_id not in reached:
