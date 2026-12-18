@@ -1076,7 +1076,12 @@ if hypothesis is not None:
         except _transform_error() as err:
             with pytest.raises(InputError) as info:
                 c.inverse(y, anchor, series="s", periods=periods)
-            assert info.value.period == err.period
+            if info.value.period != err.period:
+                # On purpose (design §6, #69): an anchor level outside the domain of the
+                # operation that continues from it is refused at its own period, before
+                # dazflow meets what it leads to in a later operation.
+                assert info.value.period in periods[: len(anchor)]
+                assert " is not defined for " in str(info.value)
             return
         assume(np.isfinite(theirs).all())  # an overflow: test_an_inverse_dazflow_lets_overflow_...
 
