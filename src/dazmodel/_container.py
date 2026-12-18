@@ -27,6 +27,7 @@ from typing import Any, Self, SupportsIndex, overload
 from dazmodel import (
     _corrections,
     _equation,
+    _estimates,
     _json,
     _periods,
     _predict,
@@ -716,6 +717,54 @@ class Model:
         """
         return MappingProxyType({t["name"]: float(t["estimate"]) for t in self._spec["terms"]})
 
+    def estimates(self, level: float = 0.95) -> list[dict[str, Any]]:
+        """The coefficient table, from the file alone: one row per term (design §9).
+
+        Each row has ``term``, ``estimate``, ``std_error`` (the square root of
+        the stored covariance's diagonal, on the input scale), ``statistic``
+        (estimate / std_error), ``p_value`` (two-sided, under
+        ``uncertainty.dist``: Student t with ``df``, or the normal) and
+        ``conf_low`` and ``conf_high`` (estimate ± q · std_error, q as the
+        intervals of `predict` take it at `level`), in ``spec.terms`` order.
+        For a statsmodels fit these are its ``params``, ``bse``,
+        ``tvalues``, ``pvalues`` and ``conf_int(1 - level)``. Plain values,
+        so ``pandas.DataFrame(m.estimates())`` is the frame.
+
+        A term whose variance is 0 has a std_error of 0.0, no statistic or
+        p-value (None) and an interval that is its estimate; one whose
+        variance is negative (the file's covariance is not checked to be
+        positive semi-definite) has None for all five. Without
+        ``uncertainty`` (a scikit-learn model) every column but the estimate
+        is None.
+
+        Parameters
+        ----------
+        level
+            The confidence intervals' level, a binary64 number strictly
+            between 0 and 1, as `predict` takes one.
+
+        Returns
+        -------
+        list of dict
+
+        Raises
+        ------
+        InputError
+            When `level` is not such a level, as `predict` refuses it.
+
+        Examples
+        --------
+        >>> import dazmodel as dm
+        >>> unc = {"covariance": {"type": "nonrobust", "matrix": [[0.04]]}, "dist": "normal"}
+        >>> m = dm.Model("y", {"kind": "linear", "target": {"series": "y"},
+        ...                    "terms": [{"name": "const", "type": "const", "estimate": 0.5}],
+        ...                    "uncertainty": unc})
+        >>> row = m.estimates()[0]
+        >>> row["std_error"], row["statistic"], round(row["p_value"], 6)
+        (0.2, 2.5, 0.012419)
+        """
+        return _estimates.estimates(self._spec, level)
+
     def equation(self, *, latex: bool = False) -> str:
         """The model's linear predictor written as an equation (design §8.2, §9).
 
@@ -1310,6 +1359,33 @@ class ModelSet(Sequence[Model]):
                 row[key] = fit[key] if _number(fit.get(key)) else None
             rows.append(row)
         return rows
+
+    def estimates(self, level: float = 0.95) -> list[dict[str, Any]]:
+        """Every model's coefficient table, one long table in file order (design §9).
+
+        Each row is a row of `Model.estimates`, with ``model`` (the model's
+        name) and ``id`` first, so challengers compare term by term:
+        ``pandas.DataFrame(ms.estimates())`` is the frame.
+
+        Parameters
+        ----------
+        level
+            The confidence intervals' level, a binary64 number strictly
+            between 0 and 1, as `Model.predict` takes one.
+
+        Returns
+        -------
+        list of dict
+
+        Raises
+        ------
+        InputError
+            When `level` is not such a level, even for an empty set.
+        """
+        _estimates.estimates({"terms": []}, level)  # the level is checked once, before any model
+        return [
+            {"model": m.name, "id": m.id, **row} for m in self._models for row in m.estimates(level)
+        ]
 
     def __len__(self) -> int:
         return len(self._models)
