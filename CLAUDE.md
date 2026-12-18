@@ -275,11 +275,13 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   `inputs.range` and the check), and `from_sklearn` (`_sklearn.py`:
   recognition by public package and class name, `SUPPORTED` and
   `SCALERS`, the fold of the scalers, `_probe`, the check of the folded
-  coefficients against `predict` at the origin and each unit column).
+  coefficients on the link scale (`decision_function`, the log of a
+  Poisson `predict`) at the scalers' centre and each unit column, D24).
   scikit-learn keeps no design or target, so its `Fitted` has
   `exog=None` and a `predict` function, and `export` rebuilds the design
   from `data` alone (all its rows, from the first period its chains read)
-  and compares `predict` there.
+  and compares `predict` there. Parity is measured on the scale of the
+  sum compared (`Fitted.size(x)`, `_export._parity_scale`, D20).
 - `src/dazmodel/_equation.py`: `equation(spec, *, latex=False)`, which
   `Model.equation` calls (design §9).
 - `src/dazmodel/_estimates.py`: `estimates(spec, level)`, the coefficient
