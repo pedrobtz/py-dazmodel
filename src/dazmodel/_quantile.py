@@ -346,13 +346,14 @@ def t_sf(t: float, df: float) -> float:
         raise ValueError(f"the degrees of freedom must be positive, not {df!r}")
     if math.isnan(t):
         raise ValueError("the t tail of NaN is not defined")
-    if df == math.inf:
-        return normal_sf(t)
     x = abs(t)
     if x == 0.0:
         return 0.5
     if x == math.inf:
         tail = 0.0
+    elif df == math.inf:
+        # The tail at |t|, reflected below: erfc(-a) is not 2 - erfc(a) in every libm.
+        tail = normal_sf(x)
     elif df >= _TAIL_EXPANSION_FROM:
         tail = _t_tail_expansion(x, df)
     else:
