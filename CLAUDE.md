@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-18 (Stage 15 done, ready to release): version 0.1.0, not yet published.
+As of 2026-12-18 (v0.2.0's release pull request, #100): version 0.2.0, not yet published; 0.1.0 is on PyPI.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;

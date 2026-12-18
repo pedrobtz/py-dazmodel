@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-18)
 
 ### New features
 
@@ -22,8 +22,8 @@
   `date`, and `review_date`, dates in ISO form (`2027-06-30`) and days of
   the calendar from year 1: `2027-02-29`, `1900-02-29` and `0000-01-01`
   are refused, and so is a date with a trailing newline, as not of the
-  form `YYYY-MM-DD`. Every field is optional and other keys are still
-  kept; the card stays outside the id. `dazmodel show` prints a model's
+  form `YYYY-MM-DD`. Every field is optional, but an `approval` needs
+  both its `reviewer` and its `date`; other keys are still kept; the card stays outside the id. `dazmodel show` prints a model's
   card under its equation (#93, #110).
 - A segmented set's prediction names the model that scored each row:
   `Prediction.model`, one name per row (the fallback's for a row no
@@ -43,6 +43,22 @@
 - A `card` with a wrongly typed `purpose`, `owner`, `limitations`,
   `approval` or `review_date` is now refused by `load` and `Model(card=)`
   at its pointer (`/models/0/card/owner`); 0.1 accepted any object (#93).
+  So is an `approval` without its `reviewer` or its `date`, and a date
+  that is not a day of the calendar (`2023-02-29`, `2024-04-31`,
+  `1900-02-29`, `0000-01-01`) or not of the form `YYYY-MM-DD` (#110).
+- `dazmodel show` prints a model's card, when it has one, under its
+  equation; output for a model without a card is unchanged (#93).
+- `Prediction.to_dict()` has a `model` key for every prediction: the
+  names on a segmented set, None otherwise (#87).
+- `from_sklearn` refuses a StandardScaler fold on a column far from 0 for
+  its spread, which 0.1 exported without `data` (see Bug fixes, #85).
+  Without `data` its probe can still miss a fold just past the tolerance
+  (at about 1e6 spreads from 0), which `data` refuses (#118).
+- `from_sklearn` now exports, with `data`, a MinMaxScaler or MaxAbsScaler
+  pipeline on a column far from 0 that 0.1 refused: its predictions are
+  then as close to the stored parameters' exact arithmetic as
+  scikit-learn's own (about 1e-7 at an offset of 1e8, 8e-4 at 1e12),
+  under the size of the sum of #102.
 
 - On a segmented set, `Prediction.frame()` and `dazmodel predict`'s CSV
   start with a new `model` column, before `mean`; a script reading that
@@ -56,8 +72,10 @@
   in levels with offsetting coefficients): the fitted values, and
   `from_sklearn`'s probe, are compared to 1e-10 of the size of the sum,
   max(1, |value|, Σ|x||b| on the mean's scale), where rounding alone
-  reached past 1e-10 · max(1, |value|). A wrong column, lag or column
-  order is still refused (#102).
+  reached past 1e-10 · max(1, |value|). For `from_statsmodels`, a wrong
+  column, lag or column order is still refused; `from_sklearn`, which
+  keeps no design, cannot see a wrong lag or swapped series in `features`
+  (as in 0.1, #113) (#102).
 - `from_sklearn` compares the folded coefficients with the estimator's
   linear predictor (`decision_function` for LogisticRegression, the log
   of `predict` for PoissonRegressor), where the estimator sees its columns
@@ -98,11 +116,14 @@
   (a choice, names, the order of a segmented set's routes, models and
   `by` columns), against the ids the test suite stores (#89).
 - A case's `data` column may be typed, `{"type": ..., "values": [...]}`
-  (`number`, `integer`, `string` or `boolean`), and new cases show that a
+  (`number`, `integer`, `string` or `boolean`), so a runner written to
+  0.1's case format must read that form to run the new cases; new cases show that a
   boolean key column matches no integer key: the fallback scores its rows,
   or the prediction is refused without one (#89).
 - A segmented case states the model of each row (`expect.model`), which
   the runner compares when a case has it; no expected number moved (#87).
+- New cases refuse card dates that are not days of the calendar, a rule
+  every reader applies beyond the schema (#110).
 
 ## 0.1.0 (2026-12-18)
 
