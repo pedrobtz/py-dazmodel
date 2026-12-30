@@ -95,8 +95,13 @@ def test_ci_requires_every_oracle_where_it_installs_them_issue_49_item_9():
 
     workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml").read_text("utf-8")
     jobs = re.split(r"\n  (?=[a-z][\w-]*:\n)", workflow)  # one piece per job
-    with_extras = [j for j in jobs if "--all-extras pytest" in j]
+    # A job runs pytest itself, or calls the shared workflow of py-actions.
+    own = [j for j in jobs if "--all-extras pytest" in j]
+    shared = [j for j in jobs if "py-actions/" in j and "uv-args: --all-extras" in j]
 
-    assert len(with_extras) == 4  # quick, the matrix, lowest direct dependencies, fuzz reach
-    for job in with_extras:
+    assert len(own) == 1  # fuzz reach
+    assert len(shared) == 3  # quick, the matrix, lowest direct dependencies
+    for job in own:
         assert 'DAZMODEL_REQUIRE_ORACLES: "1"' in job, job.splitlines()[0]
+    for job in shared:
+        assert re.search(r"^        DAZMODEL_REQUIRE_ORACLES=1$", job, re.M), job.splitlines()[0]

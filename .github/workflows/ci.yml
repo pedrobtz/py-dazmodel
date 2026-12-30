@@ -127,87 +127,56 @@ jobs:
           echo "Profile: $profile"
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
 
-  lint:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: "3.13"
-      # The dev group alone: ruff needs neither the package nor its dependencies.
-      - run: uv run --frozen --only-group dev ruff check .
-      - run: uv run --frozen --only-group dev ruff format --check .
-
+  # Lint and pytest are in https://github.com/pedrobtz/py-actions.
+  #
+  # pytest-randomly shuffles the tests and prints the seed in the header; rerun a failure in
+  # the same order with `--randomly-seed=<seed>`. With `-n auto` (pytest-xdist) the seed
+  # reaches every worker.
+  # The coverage floor: statements and branches (#79), at the level every leg reached,
+  # 100% (roadmap Stage 12 set 99% of the statements; the third review measured branches).
+  # DAZMODEL_REQUIRE_ORACLES: every oracle is installed here, so a missing one fails its
+  # tests, never skips them.
   quick:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.profile == 'quick'
-    name: test (quick, ubuntu-latest, 3.13)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: "3.13"
-      # pytest-randomly shuffles the tests and prints the seed in the header;
-      # rerun a failure in the same order with `--randomly-seed=<seed>`. The tests
-      # run in parallel (pytest-xdist); the seed reaches every worker.
-      # The coverage floor: statements and branches (#79), at the level every leg reached,
-      # 100% (roadmap Stage 12 set 99% of the statements; the third review measured branches).
-      - run: >-
-          uv run --frozen --all-extras pytest -n auto --cov=dazmodel --cov-branch
-          --cov-report=term-missing --cov-fail-under=100
-        env:
-          HYPOTHESIS_PROFILE: quick
-          # Every oracle is installed here: a missing one fails its tests, never skips them.
-          DAZMODEL_REQUIRE_ORACLES: "1"
+    uses: pedrobtz/py-actions/.github/workflows/tests.yml@v1
+    with:
+      linux: '["3.13"]'
+      uv-args: --all-extras
+      pytest-args: >-
+        -n auto --cov=dazmodel --cov-branch --cov-report=term-missing --cov-fail-under=100
+      env: |
+        HYPOTHESIS_PROFILE=quick
+        DAZMODEL_REQUIRE_ORACLES=1
 
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.profile == 'full'
-    name: test (${{ matrix.os }}, ${{ matrix.python }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12", "3.13", "3.14"]
-        # macOS runners are scarce on the shared account, so macOS runs the
-        # oldest and newest Python only.
-        exclude:
-          - { os: macos-latest, python: "3.13" }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: ${{ matrix.python }}
-      - run: >-
-          uv run --frozen --all-extras pytest --cov=dazmodel --cov-branch
-          --cov-report=term-missing --cov-fail-under=100
-        env:
-          HYPOTHESIS_PROFILE: full
-          DAZMODEL_REQUIRE_ORACLES: "1"
+    uses: pedrobtz/py-actions/.github/workflows/tests.yml@v1
+    with:
+      linux: '["3.12", "3.13", "3.14"]'
+      windows: '["3.12", "3.13", "3.14"]'
+      # macOS runners are scarce on the shared account, so macOS runs the
+      # oldest and newest Python only.
+      macos: '["3.12", "3.14"]'
+      uv-args: --all-extras
+      pytest-args: --cov=dazmodel --cov-branch --cov-report=term-missing --cov-fail-under=100
+      env: |
+        HYPOTHESIS_PROFILE=full
+        DAZMODEL_REQUIRE_ORACLES=1
 
+  # Without the coverage floor, so it is a call of its own.
   lowest:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.profile == 'full'
-    name: test (lowest direct dependencies, 3.12)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: "3.12"
-      - run: uv run --resolution lowest-direct --isolated --all-extras pytest
-        env:
-          HYPOTHESIS_PROFILE: full
-          DAZMODEL_REQUIRE_ORACLES: "1"
-      - name: Versions resolved
-        run: >-
-          uv run --resolution lowest-direct --isolated --all-extras python -c
-          "import numpy, pandas, scipy, statsmodels, sklearn;
-          print({m.__name__: m.__version__ for m in (numpy, pandas, scipy, statsmodels, sklearn)})"
+    uses: pedrobtz/py-actions/.github/workflows/tests.yml@v1
+    with:
+      lint: false # `test` does that
+      lowest: "3.12"
+      uv-args: --all-extras
+      env: |
+        HYPOTHESIS_PROFILE=full
+        DAZMODEL_REQUIRE_ORACLES=1
 
   # The reach of the reader's fuzz tests (.agents/assurance.md, fuzz-reach): branch
   # coverage of the strict parser and the schema validator from the hypothesis tests
