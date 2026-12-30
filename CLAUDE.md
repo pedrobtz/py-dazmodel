@@ -15,7 +15,7 @@ the target's path in levels, with intervals. Pure Python, NumPy the only
 required dependency, pandas optional for frame input and output, no
 compiled code, MIT. It never fits anything, and covers only models whose
 prediction is a linear predictor with an optional link and AR errors
-(design §4; AR errors are scored from 0.2).
+(design §4; AR errors are not scored yet).
 
 Like `py-dazflow` and `py-dazdiff`, this is a Python package, so the
 r-skills shared rules (R package, CRAN, testthat) do not apply and are not
@@ -41,7 +41,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-18 (v0.2.0's release pull request, #100): version 0.2.0, not yet published; 0.1.0 is on PyPI.
+As of 2026-12-30 (v0.2.0's release pull request, #100): version 0.2.0, not yet published; 0.1.0 is on PyPI.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;

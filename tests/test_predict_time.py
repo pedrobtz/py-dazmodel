@@ -404,7 +404,7 @@ def test_the_time_series_examples_score_or_are_refused_as_newer():
 
     assert sales.period == ("2026", "2027") and share.period == ("2026Q2", "2026Q3")
     assert share.lower is None
-    with pytest.raises(UnsupportedError, match=r"0\.2"):
+    with pytest.raises(UnsupportedError, match=r"does not score yet"):
         models["gdp_growth"].predict({"base": {"rate": [4.0], "spread": [1.0], "price": [101.0]}})
 
 

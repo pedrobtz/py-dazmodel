@@ -34,7 +34,7 @@ any model by name, position or id. Documentation:
 
 It never fits anything, and covers models whose prediction is a linear
 predictor with an optional link. The format also states AR errors, which
-0.1 reads but does not yet score.
+dazmodel reads but does not yet score.
 
 ## Installation
 

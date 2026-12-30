@@ -2243,7 +2243,7 @@ floor to dodge it would drop the oldest releases from the comparison.
 | `m.reanchor(history)`: a new `state`, same id | 0.2 |
 | `card` | 0.2 |
 | `estimates()`: the coefficient table (standard errors, tests, intervals) from the file, and `show --estimates` | 0.2 |
-| `model` terms: a fixed weighting of other models' predictions (D26) | Unreleased |
+| `model` terms: a fixed weighting of other models' predictions (D26) | 0.2 |
 | JSON Lines container (header line, one model per line) and `.gz` | 0.2 |
 | `to_sql()` for models without a time layer | Later |
 | R reader (D8) | Later |
