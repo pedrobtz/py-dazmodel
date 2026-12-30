@@ -22,6 +22,9 @@ any model by name, position or id. Documentation:
 - **One model per segment.** A segmented set routes each row to the
   model of its segment, by the values of its key columns, and returns
   one prediction in the rows' order.
+- **Models of models.** A term can read another model's prediction, so
+  a weighted average of models is one model, whose id changes when any
+  of them does.
 - **Adapters that check themselves.** Given the fit's `data`,
   `from_statsmodels` and `from_sklearn` refuse to export a model unless
   the file reproduces the library's fitted values; without it,

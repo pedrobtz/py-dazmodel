@@ -435,11 +435,46 @@ else:
         return the_set
 
     @st.composite
+    def readers(draw, models: list[dict]) -> dict | None:
+        """A model with a `model` term on each of `models` it can share its rows with."""
+        first = draw(st.sampled_from(models))
+        time, state = first["spec"].get("time"), first.get("state")
+
+        def rows(m):
+            timed = "time" in m["spec"]
+            return (m["spec"]["time"]["frequency"], m["state"]["origin"]) if timed else None
+
+        read = [m for m in models if rows(m) == rows(first)]
+        spec: dict[str, Any] = {
+            "kind": "linear",
+            "target": {"series": "the readers target"},  # no drawn name has it
+            "terms": [
+                {"name": m["name"], "type": "model", "model": m["id"], "estimate": draw(small)}
+                for m in read
+            ],
+        }
+        if time is not None:
+            spec["time"] = {
+                "frequency": time["frequency"],
+                "anchoring": {"rule": "none"},
+                "correction": "none",
+            }
+        name = "a reader of models"
+        entry: dict[str, Any] = {"name": name, "id": dm.identity(spec), "spec": spec}
+        if time is not None:
+            entry["state"] = {"origin": state["origin"], "gap": 0.0, "anchor": {}}
+        return entry
+
+    @st.composite
     def documents(draw) -> dict:
         model_names = draw(st.lists(names, min_size=1, max_size=4, unique=True))
         models = [draw(model_entries(name)) for name in model_names]
         # One spec is one model in a file (design §5.6).
         assume(len({m["id"] for m in models}) == len(models))
+        # Sometimes a model of some of them (design §5.3), which may come before them.
+        reader = draw(st.none() | readers(models))
+        if reader is not None:
+            models.insert(draw(st.integers(min_value=0, max_value=len(models))), reader)
         doc: dict[str, Any] = {"schema": "dazmodel/1", "models": models}
         # A segmented set routes rows, so its models have no time layer (design §5.6).
         if all("time" not in m["spec"] for m in models) and draw(st.booleans()):

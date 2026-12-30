@@ -1,0 +1,18 @@
+{
+ "case": "refuse-model-term-target",
+ "description": "a time-series model reads one that reads its target",
+ "file": "files/refuse-model-term-target.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/terms/0/model"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

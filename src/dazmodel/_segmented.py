@@ -18,7 +18,7 @@ their type's name, so pandas is never imported here.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -220,7 +220,9 @@ def _kind_of(value: Any) -> str | None:
     return None  # the schema refuses it
 
 
-def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list[Problem]:
+def problems(
+    the_set: Any, ids: Sequence[Any], found: Sequence[Problem], read: Collection[str] = ()
+) -> list[Problem]:
     """The checks of a segmented ``set`` that its schema cannot state (design §5.6, §7.3).
 
     Parameters
@@ -312,14 +314,14 @@ def problems(the_set: Any, ids: Sequence[Any], found: Sequence[Problem]) -> list
     if isinstance(fallback, str) and "/set/fallback" not in refused and fallback not in known:
         out.append(("/set/fallback", "no model of the file has this id"))
     if not out and "/set" not in refused:
-        reached = {r.get("id") for r in routes if isinstance(r, Mapping)} | {fallback}
+        reached = {r.get("id") for r in routes if isinstance(r, Mapping)} | {fallback, *read}
         for i, model_id in enumerate(ids):
             if isinstance(model_id, str) and model_id not in reached:
                 out.append(
                     (
                         f"/models/{i}",
-                        "no route of the segmented set (set.routes) takes this model, and it is "
-                        "not set.fallback: every model of a segmented set scores some rows",
+                        "no route of the segmented set (set.routes) takes this model, it is not "
+                        "set.fallback and no model term reads it: every model of a segmented set scores some rows",
                     )
                 )
     return out
@@ -421,9 +423,8 @@ def _subset(data: Any, positions: np.ndarray, frame: bool, model: Any, by: Seque
     """The rows of `data` at `positions`, the columns `model` reads and the keys'."""
     if frame:
         return data.iloc[positions]
-    series = [t["series"] for t in model.spec["terms"] if t["type"] == "series"]
     out = {}
-    for name in dict.fromkeys([*by, *series]):
+    for name in dict.fromkeys([*by, *_inputs.series_of(model)]):
         if name not in data:
             continue  # the model's predict names the missing column
         out[name] = _take(data[name], positions)  # its length checked by `_lengths`

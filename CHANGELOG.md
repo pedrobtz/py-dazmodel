@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A model can read other models' predictions: a term of type `model` names
+  another model of the file by its id, and its value is that model's
+  predicted mean, so a fixed weighting of models is itself a model that
+  `predict`, `save` and `load` take as any other. Editing one of the models
+  it reads changes its id. `Model(..., members=...)` and
+  `Model.from_dict(..., members=...)` take the models read, and
+  `Model.members` gives them. A segmented set may route to such a model.
+  Without a selected model, `ModelSet.default` is also the only model that
+  no other reads. One level deep, and point predictions only. Earlier
+  versions refuse a file with such a term.
 - `Chain.inverse`, and so a forecast of a `growth(lag=k)` target, no longer refuses a 0
   among the last `k` levels when the horizon is too short for a value to be divided by it.
 

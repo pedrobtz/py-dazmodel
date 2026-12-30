@@ -93,7 +93,7 @@
               "terms": {
                 "items": {
                   "properties": {
-                    "type": {"$comment": "a trend term needs spec.time", "enum": ["const", "series"]},
+                    "type": {"$comment": "a trend term needs spec.time", "enum": ["const", "series", "model"]},
                     "lag": {"$comment": "without spec.time rows are independent and have no anchor, so a term has no lag: it would read the row above and depend on row order (§8.1)", "const": 0},
                     "chain": {
                       "items": {
@@ -160,8 +160,9 @@
       "required": ["name", "type", "estimate"],
       "properties": {
         "name": {"type": "string", "minLength": 1},
-        "type": {"enum": ["const", "trend", "series"]},
+        "type": {"enum": ["const", "trend", "series", "model"]},
         "series": {"type": "string", "minLength": 1},
+        "model": {"$ref": "#/$defs/id"},
         "chain": {"$ref": "#/$defs/chain"},
         "lag": {"type": "integer", "minimum": 0},
         "start": {"$ref": "#/$defs/period"},
@@ -170,15 +171,19 @@
       "allOf": [
         {
           "if": {"required": ["type"], "properties": {"type": {"const": "const"}}},
-          "then": {"$comment": "a const term has a name, a type and an estimate only", "properties": {"series": false, "chain": false, "lag": false, "start": false}}
+          "then": {"$comment": "a const term has a name, a type and an estimate only", "properties": {"series": false, "model": false, "chain": false, "lag": false, "start": false}}
         },
         {
           "if": {"required": ["type"], "properties": {"type": {"const": "trend"}}},
-          "then": {"$comment": "a trend term has a start period and no series", "required": ["start"], "properties": {"series": false, "chain": false, "lag": false}}
+          "then": {"$comment": "a trend term has a start period and no series", "required": ["start"], "properties": {"series": false, "model": false, "chain": false, "lag": false}}
         },
         {
           "if": {"required": ["type"], "properties": {"type": {"const": "series"}}},
-          "then": {"$comment": "a series term names its series and has no start", "required": ["series"], "properties": {"start": false}}
+          "then": {"$comment": "a series term names its series and has no start", "required": ["series"], "properties": {"model": false, "start": false}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "model"}}},
+          "then": {"$comment": "a model term names the model whose prediction it reads, by id, and nothing else (§5.3)", "required": ["model"], "properties": {"series": false, "chain": false, "lag": false, "start": false}}
         }
       ]
     },

@@ -1,0 +1,18 @@
+{
+ "case": "refuse-model-term-uncertainty",
+ "description": "a model with model terms and uncertainty",
+ "file": "files/refuse-model-term-uncertainty.json",
+ "expect": {
+  "error": "ValidationError",
+  "pointers": [
+   "/models/0/spec/uncertainty"
+  ]
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "case": "load-segmented-model-terms",
+ "description": "a segmented set may hold a model that only a route's model reads",
+ "file": "files/load-segmented-model-terms.json",
+ "expect": {
+  "models": [
+   [
+    "inner",
+    "sha256:335b0b265f5799dc794dec43ab12b1293259874ac82b162886d42266fadc018e"
+   ],
+   [
+    "left",
+    "sha256:bd7945d451b4a5c71e3c1450170345b0abf5c150d24f00c721c30891fc40c1f7"
+   ],
+   [
+    "right",
+    "sha256:2f2b4022b612b77ca26a590cb74e82b7e5e7a2539bc243f9cc1dca3fe4c768a2"
+   ]
+  ],
+  "set_id": "sha256:6538cd51e10c02ce8583091eedc1ec30c6a67b294475068fa61b12938f9d28d6"
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5"
+ }
+}

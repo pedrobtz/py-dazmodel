@@ -95,16 +95,20 @@ def _predict_time(model: Any, data: Any, *, levels: Any, history: Any, what: str
     target = spec["target"]["series"]
     chain = Chain(spec["target"].get("chain", ()))
     estimates = np.array([t["estimate"] for t in terms], dtype=np.float64)
-    drivers = [t["series"] for t in terms if t["type"] == "series"]
-    past = _past(state["anchor"], history, [*drivers, target], frequency, origin)
+    own = [t["series"] for t in terms if t["type"] == "series"]
+    past = _past(state["anchor"], history, [*own, target], frequency, origin)
 
     means, lowers, uppers, notes = [], [], [], []
     scenario_labels: list[str] = []
     period_labels: list[str] = []
-    for scenario in _inputs.scenarios(data, drivers, frequency, origin):
+    for scenario in _inputs.scenarios(data, _inputs.series_of(model), frequency, origin):
         name, h = scenario.name, len(scenario.periods)
+        members, remarks = _members(
+            model, {name: _some(scenario.columns, h)}, history=history, rows=None
+        )
+        notes += remarks
         try:
-            x = _time_design(terms, past, scenario, frequency, origin)
+            x = _time_design(terms, past, scenario, frequency, origin, members)
             z = x @ estimates + _anchoring(state["gap"], h, time["anchoring"])
             _refuse_non_finite(z, "the model-scale mean", scenario.periods)
             integrates = what == "mean" and link == "identity" and time["correction"] in _INTEGRATES
@@ -175,9 +179,9 @@ def _predict_rows(
     uncertainty = spec.get("uncertainty")
     levels = _levels(levels, uncertainty)
     link = spec.get("link", "identity")
-    needed = [t["series"] for t in terms if t["type"] == "series"]
-    columns, n, index = _inputs.columns(data, needed)
-    x = _design(terms, columns, n, rows)
+    columns, n, index = _inputs.columns(data, _inputs.series_of(model))
+    members, remarks = _members(model, _some(columns, n), history=None, rows=rows)
+    x = _design(terms, columns, n, rows, members)
     eta = x @ np.array([t["estimate"] for t in terms], dtype=np.float64)
     _refuse_non_finite(eta, "the linear predictor", rows=rows)
     out = eta if what == "link" else _inverse_link(link, eta)
@@ -194,8 +198,33 @@ def _predict_rows(
                 lower[i], upper[i] = _inverse_link(link, lower[i]), _inverse_link(link, upper[i])
             _refuse_non_finite(lower[i], f"the lower bound at level {level!r}", rows=rows)
             _refuse_non_finite(upper[i], f"the upper bound at level {level!r}", rows=rows)
-    notes = _range_notes(model.inputs, columns, None, "", rows)
+    notes = remarks + _range_notes(model.inputs, columns, None, "", rows)
     return Prediction(out, levels=levels, lower=lower, upper=upper, notes=notes, index=index)
+
+
+# --- member models --------------------------------------------------------------------------
+
+
+def _some(columns: Mapping[str, np.ndarray], n: int) -> Mapping[str, np.ndarray]:
+    """`columns`, or one unread column of `n` rows: what gives the rows when no term reads one."""
+    return columns or {"": np.zeros(n)}
+
+
+def _members(
+    model: Any, data: Any, *, history: Any, rows: Sequence[int] | None
+) -> tuple[dict[str, np.ndarray], list[str]]:
+    """Each member model's mean on `data`, by id, and the notes, which name it (design §8.8)."""
+    values: dict[str, np.ndarray] = {}
+    notes: list[str] = []
+    for member in model.members:
+        prefix = f"model {member.name!r}: "
+        try:
+            got = predict(member, data, levels=(), history=history, rows=rows)
+        except InputError as err:
+            raise InputError(prefix + str(err), series=err.series, period=err.period) from None
+        values[member.id] = got.mean
+        notes += [prefix + note for note in got.notes]
+    return values, notes
 
 
 # --- arguments ------------------------------------------------------------------------------
@@ -230,19 +259,25 @@ def _levels(levels: Any, uncertainty: Any) -> tuple[float, ...]:
 
 
 def _design(
-    terms: Any, columns: Mapping[str, np.ndarray], n: int, rows: Sequence[int] | None = None
+    terms: Any,
+    columns: Mapping[str, np.ndarray],
+    n: int,
+    rows: Sequence[int] | None,
+    members: Mapping[str, np.ndarray],
 ) -> np.ndarray:
     """The term values, one row per observation and one column per term, in `terms` order.
 
     A ``const`` term is 1; a ``series`` term is its column through its chain
     (``Chain.forward``, which refuses non-finite values and values outside an
     operation's domain, naming the series and the row's position, or its
-    position in `rows`).
+    position in `rows`); a ``model`` term is that model's mean, in `members`.
     """
     x = np.empty((n, len(terms)))
     for j, term in enumerate(terms):
         if term["type"] == "const":
             x[:, j] = 1.0
+        elif term["type"] == "model":
+            x[:, j] = members[term["model"]]
         else:  # "series": a trend term needs spec.time (the schema)
             name = term["series"]
             chain = Chain(term.get("chain", ()))
@@ -308,12 +343,14 @@ def _time_design(
     scenario: _inputs.Scenario,
     frequency: str,
     origin: int,
+    members: Mapping[str, np.ndarray],
 ) -> np.ndarray:
     """The term values at the periods after the origin, one row per period (design §8.1).
 
     ``const`` is 1; ``trend`` counts periods from its start, 1 there (as
     `dazflow`'s design); a ``series`` term is its levels before the origin and
-    on the scenario's path, through its chain, shifted by its lag.
+    on the scenario's path, through its chain, shifted by its lag; a ``model``
+    term is that model's mean on the path, in `members`.
     """
     h = len(scenario.periods)
     x = np.empty((h, len(terms)))
@@ -323,6 +360,8 @@ def _time_design(
         elif term["type"] == "trend":
             start = _periods.ordinal(term["start"], frequency)
             x[:, j] = np.arange(origin + 1, origin + 1 + h, dtype=np.float64) - start + 1
+        elif term["type"] == "model":
+            x[:, j] = members[term["model"]]
         else:
             name = term["series"]
             chain = Chain(term.get("chain", ()))

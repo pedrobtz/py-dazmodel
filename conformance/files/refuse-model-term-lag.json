@@ -1,0 +1,98 @@
+{
+ "schema": "dazmodel/1",
+ "models": [
+  {
+   "name": "top",
+   "id": "sha256:5bee3c399bc92513f19929f274e400015ee9b7ab64ceaf3f048be8fe883688b7",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "combined"
+    },
+    "terms": [
+     {
+      "name": "left",
+      "type": "model",
+      "model": "sha256:bd7945d451b4a5c71e3c1450170345b0abf5c150d24f00c721c30891fc40c1f7",
+      "estimate": 0.5,
+      "lag": 0
+     },
+     {
+      "name": "right",
+      "type": "model",
+      "model": "sha256:2f2b4022b612b77ca26a590cb74e82b7e5e7a2539bc243f9cc1dca3fe4c768a2",
+      "estimate": 0.5
+     }
+    ]
+   }
+  },
+  {
+   "name": "left",
+   "id": "sha256:bd7945d451b4a5c71e3c1450170345b0abf5c150d24f00c721c30891fc40c1f7",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.4
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": 0.05
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "estimate": -0.02,
+      "chain": [
+       {
+        "op": "log"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "right",
+   "id": "sha256:2f2b4022b612b77ca26a590cb74e82b7e5e7a2539bc243f9cc1dca3fe4c768a2",
+   "spec": {
+    "kind": "linear",
+    "target": {
+     "series": "y"
+    },
+    "terms": [
+     {
+      "name": "const",
+      "type": "const",
+      "estimate": 0.9
+     },
+     {
+      "name": "x",
+      "type": "series",
+      "series": "x",
+      "estimate": -0.08
+     },
+     {
+      "name": "log_income",
+      "type": "series",
+      "series": "income",
+      "estimate": 0.04,
+      "chain": [
+       {
+        "op": "log"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
