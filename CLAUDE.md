@@ -156,6 +156,8 @@ conformance number is a bug in one of the two, never a reason to
 regenerate the corpus; regenerate it only when the generator gains cases
 (its test fails until the committed corpus matches).
 
+Lint and pytest come from the shared `tests.yml` of
+[`py-actions`](https://github.com/pedrobtz/py-actions).
 CI (`.github/workflows/ci.yml`): pull requests run `quick` (lint, then
 pytest with every extra and branch coverage (`--cov-branch`) on Ubuntu /
 3.13, failing below 100% of statements and branches, as the full test jobs
