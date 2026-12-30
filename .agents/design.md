@@ -625,7 +625,8 @@ on what every operation computes; the numbers follow its `_builtin.py`
   the anchor levels each operation's inverse continues from are checked
   against its domain, the last operation's included (`logdiff` refuses
   the anchors `log, diff` refuses; `growth` refuses a 0 it would divide
-  by), where `dazflow` inverts them; and every refusal of `forward` and
+  by, so one that only a longer horizon would reach is accepted, as
+  `forward` accepts it, 2026-12-30), where `dazflow` inverts them; and every refusal of `forward` and
   `inverse` carries the series it was given (#80).
 
 ## 7. Ids, versions and numbers
