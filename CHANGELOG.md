@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-30)
+
+### New features
 
 - A model can read other models' predictions: a term of type `model` names
   another model of the file by its id, and its value is that model's
@@ -12,13 +14,6 @@
   Without a selected model, `ModelSet.default` is also the only model that
   no other reads. One level deep, and point predictions only. Earlier
   versions refuse a file with such a term.
-- `Chain.inverse`, and so a forecast of a `growth(lag=k)` target, no longer refuses a 0
-  among the last `k` levels when the horizon is too short for a value to be divided by it.
-
-## 0.2.0 (2026-12-18)
-
-### New features
-
 - `Model.estimates(level=0.95)` gives the coefficient table from the file
   alone, without the data, a refit or statsmodels: one row per term with
   `term`, `estimate`, `std_error` (from the stored covariance),
@@ -82,6 +77,10 @@
 
 ### Bug fixes
 
+- `Chain.inverse`, and so a forecast of a `growth(lag=k)` target, no longer refuses a 0
+  among the last `k` levels when the horizon is too short for a value to be divided by it.
+- The refusals of a model with AR errors, and of a GLM with an offset or
+  exposure, no longer say that version 0.2 scores them: no version does yet.
 - `from_statsmodels` and `from_sklearn` no longer refuse correct fits
   whose fitted values are sums of much larger terms that cancel (columns
   in levels with offsetting coefficients): the fitted values, and

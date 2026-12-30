@@ -65,7 +65,7 @@ def predict(
     spec = model.spec
     if spec.get("errors") is not None:
         raise UnsupportedError(
-            "this model has AR errors (spec.errors), which dazmodel scores from version 0.2"
+            "this model has AR errors (spec.errors), which this dazmodel does not score yet"
         )
     # A value that overflows, or an infinity it then meets, is refused by the finite
     # checks that follow each step, as an InputError naming its row or period; NumPy's

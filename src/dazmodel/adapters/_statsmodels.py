@@ -222,7 +222,7 @@ def from_statsmodels(
     UnsupportedError
         Any other class (SARIMAX, GLSAR, RLM, ...), naming the supported
         ones; an unfitted model; a GLM of another family or link; a fit
-        with an offset or exposure (0.2); a covariance type other than
+        with an offset or exposure; a covariance type other than
         ``nonrobust``, ``HC0``-``HC3`` and ``HAC``.
     ValidationError
         A column `terms` names that the fit does not have, a term or target
@@ -248,8 +248,8 @@ def from_statsmodels(
     model, kind = _model_of(res)
     if getattr(model, "offset", None) is not None or getattr(model, "exposure", None) is not None:
         raise UnsupportedError(
-            f"this {kind} was fitted with an offset or exposure, which dazmodel scores from "
-            "version 0.2 (design §4)"
+            f"this {kind} was fitted with an offset or exposure, which this "
+            "dazmodel does not score yet (design §4)"
         )
     link, family = _link_and_family(model, kind)
     endog = np.asarray(model.endog, dtype=np.float64)

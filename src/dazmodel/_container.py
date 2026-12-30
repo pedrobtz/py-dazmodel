@@ -492,8 +492,8 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
         return [
             (
                 f"{base}/checks",
-                f"model {name!r} has AR errors (spec.errors), which dazmodel scores from "
-                "version 0.2: this model needs a newer dazmodel to rescore its checks (§8.6)",
+                f"model {name!r} has AR errors (spec.errors), which this "
+                "dazmodel does not score yet: this model needs a newer dazmodel to rescore its checks (§8.6)",
             )
         ]
     out: list[Problem] = []
@@ -1085,7 +1085,7 @@ class Model:
             naming the scenario, series and period (`InputError.series`,
             `InputError.period`).
         UnsupportedError
-            A model with AR errors (0.2).
+            A model with AR errors, which are not scored yet.
         TypeError
             When `data` is neither a DataFrame nor a mapping (with a time
             layer, a mapping of scenario names to either).

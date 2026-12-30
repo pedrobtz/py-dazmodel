@@ -674,7 +674,7 @@ def test_a_model_with_ar_errors_is_not_scored_yet():
     spec = _spec(TERMS[:2], [1.0, 2.0])
     spec["errors"] = {"ar": [0.5]}
 
-    with pytest.raises(UnsupportedError, match=r"0\.2"):
+    with pytest.raises(UnsupportedError, match=r"does not score yet"):
         Model("m", spec).predict({"x1": [1.0]})
 
 

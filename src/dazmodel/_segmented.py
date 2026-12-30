@@ -461,8 +461,8 @@ def predict(
     for m in models:
         if m.spec.get("errors") is not None:
             raise UnsupportedError(
-                f"model {m.name!r} has AR errors (spec.errors), which dazmodel scores from "
-                "version 0.2"
+                f"model {m.name!r} has AR errors (spec.errors), which this "
+                "dazmodel does not score yet"
             )
     if history is not None:
         raise InputError(
