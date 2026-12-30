@@ -218,6 +218,33 @@ the set is one file with its routes; `dazmodel predict` routes a CSV's
 rows the same way, with no `--model`, writes that `model` column first
 and the fallback's note to stderr.
 
+## A model of other models
+
+A term of type `model` reads another model's prediction, named by its id.
+Here the average of the two churn models is a model itself; `members`
+gives the models it reads:
+
+```python
+average = dm.Model("churn_average", {
+    "kind": "linear",
+    "target": {"series": "churned"},
+    "terms": [{"name": m.name, "type": "model", "model": m.id, "estimate": 0.5}
+              for m in (churn, sme)],
+}, members=[churn, sme])
+print(average.equation())
+average.predict({"tenure": [3, 24]}).mean.round(4)
+```
+
+```
+churned = 0.5*model(churn) + 0.5*model(churn_sme)
+array([0.2781, 0.158 ])
+```
+
+Its file holds all three, and its id changes when either model it reads
+does. The weights are fixed, and it gives no intervals, since the file
+does not say how the models' errors move together. Time-series models are
+combined the same way, if they share a frequency and an origin.
+
 ## Ids that survive re-anchoring
 
 A model's id hashes only its equation, `spec`. Moving it to a new origin

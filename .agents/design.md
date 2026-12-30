@@ -112,7 +112,7 @@ provenance. There is one model kind, `"linear"`, with optional layers:
 
 | Layer | Content | Absent means |
 | --- | --- | --- |
-| `terms` | Constant, trend, series with chain and lag, folded scalers | Required |
+| `terms` | Constant, trend, series with chain and lag, folded scalers, another model's prediction (D26) | Required |
 | `link` | `identity`, `logit`, `log`; later `probit`, `cloglog`, `inverse` | Identity |
 | `errors` | AR(p) coefficients of the error process | Independent errors |
 | `uncertainty` | Covariance, residual sd, degrees of freedom, distribution | No intervals |
@@ -293,6 +293,28 @@ recursively from the projected levels belongs to #37 after 0.1.0 (D18).
 Without `time` rows are independent and a column named as the target is
 the caller's data, so the rule does not apply.
 
+Settled 2026-12-30 (D26), by the owner: **model terms.** A term
+`{"name", "type": "model", "model": <id>, "estimate"}` reads the
+prediction of another model of the file (§8.8), so an average or any
+fixed weighting of models is a model itself, with its own name and id.
+The term names that model by id, so editing it changes the id of every
+model that reads it. The schema refuses any other key on the term. The
+reader checks the rest, at `.../terms/<k>/model` unless stated:
+
+- the id is that of a model of the file, at any position;
+- that model has no model terms itself: one level;
+- both have a time layer of one frequency and `state.origin` is the same
+  period in both, or neither has one: the rows of the two must be the
+  same;
+- with `time`, that model does not read this one's target, for the reason
+  no `series` term does (#45, above);
+- this model's `uncertainty` is `null` or absent (at
+  `/spec/uncertainty`): its intervals would need the covariance between
+  the models' errors, which no file holds.
+
+Each refusal is the reversible choice. A median or a maximum of models is
+no linear predictor, so it is not a model term.
+
 ### 5.4 `state`
 
 | Field | Content |
@@ -351,6 +373,10 @@ parity of §10.1.
   ones included: `fit.sample` and `inputs.<series>.range` still describe
   the fit. A model taken from a set with a `set` block still cites that
   set when saved (§5.6), since the set id does not hash `state`.
+- **Model terms** (2026-12-30, D26). A model that reads others is an
+  `UnsupportedError`: their states move with it. Re-anchor each of them,
+  then build it again with its `spec`, the new origin and
+  `members=`; its id is the same.
 - **Refusals.** A model without `spec.time` is an `InputError`, as
   `history` given to one is (§9); one with AR errors an
   `UnsupportedError`, as `predict` refuses it, until the AR state (§4) is
@@ -520,6 +546,12 @@ choice the reversible one where there was a doubt.
   `provenance.set`, the id unchanged) and the rescoring of each model's
   `checks` on its own input (§8.6) are as in any set; the set has no
   checks of its own in 0.1, and the conformance cases cover the routing.
+
+Settled 2026-12-30 (D26): a model that only a `model` term reads is
+reached, so a segmented set may hold it without a route;
+`segmented()` adds the models its routes' models read. Extraction of a
+model with model terms writes it first and the models it reads after it,
+each citing the set, since it cannot be scored without them.
 
 ### 5.7 Challenger sets
 
@@ -1252,6 +1284,26 @@ history=None, what="mean")` on a segmented set (§5.6, D17):
   name keys, not rows; a name is what `show` and `ms[name]` use, and it is
   unique in a set, where an id may serve several routes alike.
 
+### 8.8 Model terms
+
+Settled 2026-12-30 (D26). The value of a `model` term is the mean (§8.2,
+§8.4: the response, in levels) that the model it names predicts for the
+same row, or the same scenario and period, from that model's own `state`.
+It enters η as a series would, times its `estimate`; this model's link and
+anchoring then apply as to any other.
+
+- `data` needs every series this model or a model it reads needs, and the
+  columns agree in length across all of them. `history` goes to each.
+- `what="link"` gives this model's η; the models it reads still give
+  their means.
+- No intervals (§5.3): `levels` other than `()` is refused, as for any
+  model without uncertainty.
+- An error or a note from a model it reads names that model first.
+- A check (§8.6) is rescored through the models read. What they allocate
+  on its input is summed and held to §7.3's limit, so a small file cannot
+  ask for the work of a thousand models at once. One that reads a model
+  with AR errors cannot be rescored, so it is refused as theirs are.
+
 ## 9. API
 
 ```python
@@ -1285,6 +1337,16 @@ dm.ModelSet([dm.from_statsmodels(res, data=df, terms=t),
   history=None, what="mean")`, `reanchor(history, *, origin=None)` (a new
   `state`, the same id, §5.4, D25), `equation()` (text and LaTeX), `save`,
   `to_dict`, `from_dict`.
+  Settled 2026-12-30 (D26): `Model(..., members=())` and
+  `Model.from_dict(entry, members=())` take the models the `model` terms
+  read, any iterable of them, a `ModelSet` included; one the terms do not
+  name is ignored and one missing is a `ValidationError`, so a `Model`
+  always scores. `Model.members` gives them, and they count in equality,
+  as another `state` of theirs predicts otherwise. In a `ModelSet` the
+  members are the set's own models. `ms.default` is, when none is
+  selected, also the only model no other reads, so a saved model with
+  model terms predicts as it stands. `equation()` writes such a term
+  `model(<term name>)`, a hat in LaTeX.
 - `Prediction`: `mean`, `lower`, `upper` (per level), `levels`,
   `origin`, `notes`, `model` (a segmented set's, §8.7), `frame()`,
   `to_dict()`.
@@ -2181,6 +2243,7 @@ floor to dodge it would drop the oldest releases from the comparison.
 | `m.reanchor(history)`: a new `state`, same id | 0.2 |
 | `card` | 0.2 |
 | `estimates()`: the coefficient table (standard errors, tests, intervals) from the file, and `show --estimates` | 0.2 |
+| `model` terms: a fixed weighting of other models' predictions (D26) | Unreleased |
 | JSON Lines container (header line, one model per line) and `.gz` | 0.2 |
 | `to_sql()` for models without a time layer | Later |
 | R reader (D8) | Later |
@@ -2323,6 +2386,12 @@ Settled on 2026-12-16 in the review, unless stated otherwise.
   member's citation of its set, whose id does not hash `state`; a
   mapping's arrays have no periods, so with one the origin is named
   (§5.4, §8.6, §9).
+- **D26, model terms** (2026-12-30): a term may read another model of the
+  file, by id, so a weighted average of models is a model with an id that
+  covers them all (§5.3, §8.8). A set kind for ensembles was the
+  alternative; it would have given the combination no id, name or check
+  of its own, and a segmented route could not have named it. One level,
+  means only.
 
 ## 16. Roadmap
 

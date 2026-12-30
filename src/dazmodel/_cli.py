@@ -241,7 +241,7 @@ def _columns(path: str, header: list[str], rows: list[list[str]], lines: list[in
     as text, which `predict` does not look at (they still count the rows of
     a model that reads no series).
     """
-    read = {t["series"] for t in model.spec["terms"] if t["type"] == "series"}
+    read = set(_inputs.series_of(model))
     out: dict[str, list[Any]] = {}
     for j, name in enumerate(header):
         if name not in read:

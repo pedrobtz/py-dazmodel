@@ -20,7 +20,7 @@ import io
 import math
 import operator
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, SupportsIndex, overload
 
@@ -28,6 +28,7 @@ from dazmodel import (
     _corrections,
     _equation,
     _estimates,
+    _inputs,
     _json,
     _periods,
     _predict,
@@ -310,6 +311,77 @@ def _model_problems(entry: Any, base: str, found: _schema.Found) -> list[Problem
     return out
 
 
+def _term_problems(
+    spec: Mapping[str, Any],
+    state: Any,
+    base: str,
+    find: Callable[[str], tuple[Any, Any] | None],
+    missing: str,
+) -> list[Problem]:
+    """The rules of a spec's ``model`` terms, which name other models by id (design §5.3, D26).
+
+    `find` gives the spec and state of the model of an id, or None when there is
+    none (`missing` says so); a spec of None is one with problems of its own.
+    """
+    terms = [(k, t["model"]) for k, t in enumerate(spec["terms"]) if t["type"] == "model"]
+    if not terms:
+        return []
+    out: list[Problem] = []
+    if isinstance(spec.get("uncertainty"), Mapping):
+        out.append(
+            (
+                f"{base}/spec/uncertainty",
+                "a model with model terms has no uncertainty: its intervals would need the "
+                "covariance between those models' errors, which the file does not hold (§5.3)",
+            )
+        )
+    frequency = (spec.get("time") or {}).get("frequency")
+    for k, model_id in terms:
+        where = f"{base}/spec/terms/{k}/model"
+        found = find(model_id)
+        if found is None:
+            out.append((where, missing))
+            continue
+        read, read_state = found
+        if read is None:
+            continue
+        if any(t["type"] == "model" for t in read["terms"]):
+            out.append(
+                (where, "that model has model terms itself: a model term reads one that has none")
+            )
+        its = (read.get("time") or {}).get("frequency")
+        if its != frequency:
+            has = [f"frequency {f!r}" if f else "no time layer" for f in (its, frequency)]
+            out.append(
+                (where, f"that model has {has[0]} and this one {has[1]}: both have the same (§5.3)")
+            )
+        elif frequency is not None:
+            origins = [s["origin"] for s in (read_state, state)]
+            if len({_periods.ordinal(o, frequency) for o in origins}) > 1:
+                out.append(
+                    (
+                        where,
+                        f"that model's origin is {origins[0]!r} and this one's {origins[1]!r}: "
+                        "both project from the same origin (§5.3)",
+                    )
+                )
+            own = spec["target"]["series"]
+            if any(t.get("series") == own for t in read["terms"]):
+                out.append(
+                    (
+                        where,
+                        f"that model reads {own!r}, this model's target: a model with spec.time "
+                        "projects its target, and no term reads it (§5.3)",
+                    )
+                )
+    return out
+
+
+def _read_ids(spec: Any) -> list[str]:
+    """The ids a valid spec's ``model`` terms name, each once, in `terms` order."""
+    return list(dict.fromkeys(t["model"] for t in spec["terms"] if t["type"] == "model"))
+
+
 def _name_problems(names: Sequence[Any]) -> list[Problem]:
     out: list[Problem] = []
     seen: dict[str, int] = {}
@@ -353,6 +425,8 @@ def _number(x: Any) -> bool:
 def _rescored(model: "Model", data: Mapping[str, Any]) -> tuple[int, str]:
     """The most values rescoring a check allocates at once, and what they are (§7.3, #66).
 
+    A model with members scores each on the check's input, so theirs are summed.
+
     The rows (or periods) are the check's, as `_inputs.columns` counts them: the
     series the terms read, or every column when they read none. Each product is
     one array `predict` builds: the term matrix, rows by terms; a simulation's
@@ -362,7 +436,7 @@ def _rescored(model: "Model", data: Mapping[str, Any]) -> tuple[int, str]:
     """
     spec = model.spec
     terms = spec["terms"]
-    read = {t["series"] for t in terms if t["type"] == "series"}
+    read = set(_inputs.series_of(model))
     columns = [v for k, v in data.items() if k in read] if read else list(data.values())
     rows = max((len(v) if isinstance(v, list | tuple) else 1 for v in columns), default=1)
     time = spec.get("time")
@@ -391,6 +465,11 @@ def _rescored(model: "Model", data: Mapping[str, Any]) -> tuple[int, str]:
                         f"{rows} by {rows},",
                     )
                 )
+    if model.members:
+        # The rows are this model's: a member that reads no series is scored on all of them.
+        on = {k: v for k, v in data.items() if k in read} or data
+        total = sum(_rescored(m, on)[0] for m in model.members)
+        products.append((total, f"the check's {_count(len(model.members), 'member model')} take"))
     return max(products, key=lambda p: p[0])
 
 
@@ -407,7 +486,9 @@ def _check_problems(model: "Model", base: str) -> list[Problem]:
     if not checks:
         return []
     name = model.name
-    if model.spec.get("errors") is not None:
+    ar = [m.name for m in (model, *model.members) if m.spec.get("errors") is not None]
+    if ar:
+        name = ar[0]
         return [
             (
                 f"{base}/checks",
@@ -513,8 +594,27 @@ def _document_problems(doc: Any) -> list[Problem]:
     ids = {m["id"] for m in models if isinstance(m, Mapping) and isinstance(m.get("id"), str)}
     out += _set_problems(doc.get("set"), ids)
     in_order = [m.get("id") if isinstance(m, Mapping) else None for m in models]
-    out += _segmented.problems(doc.get("set"), in_order, found)
+    # The model terms, once each spec and state is known to be right by itself (§5.3).
+    wrong = _schema.Found(out)
+    by_id: dict[str, tuple[Any, Any]] = {}
+    sound = []
+    for i, m in enumerate(models):
+        here = f"/models/{i}"
+        ok = not any(f"{here}/{part}" in wrong for part in ("spec", "state"))
+        ok = ok and isinstance(m, Mapping)
+        if ok:
+            sound.append((i, m))
+        if isinstance(m, Mapping) and isinstance(m.get("id"), str):
+            by_id.setdefault(m["id"], (m["spec"], m.get("state")) if ok else (None, None))
+    read: set[str] = set()
+    for i, m in sound:
+        read.update(_read_ids(m["spec"]))
+        out += _term_problems(m["spec"], m.get("state"), f"/models/{i}", by_id.get, _NOT_IN_FILE)
+    out += _segmented.problems(doc.get("set"), in_order, found, read)
     return list(dict.fromkeys(out))
+
+
+_NOT_IN_FILE = "no model of the file has this id"
 
 
 def _today() -> str:
@@ -557,6 +657,9 @@ class Model:
         ``anchor``. Required when `spec` has ``time``, refused otherwise.
     inputs, fit, provenance, card, checks
         The annotations of design §5.5. None leaves one out.
+    members
+        The models whose predictions the spec's ``model`` terms read (design
+        §5.3, §8.8), found by id; a `ModelSet` will do. Others are ignored.
 
     Attributes
     ----------
@@ -568,6 +671,8 @@ class Model:
     state : Mapping or None
     inputs, fit, provenance, card, checks : Mapping, tuple or None
         Each annotation, or None when the model has none.
+    members : tuple of Model
+        The models the ``model`` terms read, in term order.
     annotations : Mapping
         Every key of the entry other than ``name``, ``id``, ``spec`` and
         ``state``, unknown ones included (they are kept and saved).
@@ -597,7 +702,7 @@ class Model:
     -0.034
     """
 
-    __slots__ = ("_annotations", "_id", "_key", "_name", "_set_id", "_spec", "_state")
+    __slots__ = ("_annotations", "_id", "_key", "_members", "_name", "_set_id", "_spec", "_state")
 
     def __init__(
         self,
@@ -610,6 +715,7 @@ class Model:
         provenance: Mapping[str, Any] | None = None,
         card: Mapping[str, Any] | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        members: Iterable["Model"] = (),
     ) -> None:
         entry: dict[str, Any] = {"name": name, "spec": spec}
         annotations = {
@@ -630,9 +736,7 @@ class Model:
         if problems:
             raise ValidationError(problems)
         self._set(_schema.shaped(entry, "#/$defs/model"))
-        problems = _check_problems(self, "")
-        if problems:
-            raise ValidationError(problems)
+        self._read(members)
 
     def _set(self, entry: dict[str, Any]) -> None:
         put = object.__setattr__
@@ -643,15 +747,54 @@ class Model:
         put(self, "_annotations", _freeze({k: v for k, v in entry.items() if k not in _PARTS}))
         put(self, "_key", None)
         put(self, "_set_id", None)
+        put(self, "_members", ())
+
+    def _read(self, given: Iterable["Model"]) -> None:
+        """Take the models this one's terms read from `given`, then check the terms and `checks`."""
+        by_id: dict[str, Model] = {}
+        problems: list[Problem] = []
+        for i, model in enumerate(given):
+            if not isinstance(model, Model):
+                raise TypeError(f"members[{i}] is a {type(model).__name__}, not a Model")
+            if by_id.setdefault(model.id, model) != model:
+                problems.append(("", f"members has two different models of the id {model.id}"))
+        problems += self._term_problems(
+            by_id, "", "no model of this id is given: pass it in members, or read the whole file"
+        )
+        if not problems:
+            self._bind(by_id)
+            problems = _check_problems(self, "")
+        if problems:
+            raise ValidationError(problems)
+
+    def _term_problems(
+        self, by_id: Mapping[str, "Model"], base: str, missing: str
+    ) -> list[Problem]:
+        def find(model_id: str) -> tuple[Any, Any] | None:
+            model = by_id.get(model_id)
+            return None if model is None else (model.spec, model.state)
+
+        return _term_problems(self.spec, self.state, base, find, missing)
+
+    def _bind(self, by_id: Mapping[str, "Model"]) -> None:
+        """Hold the models the terms read, each from `by_id`; only on a model being built."""
+        members = tuple(by_id[i] for i in _read_ids(self._spec))
+        object.__setattr__(self, "_members", members)
+        object.__setattr__(self, "_key", None)
+
+    def _copy(self) -> Self:
+        model = object.__new__(type(self))
+        for slot in Model.__slots__:
+            object.__setattr__(model, slot, getattr(self, slot))
+        return model
 
     def _in_set(self, set_id: str | None) -> Self:
         """This model as a member of the set whose id is `set_id`, which `save` cites (§5.6)."""
         if set_id == self._set_id:
             return self
-        model = object.__new__(type(self))
-        for slot in self.__slots__:
-            object.__setattr__(model, slot, getattr(self, slot))
+        model = self._copy()
         object.__setattr__(model, "_set_id", set_id)
+        object.__setattr__(model, "_members", tuple(m._in_set(set_id) for m in self._members))
         return model
 
     @classmethod
@@ -662,7 +805,7 @@ class Model:
         return model
 
     @classmethod
-    def from_dict(cls, entry: Mapping[str, Any]) -> Self:
+    def from_dict(cls, entry: Mapping[str, Any], *, members: Iterable["Model"] = ()) -> Self:
         """A model from its entry in a file: ``name``, ``id``, ``spec``, ``state`` and annotations.
 
         Parameters
@@ -670,6 +813,8 @@ class Model:
         entry
             One element of a file's ``models``. Its ``id`` must be
             ``identity(spec)``.
+        members
+            The models its ``model`` terms read, as for the constructor.
 
         Returns
         -------
@@ -686,9 +831,7 @@ class Model:
         if problems:
             raise ValidationError(problems)
         model = cls._shaped(_schema.shaped(entry, "#/$defs/model"))
-        problems = _check_problems(model, "")
-        if problems:
-            raise ValidationError(problems)
+        model._read(members)
         return model
 
     @property
@@ -747,6 +890,14 @@ class Model:
     def checks(self) -> tuple | None:
         """Stored predictions the model must reproduce, rescored on loading (design §8.6), or None."""
         return self._annotations.get("checks")
+
+    @property
+    def members(self) -> tuple["Model", ...]:
+        """The models whose predictions this one's ``model`` terms read, in term order (design §8.8).
+
+        Empty for a model without such terms.
+        """
+        return self._members
 
     @property
     def coefficients(self) -> Mapping[str, float]:
@@ -1045,6 +1196,10 @@ class Model:
     def save(self, path_or_file: Any) -> None:
         """Write a file holding this model alone, with the same id: extraction (design §5.6, §9).
 
+        A model with ``model`` terms is written first, followed by its
+        `members`, which it cannot be scored without; it is the file's
+        `ModelSet.default`.
+
         A model taken from a `ModelSet` that has a ``set`` block is written
         with ``provenance.set`` set to that set's id (`ModelSet.id`), which
         does not change when a choice is recorded, so the file says which
@@ -1066,16 +1221,20 @@ class Model:
             As `ModelSet.save` raises it for a text stream.
         """
         if self._set_id is None:
-            ModelSet([self]).save(path_or_file)
+            ModelSet([self, *self._members]).save(path_or_file)
             return
-        entry = self.to_dict()
-        entry["provenance"] = {**entry.get("provenance", {}), "set": self._set_id}
-        cited = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
-        ModelSet._unchecked((cited,), None).save(path_or_file)
+        cited = []
+        for model in (self, *self._members):
+            entry = model.to_dict()
+            entry["provenance"] = {**entry.get("provenance", {}), "set": self._set_id}
+            cited.append(Model._shaped(_schema.shaped(entry, "#/$defs/model")))
+        ModelSet._unchecked(tuple(cited), None).save(path_or_file)
 
     def _canonical(self) -> bytes:
         if self._key is None:
-            object.__setattr__(self, "_key", canonical(self.to_dict()))
+            own = canonical(self.to_dict())  # the members' too: another state predicts otherwise
+            put = b"\n".join([own, *(m._canonical() for m in self._members)])
+            object.__setattr__(self, "_key", put)
         return self._key
 
     def __eq__(self, other: object) -> bool:
@@ -1099,17 +1258,37 @@ class Model:
         return self
 
     def __reduce__(self) -> tuple:
-        if self._set_id is None:
+        if self._set_id is None and not self._members:
             return (type(self).from_dict, (self.to_dict(),))
-        return (_member, (type(self), self.to_dict(), self._set_id))
+        return (_member, (type(self), self.to_dict(), self._set_id, self._members))
 
     def __repr__(self) -> str:
         return f"Model(name={self._name!r}, id={self._id[:19] + '...'!r})"
 
 
-def _member(cls: type[Model], entry: dict[str, Any], set_id: str) -> Model:
-    """A pickled member of a set: read as `from_dict` reads it, still citing its set."""
-    return cls.from_dict(entry)._in_set(set_id)
+def _member(
+    cls: type[Model], entry: dict[str, Any], set_id: str | None, members: tuple[Model, ...] = ()
+) -> Model:
+    """A pickled member of a set, or a model with members: read as `from_dict` reads it."""
+    return cls.from_dict(entry, members=members)._in_set(set_id)
+
+
+def _bound(models: Sequence[Model]) -> tuple[Model, ...]:
+    """`models`, each holding the others its ``model`` terms name: this set's, not copies."""
+    by_id = {m.id: m for m in models}
+    out = []
+    for model in models:
+        if _read_ids(model.spec) and any(by_id[m] is not h for m, h in _held(model)):
+            model = model._copy()
+            model._bind(by_id)
+        out.append(model)
+    return tuple(out)
+
+
+def _held(model: Model) -> list[tuple[str, Model | None]]:
+    """The ids `model`'s terms name, each with the model it holds for it (None while being read)."""
+    held = {m.id: m for m in model.members}
+    return [(i, held.get(i)) for i in _read_ids(model.spec)]
 
 
 # --- ModelSet ---------------------------------------------------------------------------------
@@ -1188,6 +1367,15 @@ class ModelSet(Sequence[Model]):
         names = [m.name for m in models]
         problems += _name_problems(names)
         problems += _id_problems([m.id for m in models], names)
+        by_id = {m.id: m for m in models}
+        for i, model in enumerate(models):
+            # The set's models replace the ones held; another state moves the predictions.
+            if any(by_id.get(m) != held for m, held in _held(model)):
+                terms = model._term_problems(by_id, f"/models/{i}", _NOT_IN_FILE)
+                if not terms:
+                    (model,) = _bound([model, *(by_id[m] for m, _ in _held(model))])[:1]
+                    terms = _check_problems(model, f"/models/{i}")
+                problems += terms
         the_set = None
         if set is not None:
             try:
@@ -1198,7 +1386,8 @@ class ModelSet(Sequence[Model]):
                 found = _schema.problems(the_set, "#/$defs/set", "/set")
                 problems += found
                 problems += _set_problems(the_set, {m.id for m in models})
-                problems += _segmented.problems(the_set, [m.id for m in models], found)
+                read = {m for model in models for m, _ in _held(model)}
+                problems += _segmented.problems(the_set, [m.id for m in models], found, read)
         if problems:
             raise ValidationError(problems)
         _segmented.refuse_time(the_set, models)
@@ -1207,7 +1396,7 @@ class ModelSet(Sequence[Model]):
     def _init(self, models: tuple[Model, ...], the_set: dict | None) -> None:
         put = object.__setattr__
         set_id = None if the_set is None else set_identity(the_set, [m.id for m in models])
-        put(self, "_models", tuple(m._in_set(set_id) for m in models))
+        put(self, "_models", _bound([m._in_set(set_id) for m in models]))
         put(self, "_set", None if the_set is None else _freeze(the_set))
         put(self, "_id", set_id)
         put(self, "_key", None)
@@ -1249,16 +1438,21 @@ class ModelSet(Sequence[Model]):
         _refuse_newer(doc)
         problems = _document_problems(doc)
         entries = doc.get("models") if isinstance(doc, Mapping) else None
-        models: list[Model] = []
+        built: dict[int, Model] = {}
         refused = _schema.Found(problems)  # the checks below add problems under model i only
         for i, entry in enumerate(entries if isinstance(entries, list) else []):
             if f"/models/{i}" in refused:
                 continue  # a model with a problem cannot be scored: its own problem says why
-            model = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
-            models.append(model)
+            built[i] = Model._shaped(_schema.shaped(entry, "#/$defs/model"))
+        by_id = {m.id: m for m in built.values()}
+        for i, model in built.items():  # a model may read one that comes later in the file
+            if any(m not in by_id for m, _ in _held(model)):
+                continue  # it reads a model with a problem
+            model._bind(by_id)
             problems += _check_problems(model, f"/models/{i}")
         if problems:
             raise ValidationError(problems)
+        models = list(built.values())
         _segmented.refuse_time(doc.get("set"), models)
         the_set = _schema.shaped(doc["set"], "#/$defs/set") if "set" in doc else None
         return cls._unchecked(tuple(models), the_set)
@@ -1293,6 +1487,10 @@ class ModelSet(Sequence[Model]):
     def default(self) -> Model:
         """The only model, else the selected one (design §9, D15).
 
+        Without a selected one, a file of one model with ``model`` terms
+        and the models it reads, as `Model.save` writes it, has that model
+        as its default.
+
         A segmented set has none: each row's key chooses its model, so
         `predict` routes (design §8.7).
 
@@ -1317,6 +1515,10 @@ class ModelSet(Sequence[Model]):
             return self[selected["id"]]
         if not self._models:
             raise LookupError("the set has no model")
+        read = {i for m in self._models for i in _read_ids(m.spec)}
+        top = [m for m in self._models if m.id not in read]
+        if len(top) == 1:
+            return top[0]
         raise AmbiguousModelError(
             f"the set has {len(self._models)} models and none is selected: take one by name, "
             f"ms[{self._models[0].name!r}], or record a choice with ms.select(...) (D15)"
@@ -1828,6 +2030,8 @@ def segmented(models: Mapping[Any, Model], *, by: Any, fallback: Model | None = 
             raise TypeError(f"fallback is a Model or None, not a {type(fallback).__name__}")
         if not any(m == fallback for m in members):
             members.append(fallback)
+    for model in tuple(members):  # the models a route's model reads, which the file holds too
+        members += [m for m in model.members if not any(m == other for other in members)]
     the_set = _segmented.block(
         list(models), [m.id for m in models.values()], columns, fallback and fallback.id
     )

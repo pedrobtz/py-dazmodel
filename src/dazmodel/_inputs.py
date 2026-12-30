@@ -103,6 +103,13 @@ def _rows(value: Any) -> int:
     return shape[0] if shape else 1
 
 
+def series_of(model: Any) -> list[str]:
+    """The series `model` reads, each once: its own terms', then its member models' (design §8.8)."""
+    names = [t["series"] for m in (model, *model.members) for t in m.spec["terms"]
+             if t["type"] == "series"]  # fmt: skip
+    return list(dict.fromkeys(names))
+
+
 def columns(data: Any, names: Iterable[str]) -> tuple[dict[str, np.ndarray], int, Any]:
     """The series `names` from `data`, the number of rows, and the frame's index (or None).
 

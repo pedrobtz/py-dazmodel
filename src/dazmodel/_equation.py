@@ -116,6 +116,10 @@ def _term(term: Mapping[str, Any], timed: bool, latex: bool) -> str | None:
         if latex:
             return rf"\operatorname{{trend}}_{{{_latex_text(term['start'])}}}(t)"
         return f"trend(start={term['start']})[t]"
+    if kind == "model":  # the spec has the model's id alone, so the term's name stands for it
+        name = term["name"]
+        value = rf"\widehat{{{_latex_text(name)}}}" if latex else f"model({name})"
+        return _at(value, 0, timed, latex)
     value = _through(term.get("chain", ()), term["series"], latex)
     return _at(value, int(term.get("lag", 0)), timed, latex)
 

@@ -1,0 +1,62 @@
+{
+ "case": "model-terms",
+ "description": "a model of two models' predictions: the weighted sum of their statsmodels means",
+ "file": "files/model-terms.json",
+ "model": "top",
+ "predict": {
+  "data": {
+   "x": [
+    0.5,
+    -1.2,
+    2.0,
+    0.0,
+    1.1,
+    -0.4
+   ],
+   "income": [
+    32.0,
+    41.5,
+    27.25,
+    55.0,
+    38.0,
+    61.0
+   ]
+  }
+ },
+ "expect": {
+  "models": [
+   [
+    "top",
+    "sha256:09dbbf25db992f7b9e0c01946cad08339335c7077a7cea759695848aba3ae532"
+   ],
+   [
+    "left",
+    "sha256:bd7945d451b4a5c71e3c1450170345b0abf5c150d24f00c721c30891fc40c1f7"
+   ],
+   [
+    "right",
+    "sha256:2f2b4022b612b77ca26a590cb74e82b7e5e7a2539bc243f9cc1dca3fe4c768a2"
+   ]
+  ],
+  "set_id": null,
+  "prediction": {
+   "mean": [
+    0.9378933975699932,
+    1.0251423356809164,
+    0.8626263380277313,
+    0.9751833296308119,
+    0.9136896539931597,
+    0.9967718466043328
+   ],
+   "levels": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 1e-14
+ },
+ "oracles": {
+  "numpy": "2.5.5",
+  "statsmodels": "0.15.0"
+ }
+}

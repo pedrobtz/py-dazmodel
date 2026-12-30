@@ -264,7 +264,7 @@ def test_the_scored_cases_cover_every_operation_lag_link_rule_and_correction():
         "covariances": {"nonrobust", "HC3", "HAC"},
         "frequencies": {"M", "Q", "Y"},
         "what": {"mean", "link"},
-        "terms": {"const", "series", "trend"},
+        "terms": {"const", "series", "trend", "model"},
     }
 
 
@@ -289,6 +289,10 @@ REFUSALS = {
     "refuse-segmented-by-repeated", "refuse-segmented-selected", "refuse-segmented-entries",
     "refuse-routes-outside-segmented", "refuse-unknown-set-kind", "refuse-segmented-time-series",
     "refuse-segmented-by-length",
+    # Model terms (§5.3).
+    "refuse-model-term-not-in-file", "refuse-model-term-nested", "refuse-model-term-uncertainty",
+    "refuse-model-term-no-time", "refuse-model-term-origin", "refuse-model-term-target",
+    "refuse-model-term-lag",
 }  # fmt: skip
 LIMITS = {"load-depth-limit", "load-size-limit", "load-draws-limit", "load-models-limit",
           "load-segmented-by-limit", "load-simulated-check-limit"}  # fmt: skip
@@ -472,4 +476,4 @@ def test_every_file_that_loads_is_valid_under_the_published_schema():
             assert errors == [], (file, errors[0].message)
             checked.add(file)
 
-    assert len(checked) == 63
+    assert len(checked) == 67

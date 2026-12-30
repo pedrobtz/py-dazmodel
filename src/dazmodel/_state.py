@@ -145,6 +145,11 @@ def reanchor(model: Any, history: Any, origin: Any) -> dict[str, Any]:
             "re-anchoring moves a time-series model's origin; this model has no time layer "
             "(spec.time), so it has no state"
         )
+    if model.members:
+        raise UnsupportedError(
+            "this model reads other models' predictions (its model terms): re-anchor each of "
+            "those, then build it again at their origin with Model(..., members=...) (design §5.4)"
+        )
     if spec.get("errors") is not None:
         raise UnsupportedError(
             "this model has AR errors (spec.errors), whose state dazmodel does not compute yet "
@@ -177,7 +182,7 @@ def reanchor(model: Any, history: Any, origin: Any) -> dict[str, Any]:
     # The design at the origin: the period "after" the one before it, as `predict` builds it.
     past = {s: a[:-1] for s, a in levels.items()}
     scenario = _inputs.Scenario("history", {s: a[-1:] for s, a in levels.items()}, [label])
-    x = _predict._time_design(terms, past, scenario, frequency, at - 1)
+    x = _predict._time_design(terms, past, scenario, frequency, at - 1, {})
     eta = float(x[0] @ np.array([t["estimate"] for t in terms], dtype=np.float64))
     k = chain.consumed + 1
     observed = levels[target][-k:]

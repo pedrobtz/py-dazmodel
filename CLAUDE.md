@@ -247,6 +247,12 @@ To be written as stages land; see `.agents/design.md` §5 to §10.
   prefix, so "has this part a problem?" is constant time (#67).
   `save` writes a text file's bytes to its buffer (`_is_text`,
   `_refuse_changing`, #62).
+- Model terms (D26, §5.3, §8.8) have no module: `_container._term_problems`
+  checks them for every way in, a `Model` holds the models it reads
+  (`members`, `_bind`; `_bound` gives a set's readers the set's own
+  models), and `_predict._members` scores them. `_inputs.series_of` is the
+  series a model reads, its members' included: use it, not `spec.terms`,
+  to ask what `data` must hold.
 - `src/dazmodel/_segmented.py`: segmented sets (§5.6, §8.7, D17): key
   tokens (`token`, JSON equality, None for a missing value), the reader's
   checks (`problems`, `refuse_time`), the `set` block `segmented` writes
@@ -407,6 +413,9 @@ past its tolerance fails and within it passes, checks what the corpus
 covers, reruns `tools/make_conformance.py` with `dazmodel`'s import
 blocked and finds the committed corpus again (numbers to a relative
 1e-13), and validates every file that loads with `jsonschema`.
+`tests/test_model_terms.py` (`core`) compares a model of models with the
+weighted sum of its members' own predictions, and holds the refusals by
+pointer, extraction, equality, checks and segmented routing.
 `tests/test_segmented.py` (`core`, with pandas and hypothesis tests
 guarded) compares a segmented set's prediction with each route's rows
 scored by its own `Model.predict`, bit for bit (its property tests

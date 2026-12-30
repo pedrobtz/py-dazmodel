@@ -18,6 +18,7 @@ blocks the import):
   ``dazflow``'s linear rule; quantiles are scipy's;
 - ids: this script's own canonical form (design §7.1), checked against the
   ids design §11 stores;
+- model terms: the weighted sum of the oracles' own means;
 - segmented sets: each route's rows scored on their own by the oracle of
   its model (statsmodels or scikit-learn), put back in the rows' order,
   with the name of the model each row's route (or the fallback) gives;
@@ -2040,6 +2041,96 @@ def segmented(corpus: Corpus) -> None:
                 expect=refused("UnsupportedError"))  # fmt: skip
 
 
+# --- model terms (design §5.3, §8.8) ----------------------------------------------------------
+
+
+def _reads(name, parts, *, const=None, link=None, time=None, origin=None, **spec) -> dict:
+    """A model of the predictions of `parts`, each (entry, estimate)."""
+    terms = [] if const is None else [{"name": "const", "type": "const", "estimate": const}]
+    terms += [{"name": m["name"], "type": "model", "model": m["id"], "estimate": b}
+              for m, b in parts]  # fmt: skip
+    body = {"kind": "linear", "target": {"series": "combined"}, "terms": terms}
+    if link is not None:
+        body["link"] = link
+    if time is not None:
+        body["time"] = time
+    state = None if time is None else {"origin": origin, "gap": 0.0, "anchor": {}}
+    return entry(name, {**body, **spec}, state)
+
+
+def model_terms(corpus: Corpus) -> None:
+    """Models of other models' predictions: the weighted sum of the oracles' own means."""
+    data = {"x": SEG_DATA["x"], "income": SEG_DATA["income"]}
+    exog = np.column_stack([np.ones(len(data["x"])), data["x"], np.log(data["income"])])
+    parts, means = [], []
+    for name, b in [("left", [0.4, 0.05, -0.02]), ("right", [0.9, -0.08, 0.04])]:
+        spec = {"kind": "linear", "target": {"series": "y"}, "terms": _seg_terms(b)}
+        res = _statsmodels_results("OLS", use_t=True, params=np.asarray(b), cov=SEG_MATRIX,
+                                   scale=0.01, df=30.0)  # fmt: skip
+        parts.append(entry(name, spec))
+        means.append(np.asarray(_statsmodels_prediction(res, exog, (), kind="OLS")["mean"]))
+    left, right = parts
+    eta = 0.1 + 0.25 * means[0] + 0.75 * means[1]
+    for name, link, mean in [("model-terms", None, eta), ("model-terms-link", "log", np.exp(eta))]:
+        top = _reads("top", [(left, 0.25), (right, 0.75)], const=0.1, link=link)
+        doc = document(top, left, right)  # the reading model comes first: order is free
+        corpus.case(name, "a model of two models' predictions: the weighted sum of their "
+                    "statsmodels means" + (", through a log link" if link else ""),
+                    corpus.file(name, doc), model="top", predict={"data": data},
+                    expect={**loads(doc), "prediction": {"mean": floats(mean), "levels": []}},
+                    oracles=("statsmodels",))  # fmt: skip
+
+    timed = [TimeModel(name="up", chain_text="diff(lag=1)", anchoring={"rule": "carry"},
+                       correction="none"),
+             TimeModel(name="down", target="other", link="log", target_levels=[0.03],
+                       anchoring={"rule": "none"}, correction="none")]  # fmt: skip
+    paths = {"base": {"unemployment": [4.2, 4.4, 4.5], "hpi": [186.0, 187.5, 188.0]},
+             "low": {"unemployment": [5.0, 6.5], "hpi": [180.0, 171.0]}}  # fmt: skip
+    plain = {"frequency": "Q", "anchoring": {"rule": "none"}, "correction": "none"}
+    up, down = (m.entry() for m in timed)
+    top = _reads("top", [(up, 0.5), (down, 0.5)], time=plain, origin=ORIGIN)
+    expected, other = (m.predict(paths, ()) for m in timed)
+    expected["mean"] = [(a + b) / 2 for a, b in zip(expected["mean"], other["mean"], strict=True)]
+    doc = document(up, down, top)
+    corpus.case("model-terms-time", "the mean of two time-series models' projected levels, each "
+                "from its own state", corpus.file("model-terms-time", doc), model="top",
+                predict={"data": paths}, expect={**loads(doc), "prediction": expected},
+                oracles=("dazflow",))  # fmt: skip
+
+    def refuse(name, description, doc, pointers, *, schema=True):
+        corpus.case(name, description, corpus.file(name, doc, schema=schema),
+                    expect=refused("ValidationError", pointers))  # fmt: skip
+
+    where = "/models/0/spec/terms/0/model"
+    pair = [(left, 0.5), (right, 0.5)]
+    refuse("refuse-model-term-not-in-file", "a model term whose id is no model of the file",
+           document(_reads("top", pair), right), [where])  # fmt: skip
+    inner = _reads("inner", pair)
+    refuse("refuse-model-term-nested", "a model term that reads a model with model terms",
+           document(_reads("top", [(inner, 1.0)]), inner, left, right), [where])  # fmt: skip
+    matrix = {"covariance": {"type": "nonrobust", "matrix": [[1.0, 0.0], [0.0, 1.0]]},
+              "dist": "normal"}  # fmt: skip
+    refuse("refuse-model-term-uncertainty", "a model with model terms and uncertainty",
+           document(_reads("top", pair, uncertainty=matrix), left, right),
+           ["/models/0/spec/uncertainty"])  # fmt: skip
+    refuse("refuse-model-term-no-time", "a model without a time layer that reads one with one",
+           document(_reads("top", [(up, 1.0)]), up), [where])  # fmt: skip
+    refuse("refuse-model-term-origin", "a model term that reads a model of another origin",
+           document(_reads("top", [(up, 1.0)], time=plain, origin="2020Q1"), up), [where])  # fmt: skip
+    refuse("refuse-model-term-target", "a time-series model reads one that reads its target",
+           document(_reads("top", [(up, 1.0)], time=plain, origin=ORIGIN,
+                           target={"series": "hpi"}), up), [where])  # fmt: skip
+    lagged = _reads("top", pair)
+    lagged["spec"]["terms"][0]["lag"] = 0
+    lagged["id"] = identity(lagged["spec"])
+    refuse("refuse-model-term-lag", "a model term with a lag, even of 0", document(lagged, left, right),
+           ["/models/0/spec/terms/0/lag"], schema=False)  # fmt: skip
+    routed = document(inner, left, right, set_=_seg_set(["segment"], [(("a",), inner)]))
+    corpus.case("load-segmented-model-terms", "a segmented set may hold a model that only a "
+                "route's model reads", corpus.file("load-segmented-model-terms", routed),
+                expect=loads(routed))  # fmt: skip
+
+
 # --- set ids (design §5.6) --------------------------------------------------------------------
 
 
@@ -2117,6 +2208,7 @@ def main(argv: list[str]) -> None:
     time_series(corpus)
     refusals(corpus)
     segmented(corpus)
+    model_terms(corpus)
     set_ids(corpus)
     corpus.write(directory)
     print(f"{len(corpus.cases)} cases, {len(corpus.files)} files in {directory}")
