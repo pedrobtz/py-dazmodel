@@ -1108,6 +1108,12 @@ if hypothesis is not None:
         levels=[0.9999895095825195, 0.5, 0.5, 0.9999895095825195, 1.0, 0.5],
         horizon=3,
     )
+    # growth's anchor is [-1, 0, 0, 0], and one value ahead only the -1 is a denominator.
+    @example(
+        c=dm.parse_chain("diff(lag=2), growth(lag=4)"),
+        levels=[2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        horizon=1,
+    )
     def test_inverse_of_forward_returns_the_series_with_the_anchor(c, levels, horizon):
         assume(len(levels) > c.consumed)
         horizon = min(horizon, len(levels) - c.consumed)
@@ -1386,6 +1392,18 @@ def test_growth_refuses_a_zero_anchor_wherever_it_is_in_the_chain_issue_69(text,
     assert str(caught.value) == (
         f"growth is not defined for 0.0 in series 'y' at {period}: the earlier value must not be 0"
     )
+
+
+@pytest.mark.core
+def test_growth_refuses_a_zero_anchor_only_if_a_value_is_divided_by_it():
+    c, anchor = parse_chain("growth(lag=3)"), [2.0, 4.0, 0.0]
+
+    np.testing.assert_allclose(c.inverse([0.5], anchor), [3.0])
+    np.testing.assert_allclose(c.inverse([[0.5, 0.25], [0.0, 1.0]], anchor), [[3, 5], [2, 8]])
+    for horizon in (3, 4):
+        with pytest.raises(InputError, match=r"growth is not defined for 0\.0") as caught:
+            c.inverse([0.5] * horizon, anchor, periods=[str(2023 + i) for i in range(3 + horizon)])
+        assert caught.value.period == "2025"
 
 
 @pytest.mark.core

@@ -240,11 +240,10 @@ class Operation(Mapping):
     def _forward(self, x: np.ndarray) -> np.ndarray:  # pragma: no cover - each operation has one
         raise NotImplementedError
 
-    def _anchor_domain(self, base: np.ndarray) -> tuple[np.ndarray, str] | None:
+    def _anchor_domain(self, base: np.ndarray, horizon: int) -> tuple[np.ndarray, str] | None:
         """Where the `consumed` levels the inverse continues from are outside the domain.
 
-        Each of them comes before a value of the inverse, so it is read as
-        the forward reads a value with a later one.
+        `horizon` is the number of values to invert.
         """
         return self._domain(base)
 
@@ -398,8 +397,11 @@ class _Growth(_Lagged):
         bad[..., : before.shape[-1]] = before == 0
         return bad, "the earlier value must not be 0"
 
-    def _anchor_domain(self, base):
-        return base == 0, "the earlier value must not be 0"
+    def _anchor_domain(self, base, horizon):
+        # As in the forward: a denominator only when there is a value `lag` periods after it.
+        bad = base == 0
+        bad[horizon:] = False
+        return bad, "the earlier value must not be 0"
 
     def _forward(self, x):
         now, before = _shift(x, self.consumed)
@@ -596,7 +598,8 @@ class Chain(tuple):
         ------
         InputError
             An anchor shorter than `consumed`, a non-finite value, an anchor
-            level outside an operation's domain, a value with no level (the
+            level outside an operation's domain (for ``growth``, a 0 that one
+            of the values is divided by), a value with no level (the
             inverse of ``boxcox``) or a non-finite level, naming the series
             and the period.
         """
@@ -628,7 +631,7 @@ class Chain(tuple):
         # `logdiff` refuses the anchors `log, diff` refuses (#69).
         for o, a, offset in zip(self, anchors, offsets, strict=False):
             read = a[len(a) - o.consumed :]
-            domain = o._anchor_domain(read)
+            domain = o._anchor_domain(read, v.shape[-1])
             if domain is not None:
                 problem = o.op + " is not defined for {value!r}"
                 _refuse(read, domain[0], where, offset + len(a) - o.consumed, problem, domain[1])

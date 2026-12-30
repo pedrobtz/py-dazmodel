@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `Chain.inverse`, and so a forecast of a `growth(lag=k)` target, no longer refuses a 0
+  among the last `k` levels when the horizon is too short for a value to be divided by it.
+
 ## 0.2.0 (2026-12-18)
 
 ### New features
