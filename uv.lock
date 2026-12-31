@@ -681,7 +681,7 @@ wheels = [
 
 [[package]]
 name = "dazmodel"
-version = "0.2.0"
+version = "0.2.1.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
