@@ -17,9 +17,14 @@ compiled code, MIT. It never fits anything, and covers only models whose
 prediction is a linear predictor with an optional link and AR errors
 (design §4; AR errors are not scored yet).
 
-Like `py-dazflow` and `py-dazdiff`, this is a Python package, so the
-r-skills shared rules (R package, CRAN, testthat) do not apply and are not
-imported.
+## Shared conventions
+
+<!-- r-skills: shared-rules -->
+
+The shared rules come from the [r-skills](https://github.com/pedrobtz/r-skills)
+plugin's `rules/`, loaded at session start because of the marker above: the
+common part and the Python part. Never copy them here. Where this file and a
+shared rule disagree, this file wins. Cloud sessions run without them.
 
 ## Where things are decided
 
@@ -41,7 +46,7 @@ imported.
 
 ## Current state
 
-As of 2026-12-30 (v0.2.0's release pull request, #100): version 0.2.0, not yet published; 0.1.0 is on PyPI.
+As of 2026-12-31: 0.2.0 and 0.1.0 are on PyPI.
 `pyproject.toml` (hatchling, `numpy` the only dependency, a `pandas`
 extra, the oracles in the dev group), the test
 markers in `tests/conftest.py`, CI and `.agents/assurance.md`;
@@ -83,9 +88,8 @@ The current version's parent issue is
 release is tracked in
 [#17](https://github.com/pedrobtz/py-dazmodel/issues/17). `version` in
 `pyproject.toml` is the one source: `dazmodel.__version__` and
-`dazmodel --version` read it from the installed metadata. 0.1.0 is not on
-PyPI yet (the PyPI badge says "not found" until it is). Dependents:
-`dazsubset` (RFC 0089, not started) writes `model` and `model_set` documents;
+`dazmodel --version` read it from the installed metadata. Dependents:
+`dazsubset` (RFC 0089, 0.1.0 on PyPI) writes `model` and `model_set` documents;
 `dazflow` would export its chosen model after its 0.1.0, and whether its
 forecast step calls `dazmodel` is open (D2).
 
@@ -199,7 +203,7 @@ version's `CHANGELOG.md` section; a manual dispatch publishes to TestPyPI
 (its dependencies from PyPI alone) and runs `dazmodel --version`,
 `validate` and `predict` on `examples/`; a pull request that changes the
 file builds only. Every event fails without a `CHANGELOG.md` section for
-the version. TestPyPI and PyPI keep a version's files for ever, so
+the version (for a `.dev` version, `## Unreleased`). TestPyPI and PyPI keep a version's files for ever, so
 dispatch once per version, on the release commit. The trusted publishers
 (owner `pedrobtz`, repository `py-dazmodel`, workflow `release.yml`,
 environments `pypi` and `testpypi`) are registered by the owner.

@@ -16,7 +16,8 @@ name: Release
 #                      version's files for ever, so a version is dispatched once,
 #                      on the release commit.
 #   pull_request:      only when this file changes, the build alone (a dry run).
-# Every event checks that CHANGELOG.md has a section for the version.
+# Every event checks that CHANGELOG.md has a section for the version (a .dev
+# version: `## Unreleased`).
 
 on:
   push:
@@ -70,11 +71,19 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           # The section under `## <version>` up to the next `## ` heading.
-          awk -v v="$VERSION" '
+          # A .dev version has no section of its own yet: its notes are `## Unreleased`.
+          heading="$VERSION"
+          case "$VERSION" in *.dev*) heading="Unreleased" ;; esac
+          awk -v v="$heading" '
             /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
             found
           ' CHANGELOG.md > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then
+          if [ "$heading" = "Unreleased" ]; then
+            if ! grep -q '^## Unreleased$' CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no '## Unreleased' section for $VERSION"
+              exit 1
+            fi
+          elif ! grep -q '[^[:space:]]' release-notes.md; then
             echo "::error::CHANGELOG.md has no section for $VERSION"
             exit 1
           fi
